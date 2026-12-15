@@ -57,6 +57,8 @@ const CODES: [string, string][] = [
   ["WORLD_UNKNOWN", "uploads.worldUnknown"],
   ["ROOM_UNKNOWN", "uploads.roomUnknown"],
   ["NO_DISK_ROOM", "uploads.noDiskRoom"],
+  ["NODE_NO_DISK_ROOM", "uploads.nodeNoDiskRoom"],
+  ["DISK_FULL", "uploads.diskFull"],
   ["UPLOADS_PROMISED", "uploads.promised"],
   ["ZIP_ENTRIES", "uploads.zipEntries"],
   ["ZIP_NAMES", "uploads.zipNames"],
@@ -82,6 +84,7 @@ const STATUSES: [number, string][] = [
   [502, "uploads.proxyBadGateway"],
   [503, "uploads.proxyUnavailable"],
   [504, "uploads.proxyTimeout"],
+  [507, "uploads.diskFull"],
 ];
 
 describe("uploadErrorText for the refusals of the upload routes", () => {
@@ -131,6 +134,8 @@ describe("a refusal the panel did not word (a proxy's error page)", () => {
     expect(uploadErrorText(new UploadError("gaveUp", "gaveUp", 502), t, "f")).toBe("t:uploads.proxyBadGateway");
     expect(uploadErrorText(new UploadError("gaveUp", "gaveUp", 503), t, "f")).toBe("t:uploads.proxyUnavailable");
     expect(uploadErrorText(new UploadError("gaveUp", "gaveUp", 504), t, "f")).toBe("t:uploads.proxyTimeout");
+    // The panel's own answer to a piece while its disk is full (DISK_FULL).
+    expect(uploadErrorText(new UploadError("gaveUp", "gaveUp", 507), t, "f")).toBe("t:uploads.diskFull");
     expect(uploadErrorText(new UploadError("gaveUp", "gaveUp", 500), t, "f")).toBe("t:uploads.gaveUp");
     expect(uploadErrorText(new UploadError("gaveUp"), t, "f")).toBe("t:uploads.gaveUp");
   });

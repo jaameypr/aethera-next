@@ -47,6 +47,27 @@ beforeEach(async () => {
 const there = async (id: string) => !!(await UserModel.exists({ _id: id }));
 const memberIds = async (id: string) => (await NetworkModel.findById(id).lean())!.members.map((m) => m.userId.toString());
 
+describe("a network made while its owner's account is deleted", () => {
+  it("is not there without an owner: either the account stays, or no network is made", async () => {
+    const f = await networkFixture();
+    const id = f.users.outsider;
+    const { changingAccounts } = await import("@/lib/services/access-turns");
+    const [made, gone] = await Promise.allSettled([networks.createNetwork("Beta", "beta", id), changingAccounts(() => users.deleteUser(id))]);
+    expect([made.status, gone.status].sort()).toEqual(["fulfilled", "rejected"]);
+    expect(await NetworkModel.countDocuments({ key: "beta" })).toBe((await there(id)) ? 1 : 0);
+  });
+
+  it("is not made for an account that is gone, and nothing is logged", async () => {
+    const f = await networkFixture();
+    await users.deleteUser(f.users.outsider);
+    const { ProjectLogModel } = await import("@/lib/db/models/project-log");
+    const before = await ProjectLogModel.countDocuments();
+    await expect(networks.createNetwork("Beta", "beta", f.users.outsider)).rejects.toMatchObject({ statusCode: 401 });
+    expect(await NetworkModel.countDocuments({ key: "beta" })).toBe(0);
+    expect(await ProjectLogModel.countDocuments()).toBe(before);
+  });
+});
+
 describe("deleting a user who owns networks", () => {
   it("is refused with 409 OWNS_NETWORKS and the networks' names, and keeps the user", async () => {
     const f = await networkFixture();

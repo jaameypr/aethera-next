@@ -1,5 +1,6 @@
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
+import { goOnAfterNewPassword } from "@/lib/auth/sessions";
 import { changePassword } from "@/lib/services/user.service";
 import { errorResponse } from "@/lib/api/errors";
 
@@ -27,15 +28,11 @@ export const POST = withAuth(async (req: NextRequest, { session, params }) => {
       );
     }
 
-    await changePassword(session.userId, { currentPassword, newPassword });
-    return Response.json({ success: true });
+    const account = await changePassword(session.userId, { currentPassword, newPassword });
+    const response = NextResponse.json({ success: true });
+    await goOnAfterNewPassword(account, req.cookies, response.cookies);
+    return response;
   } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message === "Current password is incorrect"
-    ) {
-      return Response.json({ error: error.message }, { status: 400 });
-    }
     return errorResponse(error);
   }
 });

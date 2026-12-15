@@ -162,6 +162,7 @@ export async function runCloudnet(options: {
     signal: options.signal,
     timing: options.timing,
     log: options.log,
+    takeOff: "remove the node from it (the install script with --role cloudnet --uninstall)",
     // After the state and key are loaded: a runner that is not enrolled says so first.
     orders: async (setup) => {
       // Its systemd unit runs it as aethera-runner.

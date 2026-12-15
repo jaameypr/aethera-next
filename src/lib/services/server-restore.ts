@@ -122,12 +122,14 @@ export async function releaseRestore(serverId: string): Promise<void> {
 export interface RestoreLeftToNode {
   /** When the restore took the server. */
   since: string;
-  /** The last progress the panel saw of it, if its job said any (0 to 100). */
+  /** How far it is, 0 to 100: as its node says now (`live`), or else the last the panel saw; null when it said nothing. */
   percent: number | null;
   /** What its job said then, as the node said it. */
   message: string | null;
   /** When the panel saw that progress. */
   at: string | null;
+  /** The node runs it, and the progress is the one of now. */
+  live?: true;
   /** Whether the progress is said: only to who may see the server's backups. */
   detailed: boolean;
 }
@@ -135,9 +137,10 @@ export interface RestoreLeftToNode {
 /**
  * A restore into a server on a node that the panel stopped following (the
  * node was away, or the panel restarted during it; #69): it may go on there,
- * and the server stays held back until the node says it has ended. The panel
- * cannot follow its progress again until the runner can send it again (a
- * protocol change): what it says is the last it saw. Null for any other server.
+ * and the server stays held back until the node says it has ended. How far it
+ * is, the node is asked each time; one that cannot say (it is away, or its
+ * runner is from before protocol 5) leaves the last the panel saw. Null for
+ * any other server.
  * `detailed`: the user may see the server's backups; others hear only that it runs.
  */
 export async function restoreLeftToNode(
@@ -148,6 +151,20 @@ export async function restoreLeftToNode(
   const id = String(server._id);
   if (drivenHere(id)) return null;
   if (!detailed) return { since: server.restoringSince.toISOString(), percent: null, message: null, at: null, detailed };
+  const since = server.restoringSince.toISOString();
+  const { restoreProgressOf } = await import("@/lib/nodes/remote-host");
+  const now = await restoreProgressOf(server.host, id);
+  if (now) {
+    const { progress } = now;
+    return {
+      since,
+      percent: progress ? Math.round(progress.percent) : null,
+      message: progress?.message || null,
+      at: progress ? new Date().toISOString() : null,
+      live: true,
+      detailed,
+    };
+  }
   await connectDB();
   const { AsyncJobModel } = await import("@/lib/db/models/async-job");
   // The restore's own job: the latest into this server since it took it.
@@ -161,7 +178,7 @@ export async function restoreLeftToNode(
     .lean<{ progress?: number; message?: string; updatedAt?: Date }>();
   const percent = typeof job?.progress === "number" && job.progress > 0 ? job.progress : null;
   return {
-    since: server.restoringSince.toISOString(),
+    since,
     percent,
     message: percent !== null && job?.message ? job.message : null,
     at: percent !== null && job?.updatedAt ? job.updatedAt.toISOString() : null,

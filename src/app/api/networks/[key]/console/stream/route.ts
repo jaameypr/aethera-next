@@ -1,6 +1,5 @@
 import { HttpError } from "@/lib/api/errors";
 import { sseResponse } from "@/lib/api/sse";
-import { verifyAccessToken } from "@/lib/auth/jwt";
 import { CONSOLE_RECHECK_MS, subscribeConsole } from "@/lib/networks/console-feed";
 import { holdConsoleStream } from "@/lib/networks/console-streams";
 import { assertConsoleAccess } from "@/lib/networks/console.service";
@@ -11,12 +10,6 @@ export const dynamic = "force-dynamic";
 
 /** What a timer can wait, at most. */
 const TIMER_MAX_MS = 2 ** 31 - 1;
-
-/** How long the login this request came with still lasts, in ms; 0 if that is not known. */
-async function loginLeft(token: string | undefined): Promise<number> {
-  const { exp } = (token && (await verifyAccessToken(token).catch(() => null))) || {};
-  return exp === undefined ? 0 : Math.max(0, exp * 1000 - Date.now());
-}
 
 /**
  * GET /api/networks/<key>/console/stream?node=<id> — the live log of a node
@@ -44,7 +37,8 @@ export const GET = withNetwork("network.node-console", async (req, { session, ac
   const node = await nodeOfNetwork(access, req.nextUrl.searchParams.get("node") ?? "");
   // A pending or revoked node has no console, and will not have one by waiting.
   if (node.state !== "active") throw new HttpError(404, "Node not found", "NODE_NOT_FOUND");
-  const left = await loginLeft(req.cookies.get("access_token")?.value);
+  // Not known: none.
+  const left = Math.max(0, (session.expiresAt ?? 0) - Date.now());
 
   return sseResponse(req.signal, (channel) => {
     const end = (reason: string) => {

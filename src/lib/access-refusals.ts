@@ -26,16 +26,43 @@ export const ACCESS_REFUSAL_CODES = [
   "ACCESS_HOLDS_MORE",
   /** Changing the access of the project's owner or an admin: the owner's to change. */
   "ACCESS_OWNER_ONLY",
+  /** Changing one's password with another than the account's. */
+  "WRONG_PASSWORD",
   /** What was checked changed before the write: reload and try again. */
   "CHANGED_MEANWHILE",
+  /** A change that leaves no enabled account holding everything. */
+  "LAST_SUPERADMIN",
+  /** A permission entry that is none (`entry`: its name, or its place in the list). */
+  "INVALID_PERMISSION",
+  /** Permissions that are no list. */
+  "INVALID_PERMISSIONS",
+  /** More entries in one list than it may have (`limit`). */
+  "TOO_MANY_PERMISSIONS",
+  /** Changing a project's members without being its owner or an admin. */
+  "MEMBERS_DENIED",
+  /** An admin giving a role, or changing a member, that only the owner may. */
+  "MEMBER_OWNER_ONLY",
+  /** A member's role that is none. */
+  "UNKNOWN_MEMBER_ROLE",
+  /** Adding someone who is in the project already. */
+  "ALREADY_MEMBER",
+  /** Adding an account that does not exist (or is disabled: not told apart). */
+  "NO_SUCH_ACCOUNT",
+  /** Changing someone who is not in the project (any more). */
+  "NOT_A_MEMBER",
 ] as const;
 
 export type AccessRefusalCode = (typeof ACCESS_REFUSAL_CODES)[number];
 
-/** An action's refusal, as a page reads it: its code, and the limit it names. */
-export interface AccessRefusal {
-  refusal: AccessRefusalCode;
+/** What a refusal names: a limit, or the entry it is about. */
+export interface AccessRefusalDetails {
   limit?: number;
+  entry?: string;
+}
+
+/** An action's refusal, as a page reads it: its code, and what it names. */
+export interface AccessRefusal extends AccessRefusalDetails {
+  refusal: AccessRefusalCode;
 }
 
 const CODES: ReadonlySet<string> = new Set(ACCESS_REFUSAL_CODES);
@@ -51,5 +78,8 @@ export function isAccessRefusal(result: unknown): result is AccessRefusal {
 
 /** The refusal in the user's words. */
 export function accessRefusalText(t: TFunction, refusal: AccessRefusal): string {
-  return t(`accessRefusals.${refusal.refusal}`, { limit: refusal.limit ?? "" });
+  return t(`accessRefusals.${refusal.refusal}`, {
+    limit: refusal.limit ?? "",
+    entry: refusal.entry ?? "",
+  });
 }

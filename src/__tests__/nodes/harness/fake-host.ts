@@ -1,4 +1,4 @@
-import { HostError } from "@/host/errors";
+import { CONTAINER_RUNNING_TEXT, HostError } from "@/host/errors";
 import { FIREWALL_OFF } from "@/host/firewall/status";
 import type {
   ContainerMetrics,
@@ -172,8 +172,9 @@ export function fakeHost(name = "node") {
         emit("die", c, { exitCode: "0" });
         emit("stop", c);
       },
-      async remove(id) {
+      async remove(id, how) {
         const c = get(id);
+        if (how.mode === "stopped" && c.running) throw new HostError("REFUSED", CONTAINER_RUNNING_TEXT);
         containers.delete(id);
         c.running = false;
         emit("destroy", c);

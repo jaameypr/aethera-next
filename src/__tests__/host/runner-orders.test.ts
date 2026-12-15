@@ -27,7 +27,8 @@ vi.mock("@/lib/docker/orchestrator", () => ({ CONTAINER_PREFIX_MC: "aethera-mc-"
 import { createLocalHost } from "@/host/local";
 import { guardHost } from "@/host/guard";
 import { generateKeyPair } from "@/host/protocol/keys";
-import { signOrder } from "@/host/protocol/messages";
+import { HostError } from "@/host/errors";
+import { parseAnswer, signOrder } from "@/host/protocol/messages";
 import { OrderHandler } from "@/host/runner/orders";
 import { finiteMetrics, fitLog } from "@/host/runner/handlers";
 import { parseGivenEnv, parseInspection, parseMetrics } from "@/host/protocol/results";
@@ -115,7 +116,8 @@ async function handler(host: ReturnType<typeof setup>["host"]) {
   });
 }
 
-function order(type: string, args: unknown, id = nextId++) {
+/** `more`: what a panel of this version says besides (that it takes the detail of a refusal). */
+function order(type: string, args: unknown, id = nextId++, more: { detail?: true } = {}) {
   return signOrder(panel.privateKeyPem, {
     id,
     type,
@@ -124,6 +126,7 @@ function order(type: string, args: unknown, id = nextId++) {
     generation: 1,
     issuedAt: Date.now(),
     session: SESSION,
+    ...more,
   });
 }
 
@@ -305,7 +308,8 @@ describe("a container order", () => {
     const h = await handler(host);
     const envelope = order("containers.deploy", { server: SERVER, spec: { preset: "minecraft" } });
     const first = h.handle(envelope);
-    await new Promise((r) => setTimeout(r, 20));
+    // Not a fixed time: on a slow machine the order is not under way yet after it.
+    await vi.waitFor(() => expect(orchestrator.deploy).toHaveBeenCalled(), { timeout: 5_000 });
     const second = h.handle(envelope);
     await new Promise((r) => setTimeout(r, 20));
     release();
@@ -375,6 +379,65 @@ describe("the answers a runner keeps for an order that comes again", () => {
       })) as never;
     const answer = await (await handler(host)).handle(order("containers.list", {}, 1));
     expect(answer).toMatchObject({ ok: false, error: { code: "TOO_LARGE" } });
+  });
+});
+
+describe("what a refusal names besides its code", () => {
+  const room = { unit: "bytes" as const, needed: 5_000_000_000, free: 1_000_000, promised: 2_000 };
+  const full = () =>
+    new HostError("REFUSED", "Not enough free space in the backup folder for this archive", {
+      reason: "NO_DISK_ROOM",
+      limit: 4096,
+      room,
+    });
+  const refusing = async (err: unknown) => {
+    const { host } = setup();
+    host.backups.size = async () => {
+      throw err;
+    };
+    return handler(host);
+  };
+  const size = (more?: { detail?: true }) => order("backups.size", { location: "imports/a.tar.gz" }, nextId++, more);
+
+  it("is answered to a panel that takes it, as that panel reads it", async () => {
+    const answer = await (await refusing(full())).handle(size({ detail: true }));
+    expect(answer).toEqual({
+      orderId: expect.any(Number),
+      ok: false,
+      error: {
+        code: "REFUSED",
+        message: "Not enough free space in the backup folder for this archive",
+        reason: "NO_DISK_ROOM",
+        limit: 4096,
+        room,
+      },
+    });
+    expect(parseAnswer(JSON.parse(JSON.stringify(answer)))).toEqual(answer);
+  });
+
+  it("is kept from a panel that does not ask for it, which would not take the answer", async () => {
+    const answer = await (await refusing(full())).handle(size());
+    expect(answer).toEqual({
+      orderId: expect.any(Number),
+      ok: false,
+      error: { code: "REFUSED", message: "Not enough free space in the backup folder for this archive" },
+    });
+  });
+
+  it("is only what the panel takes: no reason that is no name, no limit that is no size", async () => {
+    const odd = Object.assign(new Error("x"), { reason: "no name", limit: Number.NaN, room: { free: 1 } });
+    const answer = await (await refusing(odd)).handle(size({ detail: true }));
+    expect((answer as { error: object }).error).toEqual({ code: "HOST_MESSAGE", message: "x" });
+  });
+
+  it("names a file that is none for the page, also without a code of the host's", async () => {
+    const link = Object.assign(new Error("Not a plain file"), { reason: "NOT_A_PLAIN_FILE" });
+    const answer = await (await refusing(link)).handle(size({ detail: true }));
+    expect((answer as { error: object }).error).toEqual({
+      code: "HOST_MESSAGE",
+      message: "Not a plain file",
+      reason: "NOT_A_PLAIN_FILE",
+    });
   });
 });
 

@@ -50,6 +50,7 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   SERVER_MOVE_WAIT_GIVEN_UP: { Icon: AlertTriangle, className: "text-warning" },
   SERVER_MOVE_BACKUPS_BACK: { Icon: Database, className: "text-info" },
   SERVER_MOVE_BACKUPS_KEPT: { Icon: Database, className: "text-muted-foreground" },
+  SERVER_MOVE_BACKUPS_DISMISSED: { Icon: Database, className: "text-muted-foreground" },
   SERVER_ROUTING_CHANGED: { Icon: Network, className: "text-info" },
   BACKUP_CREATED: { Icon: Database, className: "text-info" },
   BACKUP_STARTED: { Icon: Database, className: "text-info" },

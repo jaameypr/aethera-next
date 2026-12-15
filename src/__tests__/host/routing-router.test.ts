@@ -2,9 +2,11 @@ import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ROUTER_IMAGE,
+  TAKEOVER_COOLDOWN_MS,
   assertDockerForRouting,
   attachRouter,
   ensureRouter,
+  forgetTakeovers,
   readRouter,
   recreateRouter,
   reloadRouter,
@@ -22,6 +24,8 @@ const binds = ["/srv/aethera/.aethera-router/routes:/routes:ro"];
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.useRealTimers();
+  forgetTakeovers();
 });
 
 describe("router container", () => {
@@ -285,6 +289,55 @@ describe("router container", () => {
     swapAfterMake();
     await expect(recreateRouter(docker, setup, [])).rejects.toThrow("No such container");
     intruderUntouched();
+  });
+
+  it("does not take the router over again soon after a takeover: two hosts on one Docker would replace each other's router back and forth (#116)", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.useFakeTimers();
+    const docker = new FakeRoutingDocker();
+    docker.images.add(ROUTER_IMAGE);
+    const other = { "aethera.type": "router", "aethera.host": "65f0000000000000000000a1" };
+    const env = ["ROUTES_CONFIG=/routes/routes.json"];
+    docker.addContainer({ name: "aethera-router", labels: other, running: true, env, image: ROUTER_IMAGE });
+
+    // The first time it is taken over, as before.
+    expect((await ensureRouter(docker, setup)).detail).toBeNull();
+    expect(docker.containers.get("aethera-router")!.labels["aethera.host"]).toBe("host-1");
+
+    // The other host takes it back; a minute later this host finds it so: it leaves it, and says which host and what to do.
+    docker.containers.delete("aethera-router");
+    docker.addContainer({ name: "aethera-router", labels: other, running: true, env, image: ROUTER_IMAGE });
+    vi.advanceTimersByTime(60_000);
+    docker.calls.length = 0;
+    const run = await ensureRouter(docker, setup);
+    expect(docker.calls.filter((c) => /^(remove|createContainer|start) /.test(c))).toEqual([]);
+    expect(docker.containers.get("aethera-router")!.labels["aethera.host"]).toBe("65f0000000000000000000a1");
+    expect(run).toMatchObject({ router: "running", current: false });
+    expect(run.detail).toContain("65f0000000000000000000a1");
+    expect(run.detail).toContain("AETHERA_LOCAL_HOST=off");
+    expect(run.detail).toMatch(/uninstall that runner/);
+
+    // Asked again later, once the cooldown has passed, it is taken over (a leftover is not kept for good).
+    vi.advanceTimersByTime(TAKEOVER_COOLDOWN_MS);
+    const later = await ensureRouter(docker, setup);
+    expect(later.detail).toBeNull();
+    expect(docker.containers.get("aethera-router")!.labels["aethera.host"]).toBe("host-1");
+  });
+
+  it("tries a takeover that failed again at once: only one that went through is left alone for a while", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const docker = new FakeRoutingDocker();
+    const other = { "aethera.type": "router", "aethera.host": "65f0000000000000000000a1" };
+    docker.addContainer({ name: "aethera-router", labels: other, running: true, env: ["ROUTES_CONFIG=/routes/routes.json"], image: ROUTER_IMAGE });
+    const pull = docker.pull.bind(docker);
+    docker.pull = async () => {
+      throw new Error("no such host");
+    };
+    await expect(ensureRouter(docker, setup)).rejects.toThrow("no such host");
+
+    docker.pull = pull;
+    expect((await ensureRouter(docker, setup)).detail).toBeNull();
+    expect(docker.containers.get("aethera-router")!.labels["aethera.host"]).toBe("host-1");
   });
 
   it("removes a router another enrolment left when routing is turned off, and replaces it on a restart (#92)", async () => {

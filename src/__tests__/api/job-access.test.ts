@@ -16,9 +16,6 @@ vi.mock("@/lib/auth/guards", () => ({
     (req: NextRequest, params: Record<string, string>) =>
       handler(req, { session: { userId: currentUser }, params }),
 }));
-vi.mock("@/lib/auth/jwt", () => ({
-  verifyAccessToken: async (token: string) => ({ sub: token, roles: [], iss: "x", type: "access" }),
-}));
 
 const OWNER = new mongoose.Types.ObjectId().toString();
 const STARTER = new mongoose.Types.ObjectId().toString();
@@ -112,11 +109,9 @@ async function status(user: string, jobId: string) {
 }
 
 async function progress(user: string, jobId: string): Promise<string> {
+  currentUser = user;
   const route = await import("@/app/api/jobs/[jobId]/progress/route");
-  const req = new NextRequest(`http://localhost/api/jobs/${jobId}/progress`, {
-    headers: { cookie: `access_token=${user}` },
-  });
-  const res = await route.GET(req, { params: Promise.resolve({ jobId }) });
+  const res = await route.GET(new NextRequest(`http://localhost/api/jobs/${jobId}/progress`), { jobId } as unknown as never);
   return res.status === 200 ? await res.text() : `status ${res.status}`;
 }
 

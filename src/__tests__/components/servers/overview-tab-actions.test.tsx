@@ -568,6 +568,84 @@ describe("a server with autopause on a host that hardens", () => {
   });
 });
 
+describe("a server whose port another server reserves", () => {
+  const RESERVED = /another server on its host reserves its port \(25565\)/i;
+  const FIX = /Give one of the two another port/;
+  const renderTaken = (status: "running" | "stopped", more: Record<string, unknown> = {}) =>
+    render(
+      <OverviewTab
+        server={SERVER}
+        projectKey="proj"
+        live={{ status, portsTaken: [25565], begin, refresh, ...more }}
+        canUseConsole
+      />,
+    );
+
+  it("is pointed out on its page with the port and the fix, and Start is held back", () => {
+    renderTaken("stopped");
+    const notice = screen.getByText(RESERVED);
+    expect(notice.textContent).toMatch(/does not start/);
+    expect(notice.textContent).toMatch(FIX);
+    expect(notice.closest("[role]")?.getAttribute("role")).toBe("alert");
+    const start = mainButton("Start") as HTMLButtonElement;
+    expect(start.disabled).toBe(true);
+    fireEvent.click(start);
+    expect(begin).not.toHaveBeenCalled();
+    expect(sent).toEqual([]);
+  });
+
+  it("is said to run on when it runs, with no restart that would be refused, and Stop left", () => {
+    renderTaken("running", { restartPending: true });
+    expect(screen.getByText(RESERVED).textContent).toMatch(/runs, but .*does not start again/);
+    expect((mainButton("Restart") as HTMLButtonElement).disabled).toBe(true);
+    expect((mainButton("More ways to restart") as HTMLButtonElement).disabled).toBe(true);
+    expect((mainButton("Stop") as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole("button", { name: "Restart now" })).toBeNull();
+  });
+
+  it("names each of its ports that are another's", () => {
+    renderTaken("stopped", { portsTaken: [25565, 25575] });
+    expect(screen.getByText(/reserves its port \(25565, 25575\)/)).toBeTruthy();
+  });
+
+  it("is not mentioned otherwise", () => {
+    renderTab("stopped");
+    expect(screen.queryByText(FIX)).toBeNull();
+    expect((mainButton("Start") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("has a start refused before the page knew of it said in the user's words", async () => {
+    answer = () => Response.json({ error: "the panel's own words", code: "PORT_RESERVED" }, { status: 409 });
+    renderTab("stopped");
+    fireEvent.click(mainButton("Start"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    const said = String(toast.error.mock.calls[0][0]);
+    expect(said).toMatch(/another server on its host reserves a port of it/i);
+    expect(said).toMatch(FIX);
+    expect(answered).toHaveBeenCalledWith(false);
+  });
+
+  it("has one that found no free RCON port said with what can be done: no page changes that port", async () => {
+    const WAY_OUT = /Delete a server or module .* no longer needed/i;
+    answer = () => Response.json({ error: "the panel's own words", code: "RCON_PORT_NONE_FREE" }, { status: 409 });
+    renderTab("stopped");
+    fireEvent.click(mainButton("Start"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(String(toast.error.mock.calls[0][0])).toMatch(WAY_OUT);
+    cleanup();
+    // The same where the start failed after it was claimed.
+    render(
+      <OverviewTab
+        server={SERVER}
+        projectKey="proj"
+        live={{ status: "error", containerStatus: "No free RCON port", begin, refresh }}
+        canUseConsole
+      />,
+    );
+    expect(screen.getByText(WAY_OUT)).toBeTruthy();
+  });
+});
+
 /** Opens the menu behind the arrow next to Restart. */
 const openRestartMenu = () =>
   fireEvent.keyDown(mainButton("More ways to restart"), { key: "Enter" });

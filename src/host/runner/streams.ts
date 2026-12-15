@@ -1,6 +1,6 @@
 import { HostError } from "../errors";
 import { STREAMS_MAX, type StreamItem, type StreamPush } from "../protocol/messages";
-import { BACKUP_PROGRESS_MESSAGE_MAX } from "../protocol/results";
+import { sentProgress } from "../protocol/results";
 import type { BackupProgress, ContainerMetrics, LogLine, StreamHandle } from "../types";
 import type { RunnerStreamsApi, StreamFeed } from "./handlers";
 
@@ -59,8 +59,7 @@ export class RunnerStreams implements RunnerStreamsApi {
       sample: (metrics) => keep(entry.metrics, metrics),
       progress: (p) => {
         if (entry.end !== undefined || entry.stopped) return;
-        const percent = Number.isFinite(p.percent) ? Math.min(Math.max(p.percent, 0), 100) : 0;
-        entry.progress = { percent, message: String(p.message).slice(0, BACKUP_PROGRESS_MESSAGE_MAX) };
+        entry.progress = sentProgress(p);
       },
       end: (reason) => {
         if (entry.end === undefined) entry.end = reason.slice(0, 500) || "The stream ended";

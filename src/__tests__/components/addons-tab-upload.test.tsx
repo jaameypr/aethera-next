@@ -11,7 +11,7 @@ vi.mock("@/context/locale-context", async () => {
   const t = i18n.buildT(i18n.getTranslations("en"));
   return { useLocale: () => ({ locale: "en", t, setLocale: vi.fn(), isPending: false }) };
 });
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn(), dismiss: vi.fn() } }));
 
 import { toast } from "sonner";
 import { jobPolling } from "@/components/backups/follow-job";
@@ -54,9 +54,9 @@ class FakeXhr {
   send(blob: Blob) {
     requests.push({ method: "PUT", url: this.url, headers: this.headers });
     held.push({
-      release: () => {
-        this.status = 200;
-        this.responseText = JSON.stringify({ size: blob.size });
+      release: (status = 200, body: unknown = { size: blob.size }) => {
+        this.status = status;
+        this.responseText = JSON.stringify(body);
         this.onload?.();
       },
     });
@@ -128,6 +128,36 @@ describe("an add-on chosen to upload", () => {
     expect(sent[0].headers).toMatchObject({ "X-Upload-Purpose": "mod", "X-Upload-Size": "1" });
     expect(sent[1]).toMatchObject({ method: "POST", body: JSON.stringify({ filename: "cool.jar" }) });
     expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("that stopped at a full disk goes on as it was when the user says so, or is let go of", async () => {
+    const { container } = render(<ServerAddonsTab serverId="s1" modLoader="fabric" />);
+    await choose(container, new File(["x"], "cool.jar"));
+    await waitFor(() => expect(held).toHaveLength(1));
+    await act(async () => held[0].release(507, { error: "full", code: "DISK_FULL" }));
+
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    const offered = () => vi.mocked(toast.error).mock.lastCall as unknown as [string, {
+      id: string;
+      duration: number;
+      action: { label: string; onClick: (e: { preventDefault(): void }) => void };
+      cancel: { label: string; onClick: () => void };
+    }];
+    const [said, options] = offered();
+    expect(said).toBe("The disk is full. Free up some space and try again.");
+    expect([options.action.label, options.cancel.label, options.duration]).toEqual(["Try again", "Discard", Infinity]);
+    expect(requests.filter((r) => r.method === "DELETE")).toEqual([]);
+
+    await act(async () => options.action.onClick({ preventDefault() {} }));
+    expect(toast.dismiss).toHaveBeenCalledWith(options.id);
+    await waitFor(() => expect(held).toHaveLength(2));
+    const id = requests[0].headers["X-Upload-Id"];
+    expect(requests[1].headers).toMatchObject({ "X-Upload-Id": id, "X-Upload-Purpose": "mod" });
+    await act(async () => held[1].release(507, { error: "full", code: "DISK_FULL" }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledTimes(2));
+
+    offered()[1].cancel.onClick();
+    await waitFor(() => expect(requests.at(-1)).toMatchObject({ method: "DELETE", url: `/api/servers/s1/uploads/${id}` }));
   });
 
   it("goes up as a datapack from the datapacks section", async () => {

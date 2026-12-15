@@ -62,6 +62,52 @@ function answering(body: unknown, ok = true) {
   return vi.fn(async () => new Response(JSON.stringify(body), { status: ok ? 200 : 500 }));
 }
 
+describe("a TYPE the user sets in the server's env (#138)", () => {
+  // The image reads TYPE, and the user's own env wins over the panel's: the software that runs is the one TYPE names.
+  it("makes the server the software TYPE names, not the one the panel's type says", async () => {
+    expect(proxy.proxyKindRead(server({ serverType: "spigot" }))).toBeNull();
+    expect(proxy.proxyKindRead(server({ serverType: "spigot", env: { TYPE: "PURPUR" } }))).toBe("paper");
+    expect(proxy.proxyKindRead(server({ serverType: "paper", env: { TYPE: "vanilla" } }))).toBeNull();
+    expect(proxy.proxyKindRead(server({ serverType: "paper", env: new Map([["TYPE", " Fabric "]]) }))).toBe("fabric");
+    // A kind its owner sets on a Paper record reads the Fabric mod's switch.
+    const fabric = await proxy.proxyKindFor(server({ serverType: "paper", env: { TYPE: "FABRIC" } }), answering(RELEASE));
+    expect(fabric).toMatchObject({ proxy: "fabric", modFor: "fabric@1.21.1" });
+    // Spigot with TYPE=PAPER gets Paper's own kind.
+    expect(await proxy.proxyKindFor(server({ serverType: "spigot", env: { TYPE: "PAPER" } }), answering([]))).toEqual({
+      name: "play",
+      proxy: "paper",
+    });
+  });
+
+  it("cannot be told when it names software the panel does not know: nothing is assumed", async () => {
+    const custom = server({ serverType: "paper", env: { TYPE: "CUSTOM" } });
+    expect(proxy.proxyKindRead(custom)).toBeUndefined();
+    expect(await proxy.proxyKindFor(custom, answering([]))).toMatchObject({ proxy: "none", why: "loader" });
+  });
+
+  it("leaves a modpack to the loader its pack has when TYPE is the pack's own type", () => {
+    for (const TYPE of ["MODRINTH", "AUTO_CURSEFORGE"]) {
+      expect(proxy.proxyKindRead(server({ serverType: "modrinth", resolvedLoader: "Fabric", env: { TYPE } }))).toBe("fabric");
+    }
+    // The loader its settings give comes before what the pack says, for a pack only.
+    expect(proxy.proxyKindRead(server({ serverType: "curseforge", resolvedLoader: "forge", proxyLoader: "NeoForge" }))).toBe("neoforge");
+    expect(proxy.proxyKindRead(server({ serverType: "modrinth", resolvedLoader: undefined, proxyLoader: "fabric" }))).toBe("fabric");
+    expect(proxy.proxyKindRead(server({ serverType: "modrinth", resolvedLoader: "fabric", proxyLoader: null } as never))).toBe("fabric");
+    expect(proxy.proxyKindRead(server({ serverType: "paper", proxyLoader: "fabric" }))).toBe("paper");
+    // A user's TYPE for a pack server is the software that runs, as for any other.
+    expect(proxy.proxyKindRead(server({ serverType: "modrinth", resolvedLoader: "fabric", env: { TYPE: "NEOFORGE" } }))).toBe("neoforge");
+  });
+});
+
+describe("the software that reads no PROXY kind (#138)", () => {
+  // Forge reads neither the Fabric mod's switch nor NeoForge's config; NeoForge's
+  // mod is not put on it. Decided so: see KIND_READ.
+  it("takes Forge as reading none, and gives it none", async () => {
+    expect(proxy.proxyKindRead(server({ serverType: "forge" }))).toBeNull();
+    expect(await proxy.proxyKindFor(server({ serverType: "forge" }), answering([]))).toMatchObject({ proxy: "none", why: "loader" });
+  });
+});
+
 describe("proxyKindFor", () => {
   it("takes Paper 1.21.1 as paper, without a lookup", async () => {
     const fetchImpl = answering([]);

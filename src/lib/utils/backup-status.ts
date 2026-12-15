@@ -7,3 +7,9 @@ export const BACKUP_NOT_COMPLETED = "The backup was not completed, so its archiv
 
 /** The code that goes with BACKUP_NOT_COMPLETED in an answer. */
 export const BACKUP_NOT_COMPLETED_CODE = "BACKUP_NOT_COMPLETED";
+
+/** What a restore is refused with whose backup was moved to another place each time the restore began. */
+export const BACKUP_MOVED = "The backup was moved; try again";
+
+/** The code that goes with BACKUP_MOVED in an answer. */
+export const BACKUP_MOVED_CODE = "BACKUP_MOVED";

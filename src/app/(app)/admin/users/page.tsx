@@ -24,7 +24,12 @@ export default async function AdminUsersPage() {
       initialUsers={JSON.parse(JSON.stringify(users))}
       roles={JSON.parse(JSON.stringify(roles))}
       imports={{ limit, canEditLimit, totals }}
-      offer={{ selfId: offer.selfId, users: offer.users, givableRoles: offer.givableRoles }}
+      offer={{
+        selfId: offer.selfId,
+        users: offer.users,
+        givableRoles: offer.givableRoles,
+        onlySuperadmin: offer.onlySuperadmin,
+      }}
     />
   );
 }

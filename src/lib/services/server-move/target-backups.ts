@@ -81,6 +81,17 @@ export async function keepTargetBackups(serverId: string, userId: string): Promi
       count: items.length,
     }).catch((err) => console.error("[move] Could not write the audit log:", err));
   }
+  const dismissed = move.targetBackupsFailed?.length ?? 0;
+  if (dismissed) {
+    // What moving them back left listed (with where a copy may be) is gone from the page: said in the log, with who.
+    await logAction(move.projectKey, "SERVER_MOVE_BACKUPS_DISMISSED", userId, {
+      serverId: move.serverId.toString(),
+      name: move.serverName,
+      moveId: move._id.toString(),
+      host: await hostName(move.to),
+      count: dismissed,
+    }).catch((err) => console.error("[move] Could not write the audit log:", err));
+  }
   return (await viewOf(move._id, userId))!;
 }
 

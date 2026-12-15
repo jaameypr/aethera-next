@@ -245,7 +245,7 @@ const TIMING = {
 /** Adds a CloudNet node in a new network and enrolls its runner, as the install does. */
 async function enrolled(name = "lobby") {
   const { createNetwork } = await import("@/lib/networks/network.service");
-  const network = await createNetwork("Main", "main", admin);
+  const network = await createNetwork("Main", "main", await nodeMaker(admin));
   const { token, nodeId } = await nodes.addNode(name, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
   await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch, role: "cloudnet" });
   // The REST credentials the install created, which only the runner reads.
@@ -423,7 +423,10 @@ describe("a CloudNet runner through the real gateway", () => {
     start();
     await online(nodeId);
     await nodes.revokeNode(nodeId, admin);
-    await until(() => logs.some((l) => /refuses this node/i.test(l)));
+    await until(() => logs.some((l) => /The panel revoked this node/.test(l)));
+    // It says how a CloudNet node is taken off its machine: there is no container to remove.
+    expect(logs.join("\n")).toContain("--role cloudnet --uninstall");
+    expect(logs.join("\n")).not.toContain("docker");
     expect(presence.isOnline(nodeId)).toBe(false);
     await expect(outbox.sendOrder(nodeId, "node.version", {}, 600)).rejects.toThrow(/not active/);
     expect(await failure(cloudnet.listNodePorts(nodeId))).toMatchObject({ statusCode: 404 });

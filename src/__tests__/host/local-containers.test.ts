@@ -824,6 +824,64 @@ describe("starting, stopping and removing a container", () => {
       expect(container.remove).toHaveBeenCalledTimes(2);
     }));
 
+  it("removes a stopped container, and refuses one that runs without touching it (mode stopped, #121)", async () => {
+    const { host, container } = setup();
+    await host.containers.remove("c-1", { mode: "stopped" });
+    expect(container.remove).toHaveBeenCalledWith({ force: false });
+    expect(container.stop).not.toHaveBeenCalled();
+
+    container.inspect.mockResolvedValue({ State: { Running: true, Status: "running" } });
+    container.remove.mockRejectedValueOnce(
+      Object.assign(new Error("You cannot remove a running container abc. Stop the container before attempting removal or force remove"), {
+        statusCode: 409,
+      }),
+    );
+    await expect(host.containers.remove("c-1", { mode: "stopped" })).rejects.toMatchObject({
+      code: "REFUSED",
+      message: "The container is running: it is not removed",
+    });
+    expect(container.stop).not.toHaveBeenCalled();
+
+    // Another failure is not read as "running".
+    container.remove.mockRejectedValueOnce(Object.assign(new Error("boom"), { statusCode: 500 }));
+    await expect(host.containers.remove("c-1", { mode: "stopped" })).rejects.toThrow("boom");
+  });
+
+  /** Docker's refusal (409) in words of its own, which change from version to version. */
+  const refusedWith = (message: string) => Object.assign(new Error(message), { statusCode: 409 });
+
+  it.each([
+    ["runs", { Running: true, Status: "running" }],
+    ["restarts", { Running: true, Restarting: true, Status: "restarting" }],
+    ["waits for its next start", { Running: false, Restarting: true, Status: "restarting" }],
+    ["is paused", { Running: true, Paused: true, Status: "paused" }],
+  ])("keeps a container that %s by its state, whatever Docker's refusal says (mode stopped)", async (_how, State) => {
+    const { host, container } = setup();
+    container.remove.mockRejectedValueOnce(refusedWith("conflict: unpause or stop the container first"));
+    container.inspect.mockResolvedValue({ State });
+
+    await expect(host.containers.remove("c-1", { mode: "stopped" })).rejects.toMatchObject({
+      code: "REFUSED",
+      message: "The container is running: it is not removed",
+    });
+    expect(container.remove).toHaveBeenCalledTimes(1);
+    expect(container.stop).not.toHaveBeenCalled();
+    expect(container.kill).not.toHaveBeenCalled();
+  });
+
+  it("does not say a stopped container runs because the refusal has the word in it (mode stopped)", async () => {
+    const { host, container } = setup();
+    container.remove.mockRejectedValueOnce(refusedWith("a container is running in the network of this one"));
+    container.inspect.mockResolvedValue({ State: { Running: false, Status: "exited" } });
+    await expect(host.containers.remove("c-1", { mode: "stopped" })).rejects.toThrow("in the network of this one");
+
+    // Gone while it was looked at: said as any container that is gone.
+    container.remove.mockRejectedValueOnce(refusedWith("removal of container c-1 is already in progress"));
+    container.inspect.mockRejectedValue(notFound());
+    const gone = await host.containers.remove("c-1", { mode: "stopped" }).catch((err: unknown) => err);
+    expect(isContainerNotFound(gone)).toBe(true);
+  });
+
   it("removes by force, keeping named volumes", async () => {
     const { host, orchestrator } = setup();
 

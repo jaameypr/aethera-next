@@ -176,6 +176,13 @@ export interface IServer extends Document {
   resolvedLoader?: string;
   /** Loader version resolved from pack */
   resolvedLoaderVersion?: string;
+  /**
+   * A pack's loader as its owner set it for the PROXY protocol (the settings
+   * page): where the panel could not read it from the pack, or read another.
+   * Only the PROXY kind reads it, before `resolvedLoader`; nothing that is
+   * installed is made from it.
+   */
+  proxyLoader?: string | null;
   /** Panel-added mods rendered as MODRINTH_PROJECTS / CURSEFORGE_FILES on start */
   additionalMods?: IAdditionalMod[];
   /** Pack mods suppressed via CF_EXCLUDE_MODS / MODRINTH_EXCLUDE_FILES on start */
@@ -393,6 +400,7 @@ const ServerSchema = new Schema<IServer>(
     resolvedMinecraftVersion: { type: String },
     resolvedLoader: { type: String },
     resolvedLoaderVersion: { type: String },
+    proxyLoader: { type: String },
     additionalMods: { type: [AdditionalModSchema], default: [] },
     excludedPackMods: { type: [ExcludedPackModSchema], default: [] },
     javaVersion: { type: String },

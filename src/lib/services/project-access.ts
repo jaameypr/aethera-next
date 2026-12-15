@@ -5,7 +5,7 @@ import { connectDB } from "@/lib/db/connection";
 import { ProjectModel, type IProject } from "@/lib/db/models/project";
 import { UserModel } from "@/lib/db/models/user";
 import { ServerModel } from "@/lib/db/models/server";
-import { badRequest, conflict, forbidden, notFound } from "@/lib/api/errors";
+import { AccessRefusalError, forbidden } from "@/lib/api/errors";
 import { canonicalObjectId } from "@/lib/db/object-id";
 
 export type ProjectRole = "owner" | "admin" | "manager" | "viewer";
@@ -68,18 +68,25 @@ export async function assertProjectAdmin(projectKey: string, userId: string): Pr
  */
 function memberManager(project: People | null, actorId: string): "owner" | "admin" {
   const role = placeIn(project, actorId)?.role;
-  if (role !== "owner" && role !== "admin") throw forbidden();
+  if (role !== "owner" && role !== "admin") {
+    throw new AccessRefusalError(403, "Only the project's owner and its admins change its members", "MEMBERS_DENIED");
+  }
   return role;
 }
 
+const ownerOnly = () =>
+  new AccessRefusalError(403, "Only the project's owner makes, changes and removes its admins", "MEMBER_OWNER_ONLY");
+
 function parseRole(role: unknown): AssignableProjectRole {
-  if (typeof role !== "string" || !ASSIGNABLE_ROLES.includes(role)) throw badRequest("Invalid role");
+  if (typeof role !== "string" || !ASSIGNABLE_ROLES.includes(role)) {
+    throw new AccessRefusalError(400, "Invalid role", "UNKNOWN_MEMBER_ROLE");
+  }
   return role as AssignableProjectRole;
 }
 
 function parseUserId(userId: unknown): string {
   const id = canonicalObjectId(userId);
-  if (!id) throw badRequest("Invalid user id");
+  if (!id) throw new AccessRefusalError(400, "Invalid user id", "NO_SUCH_ACCOUNT");
   return id;
 }
 
@@ -106,7 +113,7 @@ function actorAsSeen(actor: "owner" | "admin", actorId: string): Record<string, 
 /** The role `actor` may give: only one below their own (the owner makes admins; admins managers and viewers). */
 function assertMayGive(actor: "owner" | "admin", role: unknown): AssignableProjectRole {
   const parsed = parseRole(role);
-  if (RANK[parsed] >= RANK[actor]) throw forbidden();
+  if (RANK[parsed] >= RANK[actor]) throw ownerOnly();
   return parsed;
 }
 
@@ -127,11 +134,11 @@ export async function assertMayAddMember(
   const target = parseUserId(userId);
 
   if (placeIn(project, target) !== null) {
-    throw conflict("User is already a member of this project");
+    throw new AccessRefusalError(409, "User is already a member of this project", "ALREADY_MEMBER");
   }
   const account = await UserModel.findById(target).select("enabled").lean();
   // A disabled account is not told apart from none.
-  if (!account || account.enabled === false) throw notFound("User not found");
+  if (!account || account.enabled === false) throw new AccessRefusalError(404, "User not found", "NO_SUCH_ACCOUNT");
 
   return {
     userId: target,
@@ -161,8 +168,8 @@ export async function assertMayChangeMember(
   const target = parseUserId(userId);
 
   const current = placeIn(project, target);
-  if (current === null) throw notFound("Member not found in project");
-  if (RANK[current.role] >= RANK[actor]) throw forbidden();
+  if (current === null) throw new AccessRefusalError(404, "Member not found in project", "NOT_A_MEMBER");
+  if (RANK[current.role] >= RANK[actor]) throw ownerOnly();
 
   const checked: CheckedMemberChange = {
     userId: target,

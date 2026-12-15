@@ -82,7 +82,7 @@ export const en = {
   },
   profile: {
     changePassword: "Change Password",
-    changePasswordDesc: "Enter your current password and choose a new one.",
+    changePasswordDesc: "Enter your current password and choose a new one. You stay signed in here and are signed out everywhere else.",
     currentPassword: "Current Password",
     newPassword: "New Password",
     confirmNewPassword: "Confirm New Password",
@@ -152,6 +152,12 @@ export const en = {
       keylessServersDesc:
         "A move put these servers on their host while another server held their folder key. Until a server has its key, the panel does not keep another server from its folder name. Restart the panel: at its start every server gets the key that fits it.",
       keylessServersHeldBy: "Its key is held by {server}",
+    },
+    ownLoss: {
+      warning:
+        "This takes permissions away from yourself: {names}. You cannot give them back to yourself; only someone who holds them can.",
+      refused:
+        "You are the only one who holds every permission, so this will not be saved: nobody could give them back. Give another account every permission first.",
     },
     users: {
       title: "Users",
@@ -387,6 +393,7 @@ export const en = {
         noAnswer: "Router state unknown.",
         details: "Details",
         updateReady: "A router update is ready.",
+        otherHost: "Another Aethera host that shares this machine's Docker has the router. Servers of this host are not reached by name.",
         restart: "Restart router",
         restartConfirm: "Every player on {host} is disconnected for a moment and can join again right after.",
         restarted: "The router was restarted.",
@@ -1231,7 +1238,8 @@ export const en = {
       roleUpdated: "Role updated",
       memberRemoved: '"{name}" removed',
       noMembersInvite: "No members yet. Invite someone!",
-      permStart: "Start/Stop",
+      permStart: "Start",
+      permStop: "Stop",
       permConsole: "Console",
       permFiles: "Files",
       permBackups: "Backups",
@@ -1341,6 +1349,7 @@ export const en = {
         ROUTING_NEEDS_UPDATE: "Routing needs a newer runner on this host. Update the runner first.",
         SERVER_MOVING: "The server is being moved. Try again when that is done.",
         SERVER_CHANGED: "The server was changed in the meantime. Reload the page and try again.",
+        SERVER_STARTING: "The server is starting with the ports it has. Change them once it runs, or stop it first.",
         HOST_UNREACHABLE: "This host cannot be reached right now.",
       },
     },    page: {
@@ -1351,8 +1360,12 @@ export const en = {
     restoreOnNode: {
       title: "A backup is being restored into this server on {node} (since {since}).",
       desc: "The panel lost sight of the restore: the node was away, or the panel restarted during it. It may go on there. The server can be started once the node says the restore has ended.",
-      lastSeen: "Last seen: {percent}% {message} ({at}). The panel shows no more of its progress until it has ended.",
-      noneSeen: "The panel saw no progress of it. It shows none until the restore has ended.",
+      descLive: "The panel lost sight of the restore for a while: the node was away, or the panel restarted during it. The node goes on with it. The server can be started once the restore has ended.",
+      progressLabel: "Restore progress",
+      now: "Now: {percent}% {message}",
+      noneYet: "The node has said no progress of it yet.",
+      lastSeen: "Last seen: {percent}% {message} ({at}). The node does not say how far it is now.",
+      noneSeen: "The panel saw no progress of it, and the node does not say how far it is.",
     },
 
     hosts: {
@@ -1655,6 +1668,14 @@ export const en = {
         "This server's container was made with environment variables the panel no longer allows; through them, code could run as root in it. Its next restart or start builds it anew without them.",
       autopauseHardened:
         "This server does not start: server hardening is on for its host, and the image's autopause (ENABLE_AUTOPAUSE) does not work with it. Remove ENABLE_AUTOPAUSE from its environment variables, then start it.",
+      portsTaken:
+        "This server does not start: another server on its host reserves its port ({ports}). Give one of the two another port, then start it.",
+      portsTakenRunning:
+        "This server runs, but it does not start again: another server on its host reserves its port ({ports}). Give one of the two another port before its next start.",
+      portReserved:
+        "This server does not start: another server on its host reserves a port of it. Give one of the two another port, then start it.",
+      rconPortNoneFree:
+        "This server does not start: another server on its host reserves its RCON port, and the panel found no free port to replace it. Delete a server or module on that host that is no longer needed, or stop another program that uses its ports, then start the server again.",
       proxyKindUnknown:
         "This server does not start: the panel cannot tell which software it runs, and its folder may still have more than one PROXY switch on from earlier loaders. Turn those switches off in the server's folder (the PROXY entry in its Paper, Fabric or NeoForge configuration), or make it a server of a type the panel knows (Vanilla, Spigot, Paper, Purpur, Fabric, Quilt, Forge or NeoForge, not a pack whose loader it cannot read), then start it.",
       autopauseHardenedRunning:
@@ -1686,6 +1707,7 @@ export const en = {
       fieldImage: "Image",
       alreadyRunning: "Server is already running",
       mustBeRunning: "Server must be running",
+      portsTakenHeldBack: "Give it another port first: another server reserves its port.",
       autopauseHeldBack: "Remove ENABLE_AUTOPAUSE first: server hardening is on for its host.",
       streaming: "Streaming…",
       reconnecting: "Reconnecting…",
@@ -1791,6 +1813,10 @@ export const en = {
       version: "Version",
       javaVersion: "Java Version",
       modLoader: "Mod Loader",
+      packLoader: "Loader of the modpack",
+      packLoaderUnknown: "Not known",
+      packLoaderHint:
+        "The panel reads it from the modpack. Where it could not, set it here: a server reached by its name needs it to set up the PROXY protocol.",
       javaArgs: "Java Arguments",
       javaArgsPlaceholder: "-XX:+UseG1GC",
       versionPlaceholder: "latest",
@@ -1994,6 +2020,7 @@ export const en = {
       nodeRemoved: "Node {name} was removed. Its archive stays on that machine; only the entry can be deleted here.",
       archiveChanged: "The backup archive is not the one that was made: its checksum differs",
       notCompleted: "The backup was not completed, so its archive may be partial: it is not restored",
+      backupMoved: "The backup was being moved to another place. Start the restore again.",
       shareRunning: "This backup is being shared already: try again when that share has finished",
       restoreNoRoom:
         "There is not enough free space on the server's disk to restore this backup. Nothing was restored. Free up some space and try again.",
@@ -2368,6 +2395,7 @@ export const en = {
       uploadBtn: "Upload",
       uploadSuccess: "File uploaded successfully",
       uploadFailed: "Upload failed",
+      tooLarge: "This file is larger than {limit}, the most that can be uploaded here.",
     },
     backups: {
       title: "Backups",
@@ -2472,12 +2500,24 @@ export const en = {
     GRANT_NOT_HELD: "You can only grant permissions you hold yourself.",
     HOLDS_MORE: "This holds permissions you do not hold yourself.",
     OWN_ACCOUNT: "You cannot enable or disable your own account.",
-    ROLE_IN_USE: "This role is assigned to users, so it cannot be renamed.",
+    ROLE_IN_USE: "This role is assigned to users, so it can be neither renamed nor deleted.",
     UNKNOWN_ROLE: "There is no role of that name.",
     ACCESS_NOT_HELD: "You can only grant server permissions you hold on this server yourself.",
     ACCESS_HOLDS_MORE: "This user holds more on this server than you do.",
     ACCESS_OWNER_ONLY: "Only the project's owner changes the access of the owner and the project's admins.",
+    WRONG_PASSWORD: "The current password is not correct.",
     CHANGED_MEANWHILE: "This was changed in the meantime. Reload and try again.",
+    LAST_SUPERADMIN: "This is the last account that holds every permission. Give them to another account first.",
+    INVALID_PERMISSION:
+      "“{entry}” is not a valid permission. A name has at most 256 characters, with no line breaks or tabs.",
+    INVALID_PERMISSIONS: "These permissions could not be read. Reload and try again.",
+    TOO_MANY_PERMISSIONS: "That is too many permissions at once: at most {limit}. Use a wildcard such as project.* instead.",
+    MEMBERS_DENIED: "Only the project's owner and its admins change its members.",
+    MEMBER_OWNER_ONLY: "Only the project's owner makes, changes and removes its admins.",
+    UNKNOWN_MEMBER_ROLE: "There is no such role in a project.",
+    ALREADY_MEMBER: "This user is already in the project.",
+    NO_SUCH_ACCOUNT: "This account does not exist, or it is disabled.",
+    NOT_A_MEMBER: "This user is no longer in the project. Reload the page.",
   },
   common: {
     cancel: "Cancel",
@@ -2563,6 +2603,7 @@ export const en = {
       SERVER_MOVE_BACKUPS_BACK_ONE: "{actor} moved 1 backup of server {server} made on {from} back to {to}",
       SERVER_MOVE_BACKUPS_KEPT: "{actor} kept {count} backups of server {server} made on {host} there",
       SERVER_MOVE_BACKUPS_KEPT_ONE: "{actor} kept 1 backup of server {server} made on {host} there",
+      SERVER_MOVE_BACKUPS_DISMISSED: "{actor} dismissed what moving the backups of server {server} back from {host} left behind",
       HOST_EMPTIED: "{actor} emptied {from} to {to}: moved {moved}, failed {failed}, skipped {skipped}",
       ROUTING_CHANGED: "{actor} changed the players' domain of the panel's machine",
       ROUTER_RESTARTED: "{actor} restarted the router of {host}",
@@ -2693,6 +2734,7 @@ export const en = {
         SERVER_MOVE_WAIT_GIVEN_UP: "Move cleanup given up",
         SERVER_MOVE_BACKUPS_BACK: "Backups moved back",
         SERVER_MOVE_BACKUPS_KEPT: "Backups kept on target",
+        SERVER_MOVE_BACKUPS_DISMISSED: "Leftovers of moving back dismissed",
         HOST_EMPTIED: "Host emptied",
         ROUTING_CHANGED: "Players' domain changed",
         ROUTER_RESTARTED: "Router restarted",
@@ -2788,6 +2830,10 @@ export const en = {
     worldUnknown: "The server's folder holds too many entries to tell whether it already has a world.",
     roomUnknown: "The free space on the server's disk could not be determined. Try again later.",
     noDiskRoom: "There is not enough free space on the panel's disk for this upload.",
+    nodeNoDiskRoom: "There is not enough free space on the disk of the server's node for this upload.",
+    diskFull: "The disk is full. Free up some space and try again.",
+    tryAgain: "Try again",
+    discard: "Discard",
     promised: "Your uploads under way already add up to as much as one upload may hold. Wait until one has finished.",
     zipEntries: "The zip holds more than 200,000 entries.",
     zipNames: "The names of the files in the zip are too long altogether.",

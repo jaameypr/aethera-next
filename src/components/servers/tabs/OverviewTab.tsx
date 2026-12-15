@@ -47,7 +47,12 @@ import { cn } from "@/lib/utils";
 import MetricsCharts, { useMetricsStream, type MetricsPoint } from "@/components/servers/MetricsCharts";
 import type { LiveServerStatus } from "@/lib/hooks/use-server-status";
 import { useLocale } from "@/context/locale-context";
-import { PORT_IN_USE_STATUS } from "@/host/rules/ports";
+import {
+  PORT_IN_USE_STATUS,
+  PORT_RESERVED,
+  RCON_PORT_NONE_FREE,
+  RCON_PORT_NONE_FREE_STATUS,
+} from "@/host/rules/ports";
 import { AUTOPAUSE_HARDENED, AUTOPAUSE_HARDENED_TEXT } from "@/host/rules/hardening";
 import { PROXY_KIND_UNKNOWN, PROXY_KIND_UNKNOWN_TEXT } from "@/host/rules/routing";
 
@@ -214,9 +219,16 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
   const [cancellingPlan, setCancellingPlan] = useState(false);
 
   const isTransitional = liveStatus === "starting" || liveStatus === "stopping";
-  // Its host hardens and its env turns autopause on: the panel refuses every
-  // start and restart (409), so none is offered until the key is removed.
-  const startRefused = !!live.autopauseRefused;
+  // Its host hardens and its env turns autopause on, or another server
+  // reserves a port of it: the panel refuses every start and restart (409), so
+  // none is offered until that is put right.
+  const portsTaken = live.portsTaken?.length ? live.portsTaken.join(", ") : null;
+  const refusal = live.autopauseRefused
+    ? { text: t("servers.overview.autopauseHardened"), heldBack: t("servers.overview.autopauseHeldBack") }
+    : portsTaken
+      ? { text: t("servers.overview.portsTaken", { ports: portsTaken }), heldBack: t("servers.overview.portsTakenHeldBack") }
+      : null;
+  const startRefused = refusal !== null;
 
   /**
    * Asks the panel to do something with the server. `versionAction` answers
@@ -225,8 +237,8 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
    */
   async function request(action: ActionPath, versionAction?: VersionAction) {
     // A start the panel refuses is not shown as one (a dialog may have been open when the refusal came).
-    if (startRefused && action !== "soft-stop" && action !== "stop") {
-      toast.error(t("servers.overview.autopauseHardened"));
+    if (refusal && action !== "soft-stop" && action !== "stop") {
+      toast.error(refusal.text);
       return;
     }
     // Show the new state at once; the page's status poller confirms it once
@@ -255,6 +267,10 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
         }
         // Refused for autopause on a hardened host: said in the user's language, with the fix.
         if (body.code === AUTOPAUSE_HARDENED) throw new Error(t("servers.overview.autopauseHardened"));
+        // Refused for a port another server reserves since: the page's notice says which, once the status says it.
+        if (body.code === PORT_RESERVED) throw new Error(t("servers.overview.portReserved"));
+        // Its RCON port is another server's, and its host has no free one for it.
+        if (body.code === RCON_PORT_NONE_FREE) throw new Error(t("servers.overview.rconPortNoneFree"));
         // Refused while several PROXY switches may be on and the one its software reads cannot be told.
         if (body.code === PROXY_KIND_UNKNOWN) throw new Error(t("servers.overview.proxyKindUnknown"));
         throw new Error(body.error ?? t("servers.overview.actionFailed"));
@@ -354,11 +370,13 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
   const containerStatus =
     storedStatus === PORT_IN_USE_STATUS
       ? t("servers.create.portTaken")
-      : storedStatus === AUTOPAUSE_HARDENED_TEXT
-        ? t("servers.overview.autopauseHardened")
-        : storedStatus === PROXY_KIND_UNKNOWN_TEXT
-          ? t("servers.overview.proxyKindUnknown")
-          : storedStatus;
+      : storedStatus === RCON_PORT_NONE_FREE_STATUS
+        ? t("servers.overview.rconPortNoneFree")
+        : storedStatus === AUTOPAUSE_HARDENED_TEXT
+          ? t("servers.overview.autopauseHardened")
+          : storedStatus === PROXY_KIND_UNKNOWN_TEXT
+            ? t("servers.overview.proxyKindUnknown")
+            : storedStatus;
 
   const spinnerOrIcon = (
     Icon: React.ComponentType<{ className?: string }>,
@@ -395,9 +413,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
       ? t(`servers.status.${liveStatus}`)
       : !isStopped
         ? t("servers.overview.alreadyRunning")
-        : startRefused
-          ? t("servers.overview.autopauseHeldBack")
-          : null;
+        : (refusal?.heldBack ?? null);
   const runningReason = unreachable
     ? t("servers.hosts.noAction")
     : isTransitional
@@ -406,7 +422,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
         ? t("servers.overview.mustBeRunning")
         : null;
   // A restart starts the server again: held back as a start is.
-  const restartReason = runningReason ?? (startRefused ? t("servers.overview.autopauseHeldBack") : null);
+  const restartReason = runningReason ?? refusal?.heldBack ?? null;
 
   // Wrap a disabled button so the reason is explained on hover/focus.
   const withReason = (node: React.ReactNode, reason: string | null) =>
@@ -575,6 +591,21 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
             {liveStatus === "running" || liveStatus === "starting"
               ? t("servers.overview.autopauseHardenedRunning")
               : t("servers.overview.autopauseHardened")}
+          </p>
+        </div>
+      )}
+
+      {/* Another server reserves a port of it (given away while this one was elsewhere): it does not start until one of the two has another port */}
+      {portsTaken && (
+        <div
+          role="alert"
+          className="flex gap-3 rounded-lg border border-destructive/40 bg-destructive-muted p-3 text-sm"
+        >
+          <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-destructive" />
+          <p className="min-w-0 flex-1 text-destructive">
+            {liveStatus === "running" || liveStatus === "starting"
+              ? t("servers.overview.portsTakenRunning", { ports: portsTaken })
+              : t("servers.overview.portsTaken", { ports: portsTaken })}
           </p>
         </div>
       )}

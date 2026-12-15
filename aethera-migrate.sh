@@ -467,9 +467,10 @@ print("GENERATION " + (ident ? ident.generation : 0));
 print("JOBS " + (db.asyncjobs.countDocuments({ status: { $in: ["pending", "running"] } }) +
   db.installedmodules.countDocuments({ status: { $in: ["installing", "updating", "uninstalling"] } })));
 // Server moves (server-move.service activeMoveCount, movesAwaitingConfirmation).
+// The filter below is MOVES_IN_FLIGHT (db/models/server-move): the same, test-pinned.
 const revoked = db.nodes.find({ state: "revoked" }, { _id: 1 }).toArray().map((n) => n._id.toString());
 print("MOVES " +
-  (db.servermoves.countDocuments({ state: { $in: ["moving", "reverting", "confirming"] }, waitingFor: null, error: null }) +
+  (db.servermoves.countDocuments({ $or: [{ state: { $in: ["moving", "reverting", "confirming"] }, waitingFor: null, error: null }, { targetBackupsMoving: { $exists: true } }] }) +
    db.hostemptyruns.countDocuments({ state: { $in: ["running", "stopping", "confirming"] } })) + " " +
   (db.servermoves.countDocuments({ $or: [{ state: "confirming" }, { state: { $in: ["moved", "reverted"] } },
     { state: "failed", asideOnTarget: true }, { pending: { $ne: [] } }] }) +

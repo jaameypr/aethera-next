@@ -22,6 +22,9 @@ import {
 } from "@/lib/services/module-registry.service";
 import { provisionApiKey, ensureInternalApiKey } from "@/lib/services/module-auth.service";
 import { getDataDir, getBackupDir } from "@/lib/docker/storage";
+import { LOCAL_HOST_ID } from "@/lib/hosts";
+import { findPortUse } from "@/lib/services/port-check.service";
+import { withServerNamesLock } from "@/lib/services/server-folders.service";
 import type { ModuleManifest, InstalledModuleResponse } from "@/lib/api/types";
 
 /* ------------------------------------------------------------------ */
@@ -32,6 +35,8 @@ const CONTAINER_PREFIX = "aethera-mod-";
 const NETWORK = "aethera-net";
 const LABEL_PREFIX = "aethera.module";
 const MODULE_PORT_RANGE_START = 4000;
+/** How many ports from the start one allocation looks at before it gives up. */
+const MODULE_PORT_RANGE_SIZE = 2000;
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
@@ -41,17 +46,34 @@ function moduleContainerName(moduleId: string): string {
   return `${CONTAINER_PREFIX}${moduleId}`;
 }
 
-/** Find the next free host port for a module starting from MODULE_PORT_RANGE_START. */
-async function allocateHostPort(): Promise<number> {
+/**
+ * The host port an installed module is about to be deployed with: the one it
+ * has, if nothing else took it meanwhile, else the next free one from
+ * MODULE_PORT_RANGE_START. Free is one that no other module has, no game
+ * server of this machine has (its game or RCON port), and the machine does
+ * not answer as taken (findPortUse, which the servers' ports are checked with
+ * too). It is written to the module's record in the same step, under the lock
+ * the creates and port changes on this machine hold: from then on it is the
+ * module's, before its image is pulled, and while it is stopped.
+ */
+export async function takeModulePort(moduleId: string): Promise<number> {
   await connectDB();
-  const modules = await InstalledModuleModel.find(
-    { assignedPort: { $exists: true, $ne: null } },
-    { assignedPort: 1 },
-  ).lean();
-  const usedPorts = new Set(modules.map((m) => m.assignedPort));
-  let port = MODULE_PORT_RANGE_START;
-  while (usedPorts.has(port)) port++;
-  return port;
+  return withServerNamesLock(LOCAL_HOST_ID, async () => {
+    const free = async (port: number) =>
+      (await findPortUse({ ports: [port], host: LOCAL_HOST_ID, exceptModuleId: moduleId })) === null;
+    const own = (await InstalledModuleModel.findOne({ moduleId }).select("assignedPort").lean())?.assignedPort;
+    if (own && (await free(own))) return own;
+
+    for (let port = MODULE_PORT_RANGE_START; port < MODULE_PORT_RANGE_START + MODULE_PORT_RANGE_SIZE; port++) {
+      if (port === own || !(await free(port))) continue;
+      const written = await InstalledModuleModel.updateOne({ moduleId }, { $set: { assignedPort: port } });
+      if (written.matchedCount === 0) throw new Error(`Module "${moduleId}" is not installed`);
+      return port;
+    }
+    throw new Error(
+      `There is no free port from ${MODULE_PORT_RANGE_START} to ${MODULE_PORT_RANGE_START + MODULE_PORT_RANGE_SIZE - 1} for the module`,
+    );
+  });
 }
 
 function buildMongoUri(dbName: string): string {
@@ -402,7 +424,6 @@ export async function reinstallModule(
   }
 
   const manifest = doc.manifest as unknown as ModuleManifest;
-  const existingPort = doc.assignedPort;
 
   doc.status = "updating";
   await doc.save();
@@ -430,8 +451,8 @@ export async function reinstallModule(
     doc.containerName = undefined;
     doc.internalUrl = undefined;
 
-    // Redeploy: config is untouched, port is reused for public modules.
-    await deployDockerModule(doc, manifest, existingPort, options);
+    // Redeploy: config is untouched, a public module keeps its port.
+    await deployDockerModule(doc, manifest, options);
 
     doc.status = "running";
     doc.errorMessage = undefined;
@@ -642,11 +663,36 @@ async function hasLocalImage(ref: string): Promise<boolean> {
   }
 }
 
+/**
+ * Makes and starts a module's container. Its port is in its record before
+ * (takeModulePort); one it was given for a container that could not be made is
+ * taken from the record again, one it had before stays its own.
+ */
 async function deployDockerModule(
   doc: IInstalledModule,
   manifest: ModuleManifest,
-  existingPort?: number,
   options: ModuleImageOptions & { onImage?: (how: ModuleImageWay) => void } = {},
+): Promise<void> {
+  const had = doc.assignedPort;
+  let given: number | undefined;
+  try {
+    await makeModuleContainer(doc, manifest, options, async () => (given = await takeModulePort(doc.moduleId)));
+  } catch (err) {
+    if (given !== undefined && given !== had) {
+      await InstalledModuleModel.updateOne(
+        { moduleId: doc.moduleId, assignedPort: given },
+        { $unset: { assignedPort: 1 } },
+      ).catch((e) => console.error(`[module-manager] The port ${given} of ${manifest.id} could not be given back:`, e));
+    }
+    throw err;
+  }
+}
+
+async function makeModuleContainer(
+  doc: IInstalledModule,
+  manifest: ModuleManifest,
+  options: ModuleImageOptions & { onImage?: (how: ModuleImageWay) => void },
+  takePort: () => Promise<number>,
 ): Promise<void> {
   if (!manifest.docker) {
     throw new Error("Docker config missing in manifest");
@@ -664,14 +710,14 @@ async function deployDockerModule(
   });
   options.onImage?.(how);
 
-  // Only allocate a host port for public modules (those with a web UI)
+  // Only public modules (those with a web UI) have a host port
   let hostPort: number | undefined;
   const ports: Array<{ container: number; protocol: "tcp" | "udp"; host?: number }> = [];
 
   if (exposure === "public") {
-    hostPort = existingPort ?? await allocateHostPort();
+    hostPort = await takePort();
     ports.push({ host: hostPort, container: containerPort, protocol: "tcp" as const });
-    console.log(`[module-manager] Public module: allocated host port ${hostPort} for ${manifest.id}`);
+    console.log(`[module-manager] Public module: host port ${hostPort} for ${manifest.id}`);
   } else {
     console.log(`[module-manager] Internal module: no host port for ${manifest.id}`);
   }

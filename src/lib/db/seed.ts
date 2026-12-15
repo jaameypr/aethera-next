@@ -3,6 +3,12 @@ import { UserModel } from "./models/user";
 import { RoleModel } from "./models/role";
 import { hashPassword } from "../auth/password";
 
+/**
+ * What a new panel starts with: the admin role, and the first account from
+ * the .env. Runs at every start, so the account is made only where there is
+ * none at all: one that was deleted, or that the setup page made under
+ * another name, must not bring back a way in with the password of the .env.
+ */
 export async function seed() {
   await connectDB();
 
@@ -20,8 +26,7 @@ export async function seed() {
   }
 
   // Create initial admin user
-  const existingAdmin = await UserModel.findOne({ username: "admin" });
-  if (!existingAdmin) {
+  if (!(await UserModel.exists({}))) {
     const username = process.env.ADMIN_USERNAME || "admin";
     const email = process.env.ADMIN_EMAIL || "admin@localhost";
     const password = process.env.ADMIN_PASSWORD;
@@ -44,7 +49,7 @@ export async function seed() {
       console.log(`Created admin user: ${username}`);
     }
   } else {
-    console.log("Admin user already exists, skipping");
+    console.log("There are users already, skipping the admin user");
   }
 
   console.log("Seed complete.");

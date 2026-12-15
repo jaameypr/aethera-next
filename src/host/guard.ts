@@ -205,7 +205,7 @@ function components(value: unknown): BackupComponent[] {
 
 function data(value: unknown, max: number, what: string): Uint8Array {
   if (!(value instanceof Uint8Array)) refuse(`${what} is not bytes`);
-  if (value.byteLength > max) throw new HostError("TOO_LARGE", `${what} is larger than ${max} bytes`);
+  if (value.byteLength > max) throw new HostError("TOO_LARGE", `${what} holds at most ${sizeText(max)}`, { limit: max });
   return value;
 }
 
@@ -419,6 +419,7 @@ function noArguments(extra: unknown[], what: string): void {
 function removal(value: unknown): ContainerRemoval {
   const how = plainObject(value, "How a container is removed");
   if (how.mode === "force") return { mode: "force" };
+  if (how.mode === "stopped") return { mode: "stopped" };
   if (how.mode === "graceful" || how.mode === "replace") {
     return {
       mode: how.mode,
@@ -644,6 +645,9 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
           const o = plainObject(options, "The options");
           if (o.ignoreContainerId !== undefined) containerId(o.ignoreContainerId);
           optionalBoolean(o.quick, "Quick");
+          if (o.protocol !== undefined && o.protocol !== "tcp" && o.protocol !== "udp") {
+            refuse("A port's protocol is tcp or udp");
+          }
         }
         return host.ports.check(port, options);
       },
@@ -664,7 +668,9 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
         path(p);
         if (typeof content !== "string") refuse("The content is not text");
         if (Buffer.byteLength(content) > TEXT_FILE_MAX_BYTES) {
-          throw new HostError("TOO_LARGE", `A text file holds at most ${TEXT_FILE_MAX_BYTES} bytes`);
+          throw new HostError("TOO_LARGE", `A text file holds at most ${sizeText(TEXT_FILE_MAX_BYTES)}`, {
+            limit: TEXT_FILE_MAX_BYTES,
+          });
         }
         return host.files.write(ref, p, content);
       },
@@ -720,7 +726,8 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
           await stream.cancel().catch(() => {});
           throw err;
         }
-        const tooLarge = () => new HostError("TOO_LARGE", `An add-on is larger than ${ADDON_MAX_BYTES} bytes`);
+        const tooLarge = () =>
+          new HostError("TOO_LARGE", `An add-on holds at most ${sizeText(ADDON_MAX_BYTES)}`, { limit: ADDON_MAX_BYTES });
         return host.addons.uploadStream(...checked, capped(stream, ADDON_MAX_BYTES, tooLarge));
       },
       remove: async (ref, kind, filename) =>

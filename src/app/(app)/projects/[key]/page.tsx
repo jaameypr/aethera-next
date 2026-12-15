@@ -96,6 +96,7 @@ export default async function ProjectDetailPage({ params }: Props) {
             members={membersData}
             isAdmin={!!isAdmin}
             isOwner={isOwner}
+            selfId={session.userId}
           />
         </aside>
       </div>

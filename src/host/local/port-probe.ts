@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { isContainerNotFound } from "../errors";
 import type { DockerClient } from "./docker-client";
-import { saysPortInUse } from "../rules/ports";
+import { saysPortInUse, type PortProtocol } from "../rules/ports";
 
 /**
  * Asking Docker to publish a port for a moment.
@@ -78,6 +78,8 @@ export interface ProbeOptions {
   command?: readonly string[];
   namePrefix?: string;
   timeoutMs?: number;
+  /** What the port is published over; TCP when not said. */
+  protocol?: PortProtocol;
 }
 
 function errorText(err: unknown): string {
@@ -97,7 +99,7 @@ export async function publishProbe(
   options: ProbeOptions,
 ): Promise<ProbeAnswer> {
   const name = `${options.namePrefix ?? PROBE_NAME_PREFIX}${port}-${randomBytes(4).toString("hex")}`;
-  const key = `${port}/tcp`;
+  const key = `${port}/${options.protocol ?? "tcp"}`;
 
   type Probe = Awaited<ReturnType<DockerClient["createContainer"]>>;
   let container: Probe | undefined;

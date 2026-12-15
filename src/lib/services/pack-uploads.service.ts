@@ -6,6 +6,7 @@ import { badRequest, HttpError } from "@/lib/api/errors";
 import { panelStore } from "@/lib/hosts";
 import { describeMrpackIndex, type ResolvedPackInfo } from "@/lib/services/pack-resolution.service";
 import { OPEN_UPLOADS_PER_USER, UPLOAD_IDLE_MS } from "@/lib/services/server-uploads.service";
+import { cancelledUpload, rememberCancel, wasCancelled } from "@/lib/services/upload-tombstones";
 
 /**
  * Modpack files (.mrpack) uploaded in pieces for a new server.
@@ -100,16 +101,18 @@ export function acceptPackPiece(
   data: Uint8Array,
 ): Promise<number> {
   checkId(uploadId);
-  return inTurn(`${owner}:${uploadId}`, () =>
-    panelStore().packUploads.append(
+  return inTurn(`${owner}:${uploadId}`, async () => {
+    // A first piece that was on its way when the upload was cancelled starts nothing again.
+    if (offset === 0 && (await wasCancelled("pack", owner, uploadId))) throw cancelledUpload();
+    return panelStore().packUploads.append(
       owner,
       uploadId,
       offset,
       data,
       { target: PACK_TARGET, purpose: PACK_PURPOSE, size },
       { max: uploadMaxBytes(), ...limits(owner) },
-    ),
-  );
+    );
+  });
 }
 
 /**
@@ -117,14 +120,22 @@ export function acceptPackPiece(
  * lets go of a pack it replaced or no longer uses. Only the user's own: a
  * pack of another user's under the same id is none of theirs (NOT_FOUND).
  * One a server is being made with is left to it (409).
+ *
+ * It is also the cancel of an upload that has not arrived whole: the staged
+ * pieces go, and a first piece of that upload still on its way is refused
+ * (410, see upload-tombstones). With neither a kept pack nor a staged upload
+ * the answer is 404, the tombstone is left all the same.
  */
 export function discardKeptPack(owner: string, uploadId: unknown): Promise<void> {
   checkId(uploadId);
   return inTurn(`${owner}:${uploadId}`, () =>
     panelStore().packUploads.inOwnerTurn(owner, async () => {
       const packs = panelStore().packs;
-      if (!(await packs.kept(owner)).includes(uploadId)) throw new HttpError(404, "There is no such pack");
-      if (taken.has(takenKey(owner, uploadId))) throw new HttpError(409, PACK_IN_USE);
+      const isKept = (await packs.kept(owner)).includes(uploadId);
+      if (isKept && taken.has(takenKey(owner, uploadId))) throw new HttpError(409, PACK_IN_USE);
+      await rememberCancel("pack", owner, uploadId);
+      await panelStore().packUploads.remove(owner, uploadId);
+      if (!isKept) throw new HttpError(404, "There is no such pack");
       await packs.remove(uploadId, owner);
     }),
   );

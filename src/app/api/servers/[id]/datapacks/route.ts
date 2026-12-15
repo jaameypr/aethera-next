@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
+import { uploadForm } from "@/lib/api/upload-form";
 import { errorResponse, notFound } from "@/lib/api/errors";
 import { getServer } from "@/lib/services/server.service";
 import { listDatapacks, uploadDatapack } from "@/lib/services/addon.service";
@@ -24,7 +25,7 @@ export const POST = withAuth(async (req: NextRequest, { session, params }) => {
     if (!server) throw notFound("Server not found");
     await assertServerPermission(server, session.userId, "server.files");
 
-    const formData = await req.formData();
+    const formData = await uploadForm(req);
     const file = formData.get("file") as File | null;
     if (!file) {
       return Response.json({ error: "file is required" }, { status: 400 });

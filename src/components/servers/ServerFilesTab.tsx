@@ -25,7 +25,8 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
-import { uploadPercent, uploadToServer } from "@/lib/utils/server-upload";
+import { offerToGoOn } from "@/components/servers/upload-again";
+import { discardUpload, uploadPercent, uploadToServer } from "@/lib/utils/server-upload";
 import { SERVER_FOLDER_ITSELF } from "@/host/rules/server-folder";
 import { UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
 import {
@@ -320,10 +321,13 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
     document.body.removeChild(a);
   }
 
-  async function handleUploadFiles(files: FileList, targetPath = "") {
+  /** Uploads the files; those in `goOn` (by their upload's id) go on with one that stopped at a full disk. */
+  async function handleUploadFiles(files: Iterable<File>, targetPath = "", goOn?: ReadonlyMap<File, string>) {
     const fileArray = Array.from(files);
     const count = fileArray.length;
     const failures: { name: string; error: string }[] = [];
+    /** Those that stopped at a full disk: the panel keeps what arrived of them. */
+    const stopped = new Map<File, string>();
     let cancelled = 0;
     // A few at a time: on a node, each upload takes one of a few transfer slots.
     let next = 0;
@@ -337,9 +341,12 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
         const update = (change: Partial<UploadRow>) =>
           setUploads((rows) => rows.map((r) => (r.key === key ? { ...r, ...change } : r)));
         setUploads((rows) => [...rows, { key, name: file.name, percent: 0, finishing: false }]);
+        let uploadId = "";
         try {
           await uploadToServer(serverId, file, "file", { path: uploadPath }, {
             signal: controller.signal,
+            goOn: goOn?.get(file),
+            onStarted: (started) => (uploadId = started),
             onProgress: (p) => update({ percent: p.percent }),
             onJobAccepted: () => update({ finishing: true, percent: 0 }),
             onFinishing: (job) => update({ percent: Math.round(job.progress ?? 0) }),
@@ -347,7 +354,10 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
         } catch (err) {
           // A cancel is the user's own doing: nothing to report.
           if (err instanceof UploadError && err.kind === "cancelled") cancelled++;
-          else failures.push({ name: file.name, error: uploadErrorText(err, t, err instanceof Error ? err.message : String(err)) });
+          else {
+            if (err instanceof UploadError && err.kept) stopped.set(file, uploadId);
+            failures.push({ name: file.name, error: uploadErrorText(err, t, err instanceof Error ? err.message : String(err)) });
+          }
         } finally {
           uploadControllers.current.delete(key);
           setUploads((rows) => rows.filter((r) => r.key !== key));
@@ -364,7 +374,20 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
     } else {
       const [first] = failures;
       const more = failures.length > 1 ? ` ${t("servers.files.uploadFailedMore", { count: failures.length - 1 })}` : "";
-      toast.error(`${t("servers.files.uploadFailedWith", { name: first.name, error: first.error })}${more}`);
+      const said = `${t("servers.files.uploadFailedWith", { name: first.name, error: first.error })}${more}`;
+      if (stopped.size > 0) {
+        toast.error(
+          said,
+          offerToGoOn(
+            t,
+            `upload-${[...stopped.values()][0]}`,
+            () => void handleUploadFiles(stopped.keys(), targetPath, stopped),
+            () => stopped.forEach((uploadId) => void discardUpload(serverId, uploadId)),
+          ),
+        );
+      } else {
+        toast.error(said);
+      }
     }
     if (uploaded > 0) fetchTree();
   }

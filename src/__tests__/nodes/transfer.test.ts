@@ -939,6 +939,7 @@ describe("the runner fetching what the panel sends", () => {
     await expect(readAll(stream)).rejects.toMatchObject({
       code: "TOO_LARGE",
       message: "The panel sends more than 1 MiB, which is more than may be taken",
+      limit: MiB,
     });
   });
 

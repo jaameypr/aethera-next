@@ -1,4 +1,4 @@
-import { canonicalPermissionName, decidingPermission, mergePermissions } from "@/lib/permissions";
+import { mergePermissions } from "@/lib/permissions";
 import type { PermissionEntry } from "@/lib/api/types";
 
 // What a change to someone's permissions (or a role's) gives them, read the
@@ -7,10 +7,10 @@ import type { PermissionEntry } from "@/lib/api/types";
 // out must hold it themselves, in full. Pure: the admin pages use it to offer
 // only what the server will allow; grant-limits enforces it.
 
-/** What someone holds: their own entries, and their roles'. */
+/** What someone holds: their own entries, and their roles'. Never changed once made: it is read once (see readingOf). */
 export interface Held {
-  userPermissions: PermissionEntry[];
-  rolePermissions: PermissionEntry[];
+  readonly userPermissions: readonly PermissionEntry[];
+  readonly rolePermissions: readonly PermissionEntry[];
 }
 
 export const NOTHING: Held = { userPermissions: [], rolePermissions: [] };
@@ -36,6 +36,69 @@ function scopeOf(wildcard: string): string {
   return wildcard === "*" ? "" : wildcard.slice(0, -1);
 }
 
+/**
+ * What someone holds, merged as it counts (mergePermissions), and laid out so
+ * that each question is one look: a check asks about every name of everyone
+ * it is about, and a request may send 1000 of them.
+ */
+interface Reading {
+  /** The entry of each name. */
+  entries: ReadonlyMap<string, PermissionEntry>;
+  /** How long the scopes of their wildcards are ("project." for "project.*"), each length once, the longest first. */
+  scopeLengths: readonly number[];
+  /** The names denied, sorted: those under one scope stand side by side. */
+  denied: readonly string[];
+}
+
+const readings = new WeakMap<Held, Reading>();
+
+/** `held` as read once, however often a check asks. */
+function readingOf(held: Held): Reading {
+  const known = readings.get(held);
+  if (known) return known;
+
+  const entries = new Map<string, PermissionEntry>();
+  const scopeLengths = new Set<number>();
+  const denied: string[] = [];
+  for (const entry of mergePermissions(held.rolePermissions, held.userPermissions)) {
+    const { name } = entry;
+    if (typeof name !== "string") continue;
+    entries.set(name, entry);
+    if (name.endsWith(".*")) scopeLengths.add(name.length - 1);
+    if (entry.allow === false) denied.push(name);
+  }
+  const reading: Reading = {
+    entries,
+    scopeLengths: [...scopeLengths].sort((a, b) => b - a),
+    denied: denied.sort(),
+  };
+  readings.set(held, reading);
+  return reading;
+}
+
+/** The entry of the closest wildcard `name` is under: the longest. */
+function closestWildcard(reading: Reading, name: string): PermissionEntry | null {
+  for (const length of reading.scopeLengths) {
+    if (length > name.length || name[length - 1] !== ".") continue;
+    const entry = reading.entries.get(name.slice(0, length) + "*");
+    if (entry) return entry;
+  }
+  return null;
+}
+
+/** Whether any name that starts with `scope` is denied. */
+function deniesUnder(reading: Reading, scope: string): boolean {
+  const { denied } = reading;
+  let low = 0;
+  let high = denied.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (denied[middle] < scope) low = middle + 1;
+    else high = middle;
+  }
+  return low < denied.length && denied[low].startsWith(scope);
+}
+
 /** A name to ask about: one that has an entry, or (under) every name of a wildcard's that has none. */
 interface Probe {
   name: string;
@@ -52,11 +115,7 @@ function probes(...sets: Held[]): Probe[] {
   const names = new Set<string>();
   const wildcards = new Set<string>(["*"]);
   for (const set of sets) {
-    for (const e of [...set.userPermissions, ...set.rolePermissions]) {
-      if (typeof e?.name !== "string") continue;
-      const name = canonicalPermissionName(e.name);
-      (isWildcard(name) ? wildcards : names).add(name);
-    }
+    for (const name of readingOf(set).entries.keys()) (isWildcard(name) ? wildcards : names).add(name);
   }
   return [
     ...[...names].map((name) => ({ name })),
@@ -65,19 +124,18 @@ function probes(...sets: Held[]): Probe[] {
 }
 
 /**
- * The entry that decides a probe for `held`. Of the names under a wildcard
- * that have no entry, only the wildcards are asked: the name that stands for
- * them is one someone can enter too, and an entry of that name decides
- * nothing but that name.
+ * The entry that decides a probe for `held`, as decidingPermission finds it:
+ * the name's own, else "*", else the closest wildcard. Of the names under a
+ * wildcard that have no entry, only the wildcards are asked: the name that
+ * stands for them is one someone can enter too, and an entry of that name
+ * decides nothing but that name.
  */
 function decide(held: Held, probe: Probe): PermissionEntry | null {
-  if (!probe.under) return decidingPermission(held.userPermissions, held.rolePermissions, probe.name);
-  const wildcards = (entries: PermissionEntry[]) =>
-    entries.filter((e) => typeof e?.name === "string" && isWildcard(e.name));
-  return decidingPermission(
-    wildcards(held.userPermissions),
-    wildcards(held.rolePermissions),
-    scopeOf(probe.under) + FRESH,
+  const reading = readingOf(held);
+  return (
+    (probe.under === undefined ? reading.entries.get(probe.name) : undefined) ??
+    reading.entries.get("*") ??
+    closestWildcard(reading, probe.name)
   );
 }
 
@@ -128,10 +186,8 @@ export function holdsGain(actor: Held, gain: Gain): boolean {
   const mine = decide(actor, gain);
   if (!mine?.allow) return false;
   if (gain.under) {
-    const scope = scopeOf(gain.under);
-    return !mergePermissions(actor.rolePermissions, actor.userPermissions).some(
-      (p) => p.allow === false && (p.name === "*" || p.name.startsWith(scope)),
-    );
+    const reading = readingOf(actor);
+    return reading.entries.get("*")?.allow !== false && !deniesUnder(reading, scopeOf(gain.under));
   }
   return !looser(gain.limit, limitOf(mine, gain.name));
 }
@@ -150,9 +206,11 @@ export function holdsMoreThan(target: Held, actor: Held): boolean {
   return gainsNotHeld(actor, NOTHING, target).some((g) => !isObjectGrant(g.name));
 }
 
+const EVERYTHING: Held = { userPermissions: [{ name: "*", allow: true }], rolePermissions: [] };
+
 /** Whether `held` allows everything there is: "*" with nothing under it denied, and no limit. */
 export function holdsEverything(held: Held): boolean {
-  return gainsNotHeld(held, NOTHING, { userPermissions: [{ name: "*", allow: true }], rolePermissions: [] }).length === 0;
+  return gainsNotHeld(held, NOTHING, EVERYTHING).length === 0;
 }
 
 /**

@@ -2239,6 +2239,10 @@ describe("leftovers that must not stay for good", () => {
       },
     });
     expect(await moves.moveView(id, OWNER)).toMatchObject({ state: "confirmed", givenUp: { folder: expect.any(String) } });
+    // The archive names are the server's backups': who may not see them sees how many (#140).
+    const member = new mongoose.Types.ObjectId().toString();
+    expect((await moves.moveView(id, member))!.givenUp).toMatchObject({ archives: [], archiveCount: 1 });
+    expect((await moves.moveView(id, OWNER))!.givenUp).toMatchObject({ archives: [move.backups[0].fromPath], archiveCount: 1 });
     expect(await moves.movesAwaitingConfirmation()).toBe(0);
     expect(await ProjectLogModel.findOne({ action: "SERVER_MOVED", "details.result": "givenUp" }).lean()).not.toBeNull();
     // It is not tried any more, and nothing was removed.
@@ -4994,6 +4998,35 @@ describe("the follow-ups of a move (#69)", () => {
     await ServerMoveModel.updateOne({ _id: move._id }, { $set: { state: "confirmed" } });
     expect(await moves.moveView(id, OWNER)).not.toBeNull();
     expect(await moves.moveView(id, member)).toBeNull();
+  }, 90_000);
+
+  it("writes an entry in the activity log when the list of what moving back left is dismissed (#140)", async () => {
+    const { a, id, made } = await wentBackWithBackup();
+    await moves.moveTargetBackups(id, OWNER);
+    await until(async () => {
+      const now = await ServerMoveModel.findOne({ serverId: id }).lean();
+      return (await BackupModel.findById(made.id).lean())?.host === a.nodeId && !now?.targetBackupsMoving;
+    });
+    const move = (await ServerMoveModel.findOne({ serverId: id }).lean())!;
+    await ServerMoveModel.updateOne(
+      { _id: move._id },
+      {
+        $set: {
+          targetBackupsFailed: [
+            { backupId: new mongoose.Types.ObjectId(made.id), name: "made-there.tar.gz", error: "Moved back; its old copy on the target could not be removed (x)", left: "x" },
+          ],
+        },
+      },
+    );
+    expect(await ProjectLogModel.countDocuments({ action: "SERVER_MOVE_BACKUPS_DISMISSED" })).toBe(0);
+
+    await moves.keepTargetBackups(id, OWNER);
+
+    // Nothing was kept (it was moved back), so no "kept"; the dismissal is what is written, with who and what.
+    expect(await ProjectLogModel.countDocuments({ action: "SERVER_MOVE_BACKUPS_KEPT" })).toBe(0);
+    expect(await ProjectLogModel.find({ action: "SERVER_MOVE_BACKUPS_DISMISSED" }).lean()).toEqual([
+      expect.objectContaining({ details: expect.objectContaining({ moveId: String(move._id), count: 1 }) }),
+    ]);
   }, 90_000);
 
   /** As a panel leaves it that stopped while it copied the archive, settled since: listed as not moved back. */
