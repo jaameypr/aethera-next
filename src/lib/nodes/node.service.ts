@@ -531,8 +531,9 @@ export async function revokeNode(nodeId: string, actorId: string, options: { tol
     nodeName: node.name,
     ...(node.keyFingerprint ? { keyFingerprint: node.keyFingerprint } : {}),
   });
-  // Its network's hostname on the panel's router leads nowhere now.
-  if (node.local && node.network) {
+  // Its network's hostname on the panel's router leads nowhere now, unless another node of the network is there (after a move of the panel).
+  const here = node.local ? await localNode() : null;
+  if (node.local && node.network && !(here?.live && here.networkId === node.network.toString())) {
     await dropLocalRoute(node.network.toString()).catch((err) =>
       console.error(`[nodes] The hostname of the revoked node "${node.name}" could not be taken away:`, err),
     );

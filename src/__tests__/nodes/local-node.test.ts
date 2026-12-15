@@ -152,6 +152,7 @@ describe("enrolling on the panel's machine", () => {
     expect(node?.local?.servicePorts).toEqual([44955, 45954]);
     expect(await local.localNode()).toEqual({
       id: added.nodeId,
+      live: true,
       name: added.nodeName,
       networkId: node?.network?.toString(),
       hosts: ["local"],
@@ -270,15 +271,26 @@ describe("one place", () => {
     expect((await local.localNode())?.id).toBe(a.nodeId);
   });
 
-  it("the place is free again once the node is revoked or removed", async () => {
-    for (const gone of [nodes.revokeNode, (id: string, by: string) => nodes.removeNode(id, by, { leaveData: false })]) {
-      const added = await waiting();
-      expect((await tryEnroll(added.token, proven(added.token))).enrolled).not.toBeNull();
-      await gone(added.nodeId, admin);
-      expect(await local.localNode()).toBeNull();
-    }
-    const last = await waiting();
-    expect((await tryEnroll(last.token, proven(last.token))).enrolled).not.toBeNull();
+  it("a revoked node keeps its place and its ports until it is removed: CloudNet runs on there till someone uninstalls it", async () => {
+    const added = await waiting();
+    expect((await tryEnroll(added.token, proven(added.token))).enrolled).not.toBeNull();
+    expect(await local.localNode()).toMatchObject({ id: added.nodeId, live: true });
+    await nodes.revokeNode(added.nodeId, admin);
+    expect(await local.localNode()).toMatchObject({ id: added.nodeId, live: false });
+    const taken = () => ports.findPortUse({ ports: [44960], quick: true });
+    expect(await taken()).toEqual({ port: 44960, protocol: "tcp", by: "cloudnet" });
+    // It is the panel's router's no more.
+    await NetworkModel.updateOne({ key: `net-${count}` }, { $set: { localRoute: { name: "lobby", proxyProtocol: false } } });
+    expect(await local.localNodeRoute()).toBeNull();
+
+    // An install there shows that the old one is gone from the machine: the new one counts.
+    const next = await waiting();
+    expect((await tryEnroll(next.token, proven(next.token, { proxyPort: 44951 }))).enrolled).not.toBeNull();
+    expect(await local.localNode()).toMatchObject({ id: next.nodeId, live: true, proxyPort: 44951 });
+
+    for (const { nodeId } of [next, added]) await nodes.removeNode(nodeId, admin, { leaveData: false });
+    expect(await local.localNode()).toBeNull();
+    expect(await taken()).toBeNull();
   });
 
   it("the panel moved: the old node is an ordinary one, and the new machine's place is free", async () => {

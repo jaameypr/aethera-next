@@ -17,6 +17,8 @@ import type { LocalPorts } from "@/host/rules/local-node";
 
 export interface LocalNode extends LocalPorts {
   id: string;
+  /** false: revoked. CloudNet may still run there, so its ports stay kept and its place taken until it is removed. */
+  live: boolean;
   name: string;
   networkId: string;
   memoryMaxMb: number;
@@ -24,7 +26,7 @@ export interface LocalNode extends LocalPorts {
   hosts: string[];
 }
 
-type Marked = Pick<INode, "_id" | "name" | "network" | "local">;
+type Marked = Pick<INode, "_id" | "name" | "network" | "local" | "state">;
 
 /**
  * Whether a node's mark is of the Docker the panel runs in now (`engine`).
@@ -36,25 +38,27 @@ export function isMarkedLocal(node: Pick<INode, "local">, engine: string | null)
   return engine === null || node.local.engine === engine;
 }
 
-/** The live node on the panel's machine now, or null. Docker is asked only when a node has a mark at all. */
+/** The node on the panel's machine now, or null. Docker is asked only when a node has a mark at all. */
 export async function localNode(): Promise<LocalNode | null> {
   await connectDB();
   const marked = await NodeModel.find({
     role: "cloudnet",
-    state: { $in: ["pending", "active"] },
+    state: { $ne: "removed" },
     "local.engine": { $type: "string" },
   })
-    .select("name network local")
+    .select("name network local state")
     // The newest first: which one counts while Docker does not answer, after a move of the panel.
     .sort({ "local.at": -1 })
     .lean<Marked[]>();
   if (marked.length === 0) return null;
   const engine = await panelEngineId();
-  const node = marked.find((one) => isMarkedLocal(one, engine));
+  const here = marked.filter((one) => isMarkedLocal(one, engine));
+  const node = here.find((one) => one.state !== "revoked") ?? here[0];
   if (!node?.local) return null;
   const { proxyPort, servicePorts, memoryMaxMb, hosts } = node.local;
   return {
     id: node._id.toString(),
+    live: node.state !== "revoked",
     name: node.name,
     networkId: node.network?.toString() ?? "",
     proxyPort,
@@ -72,10 +76,10 @@ export interface LocalNodeRoute {
   proxyProtocol: boolean;
 }
 
-/** That route, while the node is there; null without the node or without a name for it. */
+/** That route, while the node is there and not revoked; null without the node or without a name for it. */
 export async function localNodeRoute(): Promise<LocalNodeRoute | null> {
   const node = await localNode();
-  if (!node?.networkId) return null;
+  if (!node?.live || !node.networkId) return null;
   const network = await NetworkModel.findById(node.networkId).select("localRoute").lean<Pick<INetwork, "localRoute">>();
   const route = network?.localRoute;
   return route?.name
