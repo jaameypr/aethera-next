@@ -449,6 +449,25 @@ describe("removing a node", () => {
     expect(c.wireguard!.address.endsWith(".3")).toBe(true);
   });
 
+  it("lets it take no new services when its CloudNet ended itself and systemd started it again before anyone looked", async () => {
+    const [, b] = await cluster("vm-a", "vm-b");
+    b.services = [{ task: "Lobby" }];
+    const job = await leave(b, true, async () => {
+      await draining();
+      world.now.emptied(b);
+      world.now.start(b);
+      expect(b.run!.drain).toBe(false);
+      b.services = [{ task: "Lobby" }];
+      states.forgetNetworkStates();
+      await vi.waitFor(() => expect(b.run!.drain).toBe(true), { timeout: 5000, interval: 5 });
+      expect((await jobOf()).step).toBe("drain");
+      world.now.emptied(b);
+      states.forgetNetworkStates();
+    });
+    expect(job).toMatchObject({ state: "done", nodeName: "vm-b", errorNodes: [] });
+    expect(b.unit).toBe("inactive");
+  });
+
   it("stops waiting when a person says so", async () => {
     const [, b] = await cluster("vm-a", "vm-b");
     b.services = [{ task: "Lobby" }];

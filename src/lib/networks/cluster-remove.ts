@@ -151,12 +151,17 @@ async function drained(networkId: string, nodes: ClusterNode[], node: ClusterNod
     }
     const state = await getNetworkState(networkId);
     // Only a list read since then says that nothing is left.
-    if (isKnown(state) && state.readAt! >= since && servicesOn(state, node).every((s) => s.stopped)) return true;
+    if (isKnown(state) && state.readAt! >= since) {
+      if (servicesOn(state, node).every((s) => s.stopped)) return true;
+      // With its last service it ends its CloudNet, and systemd starts that again: one that takes
+      // services, as the flag is gone. Nothing to fail for, the next look asks again.
+      if (state.nodes.some((n) => n.id === node.id && !n.draining)) await setDraining(by.id, cloudnetId, true).catch(() => {});
+    }
     await pause();
   }
 }
 
-/** The node stays after all. With its last service it may have ended its CloudNet itself: then that starts again. */
+/** The node stays after all. With its last service it may have ended its CloudNet itself: where it is not back yet, it is started. */
 async function stay(networkId: string, nodes: ClusterNode[], node: ClusterNode, by: ClusterNode, cloudnetId: string): Promise<void> {
   await setNodeCluster(networkId, node.id, { ...node.cluster!, state: "member" });
   const status = await nodeClusterStatus(node.id).catch(() => null);

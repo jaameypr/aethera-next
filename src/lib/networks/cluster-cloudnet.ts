@@ -128,7 +128,7 @@ export async function forgetNodeAt(nodeId: string, id: string): Promise<void> {
 /**
  * Lets the node `id` start no new services, or start them again; asked of
  * any node of its cluster. A node that drains and has no service left ends
- * its CloudNet by itself.
+ * its CloudNet by itself; systemd starts it again, and it drains no more.
  */
 export async function setDraining(askedAt: string, id: string, draining: boolean): Promise<void> {
   const answer = await cloudnetRest(askedAt, { method: "PATCH", path: drainPath(id), query: { draining: String(draining) } });
