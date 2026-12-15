@@ -1,18 +1,20 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { deflateRawSync } from "node:zlib";
-import { placedFiles, releaseDigest, type CloudnetRelease, type PlacedFile } from "@/host/protocol/cloudnet-releases";
-import { KEPT_FOLDER, raiseStopTime, swapBack, swapIn } from "@/host/cloudnet/helper/cloudnet-files";
+import { parseCloudnetUpdateResult, placedFiles, releaseDigest, type CloudnetRelease, type PlacedFile } from "@/host/protocol/cloudnet-releases";
+import { KEPT_FOLDER, makeReady, raiseStopTime, swapBack, swapIn } from "@/host/cloudnet/helper/cloudnet-files";
 import { runCloudnetUpdate, versionOf, type CloudnetUpdateSystem } from "@/host/cloudnet/helper/cloudnet-update";
 import { readLastCloudnetUpdate, readWork, stageCloudnetUpdate, workFolder, writeWork } from "@/host/cloudnet/helper/cloudnet-work";
 import { updateFolder } from "@/host/cloudnet/helper/update";
 import { CloudnetUpdates, fetchCloudnet, updateByHand } from "@/host/cloudnet/cloudnet-update";
 import { BackupJournal } from "@/host/cloudnet/backups/journal";
 import { localRest, type LocalRest } from "@/host/cloudnet/local-rest";
+import { removeTree } from "@/host/cloudnet/remove-tree";
 import { unzipOne } from "@/host/cloudnet/unzip";
 
 // An update of CloudNet itself (#65), from the runner's download to the end:
@@ -118,7 +120,8 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await rm(root, { recursive: true, force: true });
+  // Also what a test that failed left closed.
+  await removeTree(root);
 });
 
 const versionThere = () => {
@@ -143,7 +146,7 @@ const service = (name: string, o: { isStatic?: boolean; state?: string; node?: s
  * tasks want, and makes those it is asked for.
  */
 function machine(
-  o: { services?: ReturnType<typeof service>[]; wanted?: string[]; answers?: (version: string) => string | null; refuses?: string[]; cluster?: unknown } = {},
+  o: { services?: ReturnType<typeof service>[]; wanted?: string[]; answers?: (version: string) => string | null; refuses?: string[]; cluster?: unknown; free?: number; list?: "broken" } = {},
 ) {
   const events: string[] = [];
   let up = true;
@@ -165,6 +168,7 @@ function machine(
       }
     }),
     files: {
+      makeReady: ({ id, staged, files }) => makeReady({ dir, id, staged, files, ...(o.free !== undefined ? { free: async () => o.free! } : {}) }),
       swapIn: ({ id, staged, files }) => swapIn({ dir, id, staged, files }),
       swapBack: ({ id }) => swapBack({ dir, id }),
       raiseStopTime: () => raiseStopTime(dir),
@@ -181,7 +185,10 @@ function machine(
         lastNodeInfoSnapshot: { node: { uniqueId: "Node-1" } },
       };
     }
-    if (at === "/api/v3/service") return { services };
+    if (at === "/api/v3/service") {
+      if (o.list === "broken") throw new Error("CloudNet answered more than 16777216 bytes");
+      return { services };
+    }
     if (at === "/api/v3/cluster") return o.cluster ?? { nodes: [{ node: { uniqueId: "Node-1" }, local: true, state: "READY" }] };
     if (at.startsWith("/api/v3/service/create/serviceConfig")) {
       const id = (body as { serviceId: { taskName: string; taskServiceId: number } }).serviceId;
@@ -474,6 +481,75 @@ describe("the update", () => {
     expect(end).toMatchObject({ ok: true, started: ["Survival-3"], missing: [] });
   });
 
+  it("says it when the services could not be read before: nobody is told that all of them run again", async () => {
+    await ready();
+    const end = await update(machine({ services: [service("Survival-1")], list: "broken" }));
+    expect(end).toMatchObject({ ok: true, unread: true, started: [], missing: [] });
+    expect(parseCloudnetUpdateResult(JSON.parse(JSON.stringify(end)))).toEqual(end);
+    installed = OLD;
+    for (const name of NAMES) await writeFile(path.join(dir, name), jar(OLD, name));
+    await ready();
+    expect(await update(machine())).not.toHaveProperty("unread");
+  });
+
+  it("does not stop CloudNet where its settings do not fit on the disk a second time", async () => {
+    await ready();
+    const m = machine({ free: 100 * 1024 * 1024 });
+    expect(await update(m)).toMatchObject({ ok: false, back: true, reason: expect.stringMatching(/not enough free space/) });
+    expect(m.events).toEqual([]);
+    expect(existsSync(workFolder(helperDir))).toBe(false);
+    asBefore();
+  });
+
+  it("keeps what it needs where the way back does not come to its end, starts no other update over it, and goes it again", async () => {
+    await ready();
+    const m = machine({ answers: (v) => (v === NEW ? null : v) });
+    const { swapBack: back } = m.system.files;
+    m.system.files.swapBack = ({ id }) =>
+      swapBack({
+        dir,
+        id,
+        rename: async (from, to) => {
+          if (String(to).endsWith("database")) throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+          return rename(from, to);
+        },
+      });
+    const end = await update(m);
+    expect(end).toMatchObject({ ok: false, back: false, reason: expect.stringMatching(/could not be put back.*local\/database.*systemctl start aethera-cloudnet-update/) });
+    expect(await readWork(helperDir)).toMatchObject({ id: ID, phase: "back" });
+    expect(await readFile(path.join(dir, KEPT_FOLDER, ID, "settings", "local", "database", "00.xd"), "utf-8")).toBe("the database");
+    // All else is back already.
+    expect(versionThere()).toBe(OLD);
+    expect(JSON.parse(readFileSync(path.join(dir, "config.json"), "utf-8"))).toMatchObject({ maxMemory: 4096 });
+
+    // Root's folder gone by hand: the next one sees what was left of this one, before CloudNet stops.
+    await rm(workFolder(helperDir), { recursive: true });
+    await stage({ id: "another0123456789" });
+    const another = machine();
+    expect(await update(another)).toMatchObject({ ok: false, back: true, reason: expect.stringMatching(new RegExp(`not taken back whole.*${ID}`)) });
+    expect(another.events).toEqual([]);
+    await expect(swapIn({ dir, id: "another0123456789", staged: runnerDir, files: placedFiles(NEW_RELEASE) })).rejects.toThrow(/not taken back whole/);
+
+    // Its unit, again, as at the next start of the machine.
+    await stage();
+    await writeWork(helperDir, { id: ID, from: OLD, version: NEW, phase: "back" });
+    m.system.files.swapBack = back;
+    expect(await update(m)).toMatchObject({ ok: false, back: true });
+    asBefore();
+    expect(existsSync(workFolder(helperDir))).toBe(false);
+    expect((await readdir(path.join(dir, "local"))).sort()).toEqual(["database", "services"]);
+    await stage({ id: "another0123456789" });
+    expect(await update(machine())).toMatchObject({ ok: true });
+  });
+
+  it("names what could not be put back as it has no copy", async () => {
+    await ready();
+    const m = machine({ answers: (v) => (v === NEW ? null : v) });
+    const { swapBack: back } = m.system.files;
+    m.system.files.swapBack = async (which) => [...(await back(which)), "local/plugin.aethera-old-x"];
+    expect(await update(m)).toMatchObject({ ok: false, back: true, reason: expect.stringMatching(/in its folder under: local\/plugin\.aethera-old-x/) });
+  });
+
   it("checks the version and the files once more before it touches CloudNet", async () => {
     await ready();
     await writeFile(path.join(workFolder(helperDir), "files", "cloudnet.jar"), "changed");
@@ -515,6 +591,118 @@ describe("the files in CloudNet's folder", () => {
     await swapBack({ dir, id: ID });
     asBefore();
     await expect(swapBack({ dir, id: "../../etc" })).rejects.toThrow(/Not an update's id/);
+  });
+
+  it("leaves nothing of a copy that did not come to its end: CloudNet needs the room", async () => {
+    await rm(path.join(workFolder(helperDir), "files", "CloudNet-Bridge.jar"));
+    await expect(swap()).rejects.toThrow(/ENOENT/);
+    expect(await readdir(path.join(dir, KEPT_FOLDER))).toEqual([]);
+    expect((await readdir(dir)).filter((name) => name.includes(".aethera-new"))).toEqual([]);
+    // One that was killed in the middle of it.
+    await mkdir(path.join(dir, KEPT_FOLDER, ID, "settings"), { recursive: true });
+    await swapBack({ dir, id: ID });
+    expect(await readdir(path.join(dir, KEPT_FOLDER))).toEqual([]);
+    asBefore();
+  });
+
+  it("the way back reaches another disk, which the owner's folders may be on, and is safe to go twice there too", async () => {
+    await swap();
+    const kept = path.join(dir, KEPT_FOLDER);
+    const across = async (from: Parameters<typeof rename>[0], to: Parameters<typeof rename>[1]) => {
+      if (String(from).startsWith(kept)) throw Object.assign(new Error("EXDEV: cross-device link not permitted"), { code: "EXDEV" });
+      return rename(from, to);
+    };
+    for (let n = 0; n < 2; n++) expect(await swapBack({ dir, id: ID, rename: across })).toEqual([]);
+    asBefore();
+    expect((await readdir(path.join(dir, "local"))).sort()).toEqual(["database", "services"]);
+    expect((await readdir(path.join(dir, "modules"))).filter((name) => name.includes("aethera"))).toEqual([]);
+  });
+
+  it.skipIf(!linux || !existsSync("/dev/shm"))("updates and goes back where modules and local are links to another disk", async () => {
+    const disk = await mkdtemp("/dev/shm/aethera-own-update-");
+    try {
+      for (const name of ["modules", "local"]) {
+        await cp(path.join(dir, name), path.join(disk, name), { recursive: true });
+        await rm(path.join(dir, name), { recursive: true });
+        await symlink(path.join(disk, name), path.join(dir, name));
+      }
+      await swap();
+      expect(await readFile(path.join(disk, "modules", "CloudNet-Bridge.jar"), "utf-8")).toContain(`of ${NEW}`);
+      await swapBack({ dir, id: ID });
+      asBefore();
+    } finally {
+      await rm(disk, { recursive: true, force: true });
+    }
+  });
+
+  /** What a plugin may make: a pipe, and folders closed to CloudNet's own user. */
+  const awkward = async () => {
+    const plugin = path.join(dir, "local", "plugin");
+    await mkdir(path.join(plugin, "secret"), { recursive: true });
+    await writeFile(path.join(plugin, "secret", "key"), "mine");
+    await writeFile(path.join(plugin, "data"), "before");
+    execFileSync("mkfifo", [path.join(plugin, "pipe"), path.join(dir, "local", "pipe")]);
+    await chmod(path.join(plugin, "secret"), 0);
+    await chmod(plugin, 0o500);
+    await mkdir(path.join(dir, "modules", "Closed"));
+    await writeFile(path.join(dir, "modules", "Closed", "config.json"), "{}");
+    await chmod(path.join(dir, "modules", "Closed"), 0o500);
+  };
+  const open = async () => {
+    for (const one of [["local", "plugin"], ["local", "plugin", "secret"], ["modules", "Closed"]]) await chmod(path.join(dir, ...one), 0o700).catch(() => {});
+  };
+
+  it.skipIf(!linux)("names what it cannot copy before CloudNet stops, updates all the same, time and again, and loses none of it on the way back", async () => {
+    await awkward();
+    const files = { dir, staged: path.join(workFolder(helperDir), "files"), files: FILES };
+    const left = { no: null, leftOut: ["local/pipe", "local/plugin/pipe", "local/plugin/secret"] };
+    for (const id of [ID, "another0123456789", "athird0123456789"]) {
+      for (const name of NAMES) await writeFile(path.join(dir, name), jar(OLD, name));
+      const said = await makeReady({ ...files, id });
+      expect({ ...said, leftOut: said.leftOut.sort() }).toEqual(left);
+      await swapIn({ ...files, id });
+    }
+    expect(await readdir(path.join(dir, KEPT_FOLDER))).toEqual(["athird0123456789"]);
+
+    // The new version's plugin leaves its folder closed too, with what it wrote.
+    const plugin = path.join(dir, "local", "plugin");
+    await chmod(plugin, 0o700);
+    await writeFile(path.join(plugin, "data"), "in the new form");
+    await chmod(plugin, 0o500);
+    expect(await swapBack({ dir, id: "athird0123456789" })).toEqual([]);
+    asBefore();
+    expect(await readFile(path.join(plugin, "data"), "utf-8")).toBe("before");
+    expect((await lstat(path.join(plugin, "pipe"))).isFIFO()).toBe(true);
+    expect((await lstat(plugin)).mode & 0o777).toBe(0o500);
+    expect((await lstat(path.join(plugin, "secret"))).mode & 0o777).toBe(0);
+    await open();
+    expect(await readFile(path.join(plugin, "secret", "key"), "utf-8")).toBe("mine");
+    expect((await readdir(path.join(dir, "local"))).sort()).toEqual(["database", "pipe", "plugin", "services"]);
+    expect((await readdir(path.join(dir, "modules"))).filter((name) => name.includes("aethera"))).toEqual([]);
+  });
+
+  it.skipIf(!linux)("keeps and names what was moved aside where something in it can neither be copied nor moved", async () => {
+    await awkward();
+    await swap();
+    const aside = `local/plugin.aethera-old-${ID}`;
+    const stuck = async (from: Parameters<typeof rename>[0], to: Parameters<typeof rename>[1]) => {
+      if (String(from).endsWith("/secret")) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+      return rename(from, to);
+    };
+    expect(await swapBack({ dir, id: ID, rename: stuck })).toEqual([aside]);
+    asBefore();
+    await chmod(path.join(dir, aside), 0o700);
+    await chmod(path.join(dir, aside, "secret"), 0o700);
+    expect(await readFile(path.join(dir, aside, "secret", "key"), "utf-8")).toBe("mine");
+  });
+
+  it.skipIf(!linux)("does not take settings it cannot read for none", async () => {
+    await chmod(path.join(dir, "local"), 0o300);
+    const said = await makeReady({ dir, id: ID, staged: path.join(workFolder(helperDir), "files"), files: FILES });
+    expect(said.no).toMatch(/EACCES.*\/local/);
+    await expect(swap()).rejects.toThrow(/EACCES/);
+    await chmod(path.join(dir, "local"), 0o755);
+    asBefore();
   });
 
   it("leaves a stop time that is long enough, and a config it cannot read, as they are", async () => {
@@ -593,6 +781,20 @@ describe("the runner's side of the order", () => {
     await vi.waitFor(async () => expect((await u.state()).last).toMatchObject({ ok: false, back: true, reason: expect.stringMatching(/backup/) }));
     expect(install).not.toHaveBeenCalled();
     await over(u);
+  });
+
+  it("has the way back of the last one gone again, should it not be at its end, and begins none over it", async () => {
+    await ready();
+    await writeWork(helperDir, { id: ID, from: OLD, version: NEW, phase: "back" });
+    startUnit.mockClear();
+    const get = fetchOf();
+    await expect(updates({ fetch: get }).start({ ...ORDER, id: "another0123456789" })).rejects.toMatchObject({
+      code: "UPDATE_REFUSED",
+      message: expect.stringMatching(/still being put back/),
+    });
+    expect(startUnit).toHaveBeenCalledTimes(1);
+    expect(get).not.toHaveBeenCalled();
+    expect(await readWork(helperDir)).toMatchObject({ id: ID, phase: "back" });
   });
 
   it("is under way from its first moment until root's part ended", async () => {
@@ -684,6 +886,16 @@ describe("the update by hand", () => {
   it("puts the version in place", async () => {
     expect(await byHand()).toMatchObject({ ok: true, version: NEW });
     expect(versionThere()).toBe(NEW);
+  });
+
+  it("ends, and says so, where the way back does not come to its end", async () => {
+    const startUnit = async () => {
+      const m = machine({ answers: (v) => (v === NEW ? null : v) });
+      m.system.files.swapBack = async () => Promise.reject(new Error("local/database (EIO)"));
+      await update(m);
+    };
+    expect(await byHand({ startUnit })).toMatchObject({ ok: false, back: false, reason: expect.stringMatching(/local\/database \(EIO\)/) });
+    expect(await readWork(helperDir)).toMatchObject({ phase: "back" });
   });
 
   it("is refused while a backup is made or restored there, and says what to do: nothing is downloaded, and CloudNet is as it was", async () => {

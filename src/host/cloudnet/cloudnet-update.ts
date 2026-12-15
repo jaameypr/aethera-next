@@ -144,7 +144,16 @@ export class CloudnetUpdates {
     const from = await this.o.installed();
     const newer = compareCloudnetVersions(order.version, from);
     if (newer === null || newer <= 0) refuse(`CloudNet ${order.version} is not newer than the one installed (${from})`);
-    if ((await readWork(this.o.helperDir)) || this.download) refuse("An update of CloudNet is under way on this node");
+    const work = await readWork(this.o.helperDir);
+    if (work || this.download) {
+      // One whose way back did not come to its end: the helper starts its unit again, and refuses this.
+      if (work?.phase === "back") await this.o.install({ id: order.id, version: order.version }).catch(() => {});
+      refuse(
+        work?.phase === "back"
+          ? "The CloudNet before the last update is still being put back on this node (journalctl -u aethera-cloudnet-update)"
+          : "An update of CloudNet is under way on this node",
+      );
+    }
     // Nothing is waited for from here to the next line: a backup that would begin asks for it (handlers.ts).
     if (this.o.diskBusy()) throw new HostError("BACKUP_BUSY", BUSY);
     this.download = { id: order.id, version: order.version };
@@ -239,7 +248,11 @@ export async function updateByHand(o: {
   }
   log("CloudNet stops its services one after another, then starts as the new version: this takes minutes.");
   log("It goes on when this command is ended (journalctl -fu aethera-cloudnet-update).");
-  while (await lstat(workFolder(helperDir)).then(() => true, () => false)) await new Promise((resolve) => setTimeout(resolve, o.pollMs ?? 2000));
+  // Its word comes first; the folder stays where the way back did not come to its end.
+  while (await lstat(workFolder(helperDir)).then(() => true, () => false)) {
+    if ((await readLastCloudnetUpdate(helperDir).catch(() => null))?.id === id) break;
+    await new Promise((resolve) => setTimeout(resolve, o.pollMs ?? 2000));
+  }
   const last = await readLastCloudnetUpdate(helperDir);
   if (last?.id !== id) throw new Error("The update did not say how it ended: see journalctl -u aethera-cloudnet-update");
   return last;

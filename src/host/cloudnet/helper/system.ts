@@ -224,7 +224,16 @@ export function cloudnetUpdateSystem(cloudnetDir: string, execPath: string = pro
     const info = await lstat(cloudnetDir);
     if (!info.isDirectory()) throw new Error("CloudNet's folder is not a folder");
     if (info.uid === 0 || info.gid === 0) throw new Error("CloudNet's folder belongs to root, not to CloudNet's own user");
-    return run(execPath, ["cloudnet-files", ...args], { timeoutMs: CLOUDNET_FILES_MAX_MS, uid: info.uid, gid: info.gid });
+    const at = `${execPath} cloudnet-files ${args.join(" ")}: `;
+    return run(execPath, ["cloudnet-files", ...args], { timeoutMs: CLOUDNET_FILES_MAX_MS, uid: info.uid, gid: info.gid }).catch((err: Error) => {
+      // Its words alone: the panel shows as much of a reason as fits, and the order is long.
+      throw new Error(err.message.startsWith(at) ? err.message.slice(at.length) : err.message);
+    });
+  };
+  /** What it printed, which is a process's of CloudNet's own user. */
+  const list = (value: unknown) => {
+    if (!Array.isArray(value) || !value.every((one) => typeof one === "string")) throw new Error("cloudnet-files did not answer as it does");
+    return value.slice(0, 20).map((one: string) => one.slice(0, 300));
   };
   return {
     async stopCloudnet() {
@@ -234,11 +243,15 @@ export function cloudnetUpdateSystem(cloudnetDir: string, execPath: string = pro
       await run(SYSTEMCTL, ["start", "cloudnet.service"]);
     },
     files: {
+      async makeReady({ id, staged, files: placed }) {
+        const said = JSON.parse(await files(["ready", cloudnetDir, id, staged, JSON.stringify(placed)])) as { no?: unknown; leftOut?: unknown } | null;
+        return { no: typeof said?.no === "string" ? said.no : null, leftOut: list(said?.leftOut) };
+      },
       async swapIn({ id, staged, files: placed }) {
         await files(["swap", cloudnetDir, id, staged, JSON.stringify(placed)]);
       },
       async swapBack({ id }) {
-        await files(["back", cloudnetDir, id]);
+        return list(JSON.parse(await files(["back", cloudnetDir, id])));
       },
       async raiseStopTime() {
         return (await files(["stop-time", cloudnetDir])).trim() === "changed";
