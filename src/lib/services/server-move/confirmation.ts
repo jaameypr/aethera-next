@@ -94,12 +94,18 @@ export async function removeLeftCopy(move: IServerMove): Promise<void> {
     }
   }
   await save(move, { state: "confirmed", step: "done" }, { $unset: { error: 1, errorCode: 1, errorParams: 1 } });
+  // What a cleanup an admin stopped waiting for left there stayed: said, and
+  // no size of what was deleted (the move's size counts it too).
+  const stayed = (move.waitGivenUp ?? [])
+    .filter((w) => w.host === hostId)
+    .flatMap((w) => [...(w.folder ? [w.folder] : []), ...(w.archives ?? [])]);
   await logAction(move.projectKey, "SERVER_MOVE_SOURCE_DELETED", (move.confirmedBy ?? move.startedBy).toString(), {
     serverId: move.serverId.toString(),
     name: move.serverName,
     host: await hostName(hostId),
     hostId,
-    bytes: move.leftBytes ?? null,
+    bytes: stayed.length ? null : (move.leftBytes ?? null),
+    ...(stayed.length ? { stayed } : {}),
   }).catch((err) => console.error("[move] Could not write the audit log:", err));
   await unmarkLive(move);
 }

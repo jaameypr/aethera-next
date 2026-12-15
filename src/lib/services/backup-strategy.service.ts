@@ -731,7 +731,8 @@ export async function restoreBackupViaWorker(
   assertHostReachable(found);
   return restoreArchiveViaWorker(restoreSource(backup, found), serverId, components, actorId, {
     ...(backup.sha256 ? { sha256: backup.sha256 } : {}),
-    payload: { backupId },
+    // As its record names it (lower-case hex), whatever case it was asked with: looked up by it.
+    payload: { backupId: backup._id.toString() },
   });
 }
 

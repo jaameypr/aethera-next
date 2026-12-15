@@ -20,6 +20,7 @@ import {
 } from "./cleanup";
 import { unmarkLive } from "./confirmation";
 import { beingGivenUp } from "./give-up";
+import { settleInterruptedMoveBack } from "./target-backups";
 
 /** After a restart, and when a host is back: every move is brought to a known state. */
 
@@ -87,11 +88,13 @@ async function runPending(move: IServerMove): Promise<void> {
   // The ports of the host it left go once no container of it may run there (see finishReturn).
   await settleKeys(move.serverId, move._id, pending.has("removeTargetContainer") ? [move.to] : []);
 
+  // Only what was done goes: an admin may have stopped waiting for others meanwhile (giveUpWait).
+  const done = move.pending.filter((p) => !pending.has(p));
   await ServerMoveModel.updateOne(
     { _id: move._id },
     {
+      ...(done.length ? { $pull: { pending: { $in: done } } } : {}),
       $set: {
-        pending: [...pending],
         asideOnSource: aside,
         asideOnTarget,
         notRestarted,
@@ -190,6 +193,11 @@ async function settleAll(): Promise<boolean> {
       await unmarkLive(move);
     }
   }
+
+  // Backups being moved back by a panel that stopped: what it may have left is listed.
+  await settleInterruptedMoveBack(s.driver).catch((err) =>
+    console.error("[move] Settling an interrupted moving back of backups failed:", err),
+  );
 
   // A mark whose move is over (a panel that stopped between the two writes).
   const marked = await ServerModel.find({ move: { $ne: null } }).select("move").lean<IServer[]>();

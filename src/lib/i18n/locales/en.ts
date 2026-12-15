@@ -539,6 +539,9 @@ export const en = {
         left: "On this node: {servers} servers and {backups} backups. Move them off first (Empty this host), or leave their data on that machine.",
         leaveData:
           "Leave their data on that machine. The servers and backups stay in the panel, marked as on a removed node, and can only be deleted here.",
+        restoreCopies:
+          "Also in its backup folder, under restores/, there may still be copies of backups ({count}) that restores put there and the panel did not see removed. They are not backups of their own: the runner removes them after a day while it runs. On a machine whose runner no longer runs, remove them by hand if they are still there:",
+        restoreCopyFor: "restored into {server}",
         removedToast: "Node {name} removed",
         removedTitle: "Node {name} was removed",
         uninstallDesc: "To take the runner off the machine, run one of these there as root.",
@@ -681,6 +684,12 @@ export const en = {
         confirmedToast: "Confirmed: the copies on {from} are deleted",
         confirmedNote: "Confirmed: what was moved stays on {to}, the copies on {from} are deleted.",
         confirmFailed: "Could not confirm the run",
+        portOffer: "Port {port} is free there: move it with that port, or give it another one.",
+        portOfferNone: "Give it another port there to move it with.",
+        portLabel: "Port for {name} on the target",
+        portMove: "Move with this port",
+        portStarted: "{name} moves with port {port}",
+        portFailed: "Could not move the server with this port",
         blockedSummary: "Not everything could be confirmed yet ({count}): see the list.",
         blocked: {
           CLEANUP_PENDING: "Not confirmed yet: a cleanup of its move still waits for a host.",
@@ -1148,6 +1157,13 @@ export const en = {
       notReachableTitle: "Not reachable: the router of {host} is not running.",
     },
 
+    restoreOnNode: {
+      title: "A backup is being restored into this server on {node} (since {since}).",
+      desc: "The panel lost sight of the restore: the node was away, or the panel restarted during it. It may go on there. The server can be started once the node says the restore has ended.",
+      lastSeen: "Last seen: {percent}% {message} ({at}). The panel shows no more of its progress until it has ended.",
+      noneSeen: "The panel saw no progress of it. It shows none until the restore has ended.",
+    },
+
     hosts: {
       title: "Host",
       pickHint: "Where the server runs: this panel's machine or a node open to this project.",
@@ -1305,6 +1321,28 @@ export const en = {
       givenUpLeft: "Left on {host} until an admin removes it by hand:",
       givenUpFolder: "Folder",
       givenUpArchive: "Backup",
+      copyProgress: "{done} of {total} copied ({percent}%)",
+      copyProgressLabel: "Copy progress",
+      copyProgressNoTotal: "{done} copied so far",
+      giveUpWait: "Stop waiting",
+      giveUpWaitTitle: "Stop waiting for the cleanup?",
+      giveUpWaitDesc:
+        "The cleanup that waits for {hosts} is given up. What it would have set aside or removed there stays where it is, and is listed here: an admin removes it by hand if it is not needed. Nothing is deleted.",
+      giveUpWaitFailed: "Could not stop waiting",
+      waitGivenUpToast: "No longer waiting; what was left is listed",
+      waitGivenUpTitle: "An admin stopped waiting for a cleanup of this move.",
+      waitGivenUpLeft: "Left on {host} until an admin removes it by hand:",
+      waitGivenUpNothing: "Nothing of the move was known to be left on {host}.",
+      targetBackupsTitle: "Backups were made on {host} while the server was there. They stay there unless you move them back.",
+      targetBackupsMoving: "Moving the backups made on {from} back to {to}…",
+      targetBackupsBack: "Move back to {host}",
+      targetBackupsKeep: "Keep on {host}",
+      targetBackupsDismiss: "Dismiss",
+      targetBackupsFailed: "Some backups could not be moved back, or their old copy stayed on the target:",
+      targetBackupsFailedToast: "Could not decide on the backups",
+      targetBackupsBackToast: "The backups are being moved back to {host}",
+      targetBackupsKeptToast: "The backups stay on {host}",
+      targetBackupsDismissedToast: "Dismissed",
       reasons: {
         PANEL_RESTARTED: "The panel restarted during the move.",
         SERVER_GONE: "The server was deleted.",
@@ -1342,6 +1380,7 @@ export const en = {
         IDENTIFIER_TAKEN: "A server with the same folder name is on the target host.",
         NOT_ENOUGH_DISK: "The target host does not have enough free disk.",
         MOVE_SAME_HOST: "The server is on that host already.",
+        NOT_ON_HOST: "The server is not on this host any more.",
         BACKUP_RUNNING: "A backup of the server is being made. Try again when it has ended.",
         SERVER_BUSY: "The server is starting, stopping or being restored right now.",
         EMPTY_RUNNING: "This host is being emptied already.",
@@ -1358,6 +1397,11 @@ export const en = {
         ROUTE_NAME_INVALID: "A name has 1 to 63 letters, digits or hyphens, and no hyphen at its start or end.",
         AUTOPAUSE_HARDENED:
           "The target host hardens its servers' containers, and the image's autopause (ENABLE_AUTOPAUSE) does not work with that. Remove ENABLE_AUTOPAUSE from the server's environment variables first.",
+        EMPTY_ITEM_MOVING: "A server of the run moves now. Confirm the run once it has ended.",
+        EMPTY_NO_PORT_ITEM: "The run did not skip this server for its port, or it moves already.",
+        SERVER_DELETED: "The server was deleted.",
+        NO_PORT_NEEDED: "The server is reached by name now: it needs no port of its own.",
+        NO_TARGET_BACKUPS: "No backups made on the target wait for a decision now, or they are being moved back.",
       },
     },
     tabs: {
@@ -2305,8 +2349,16 @@ export const en = {
       SERVER_MOVED_REVERTED: "{actor} took server {server} back from {from} to {to}, to the state before its move",
       SERVER_MOVED_GIVEN_UP: "{actor} gave up the move of server {server} from {from} to {to}",
       SERVER_MOVE_SOURCE_DELETED: "{actor} deleted what a move left on {host} ({size})",
+      SERVER_MOVE_SOURCE_DELETED_STAYED:
+        "{actor} deleted what a move left on {host}; what an admin stopped waiting for stayed there: {stayed}",
       SERVER_MOVE_MARKED_AGAIN:
         "{actor} marked the folder of server {server} on {host} for its move again, and going back went on",
+      SERVER_MOVE_WAIT_GIVEN_UP:
+        "{actor} stopped waiting for {host} to clean up after the move of server {server}; what was left there stays",
+      SERVER_MOVE_BACKUPS_BACK: "{actor} moved {count} backups of server {server} made on {from} back to {to}",
+      SERVER_MOVE_BACKUPS_BACK_ONE: "{actor} moved 1 backup of server {server} made on {from} back to {to}",
+      SERVER_MOVE_BACKUPS_KEPT: "{actor} kept {count} backups of server {server} made on {host} there",
+      SERVER_MOVE_BACKUPS_KEPT_ONE: "{actor} kept 1 backup of server {server} made on {host} there",
       HOST_EMPTIED: "{actor} emptied {from} to {to}: moved {moved}, failed {failed}, skipped {skipped}",
       ROUTING_CHANGED: "{actor} changed the players' domain of the panel's machine",
       ROUTER_RESTARTED: "{actor} restarted the router of {host}",
@@ -2424,6 +2476,9 @@ export const en = {
         SERVER_MOVED: "Server moved",
         SERVER_MOVE_SOURCE_DELETED: "Move copy deleted",
         SERVER_MOVE_MARKED_AGAIN: "Move folder marked again",
+        SERVER_MOVE_WAIT_GIVEN_UP: "Move cleanup given up",
+        SERVER_MOVE_BACKUPS_BACK: "Backups moved back",
+        SERVER_MOVE_BACKUPS_KEPT: "Backups kept on target",
         HOST_EMPTIED: "Host emptied",
         ROUTING_CHANGED: "Players' domain changed",
         ROUTER_RESTARTED: "Router restarted",

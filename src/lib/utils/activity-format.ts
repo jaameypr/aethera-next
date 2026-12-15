@@ -2,7 +2,15 @@ import type { TFunction } from "@/lib/i18n/index";
 import { formatBytes } from "@/lib/formatters";
 
 /** Moves and "empty this host": their details name hosts, the panel's machine as "local". */
-const MOVE_ACTIONS = new Set(["SERVER_MOVED", "SERVER_MOVE_SOURCE_DELETED", "SERVER_MOVE_MARKED_AGAIN", "HOST_EMPTIED"]);
+const MOVE_ACTIONS = new Set([
+  "SERVER_MOVED",
+  "SERVER_MOVE_SOURCE_DELETED",
+  "SERVER_MOVE_MARKED_AGAIN",
+  "SERVER_MOVE_WAIT_GIVEN_UP",
+  "SERVER_MOVE_BACKUPS_BACK",
+  "SERVER_MOVE_BACKUPS_KEPT",
+  "HOST_EMPTIED",
+]);
 
 /** SERVER_MOVED's `result`, when it is not "moved": the label that says what happened instead. */
 const MOVE_RESULTS: Record<string, string> = {
@@ -61,6 +69,8 @@ export function formatActivityLabel(
     hours: String(details.holdHours ?? ""),
     // A route name (ROUTE_HOLD_RELEASED).
     name: String(details.name ?? ""),
+    // What a confirmation left where it was (SERVER_MOVE_SOURCE_DELETED).
+    stayed: Array.isArray(details.stayed) ? details.stayed.map(String).join(", ") : "",
   };
   // A move that failed, went back to the state before it, or was given up says so.
   let key =
@@ -74,6 +84,12 @@ export function formatActivityLabel(
     if (!vars.from) vars.from = "?";
   }
   if (action === "ROUTER_RESTARTED" && details.result === "failed") key = "ROUTER_RESTARTED_FAILED";
+  // One backup, said as one.
+  if ((action === "SERVER_MOVE_BACKUPS_BACK" || action === "SERVER_MOVE_BACKUPS_KEPT") && details.count === 1) {
+    key = `${action}_ONE`;
+  }
+  // A confirmation that left what an admin stopped waiting for says so, and no size.
+  if (action === "SERVER_MOVE_SOURCE_DELETED" && vars.stayed) key = "SERVER_MOVE_SOURCE_DELETED_STAYED";
   // A planned restart dropped: its time passed in maintenance, or while the panel was not running.
   if (action === "SERVER_RESTART_DROPPED" && typeof details.reason === "string" && Object.hasOwn(DROP_REASONS, details.reason)) {
     key = `SERVER_RESTART_DROPPED_${DROP_REASONS[details.reason]}`;
