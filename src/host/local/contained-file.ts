@@ -900,6 +900,33 @@ export async function openForReplaceInside(
   }
 }
 
+/** The name of the new file replaceFileInside writes into before it takes the name of the one it replaces. */
+const newTempName = () => `.aethera-${randomBytes(6).toString("hex")}.tmp`;
+const TEMP_NAME = /^\.aethera-[0-9a-f]{12}\.tmp$/;
+/** Nothing writes into one of them this long without a pause: the write was killed. */
+const TEMP_LEFT_MS = 6 * 60 * 60_000;
+/** So many of them are removed by one write, which is not held up by more. */
+const TEMPS_AT_ONCE = 100;
+
+/**
+ * Removes the files of that name which nothing has written to for hours, in
+ * this very folder: a write whose process was killed leaves its own there,
+ * which nothing else ever removes. Only plain files (a link of that name, and
+ * what is behind it, stays), and only that one name each. Never fails: the
+ * write it comes before does not depend on it.
+ */
+async function removeLeftTemps(folder: Folder): Promise<void> {
+  try {
+    const left = await namesIn(folder, (entry) => entry.kind === "file" && TEMP_NAME.test(entry.name), TEMPS_AT_ONCE);
+    for (const { name } of left) {
+      const seen = await lstatOrNull(folder.at(name));
+      if (seen?.isFile() && Date.now() - seen.mtimeMs > TEMP_LEFT_MS) await unlinkName(folder.at(name));
+    }
+  } catch (err) {
+    console.warn("[files] What killed writes left could not be removed:", codeOf(err) ?? "unknown");
+  }
+}
+
 /**
  * Writes `data` as the file `segments` name in `root`, in one step: it goes
  * into a new file in the same folder, which then takes the name. A write that
@@ -932,7 +959,8 @@ export async function replaceFileInside(
       throw new NotAPlainFileError();
     }
 
-    const temp = `.aethera-${randomBytes(6).toString("hex")}.tmp`;
+    await removeLeftTemps(folder);
+    const temp = newTempName();
     const handle = await createFileIn(folder, temp);
     try {
       if (data instanceof Readable) {
