@@ -159,7 +159,8 @@ export function ServiceFrame({
           {permissions.includes("network.services") && (
             <div className="space-y-2 lg:max-w-sm lg:shrink-0">
               <ServiceActions networkKey={networkKey} service={service} disabled={stale || service.old} onChanged={refresh} />
-              <ServiceActionsNote service={service} />
+              {/* Nothing can be done now: the page says why. */}
+              {!stale && !service.old && <ServiceActionsNote service={service} />}
             </div>
           )}
         </div>
@@ -185,12 +186,12 @@ export function ServiceFrame({
 
 /** Its game mode, node, players and load in one line. */
 function ServiceFacts({ service }: { service: ServiceView }) {
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   const facts: [string, string][] = [
     [t("networkServices.mode"), service.task],
     [t("networkServices.node"), service.node?.name ?? "–"],
     [t("networkServices.players"), playersText(service)],
-    ...(service.cpuPercent !== null ? [["CPU", `${service.cpuPercent} %`] as [string, string]] : []),
+    ...(service.cpuPercent !== null ? [["CPU", `${service.cpuPercent.toLocaleString(locale, { maximumFractionDigits: 1 })} %`] as [string, string]] : []),
     ...(service.memory
       ? [["RAM", `${formatBytes(service.memory.usedBytes, 0)} / ${formatBytes(service.memory.maxBytes, 0)}`] as [string, string]]
       : []),
@@ -232,7 +233,7 @@ function ServiceTabs({
             href={href}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "focus-ring shrink-0 rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors",
+              "focus-ring inline-flex shrink-0 items-center rounded-md px-3.5 py-1.5 text-sm font-medium transition-colors",
               active ? "bg-card text-foreground shadow-z1" : "text-muted-foreground hover:text-foreground",
             )}
           >

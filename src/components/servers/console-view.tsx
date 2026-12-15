@@ -185,8 +185,8 @@ export function ConsoleView({ source }: { source: ConsoleSource }) {
   return (
     <div className="flex h-[600px] flex-col gap-2">
       {/* Toolbar */}
-      <div className="flex items-center justify-between">
-        <span className="flex items-center gap-2 text-sm text-muted-foreground">
+      <div className="flex items-center justify-between gap-3">
+        <span className="flex shrink-0 items-center gap-2 whitespace-nowrap text-sm text-muted-foreground">
           {/* Lit while the log is actually arriving live, not merely while the server runs. */}
           <span className="relative flex h-2 w-2">
             {connected && (
@@ -199,7 +199,7 @@ export function ConsoleView({ source }: { source: ConsoleSource }) {
               )}
             />
           </span>
-          {lines.length} {t("servers.console.lines")}
+          {lines.length} {t(lines.length === 1 ? "servers.console.line" : "servers.console.lines")}
         </span>
         {reload ? (
           <Button

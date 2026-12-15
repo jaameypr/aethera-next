@@ -16,7 +16,7 @@ export const GET = withNetwork("network.view", (req, { session, access }) => {
   // As the last look at it said: a role that changes shows in the next state.
   let now = access;
   return guardedStream(req, {
-    userId: session.userId,
+    session,
     of: `state:${access.id}`,
     networkId: access.id,
     check: async () => {

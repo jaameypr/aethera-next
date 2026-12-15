@@ -6,6 +6,8 @@ import { Download, Loader2, RefreshCw } from "lucide-react";
 import { FileManager } from "@/components/files/file-manager";
 import { Button } from "@/components/ui/button";
 import { useLocale } from "@/context/locale-context";
+import { usePolled } from "@/lib/hooks/use-polled";
+import type { BackupsAnswer } from "@/lib/networks/network-backup-types";
 import { serviceDownload, serviceFileSource } from "./service-file-source";
 import { useNetworkService } from "./service-frame";
 
@@ -19,10 +21,29 @@ export function startDownload(url: string, filename: string): void {
   document.body.removeChild(a);
 }
 
+const BACKUPS_POLL_MS = 60_000;
+
+/**
+ * Says where a service has backups on another node than these files are on:
+ * CloudNet may have started it here with an empty folder, and who looks for
+ * the world is to know that it is not lost.
+ */
+function FilesElsewhere({ networkKey, name }: { networkKey: string; name: string }) {
+  const { t } = useLocale();
+  const { data } = usePolled<BackupsAnswer>(`/api/networks/${networkKey}/backups?service=${encodeURIComponent(name)}`, BACKUPS_POLL_MS);
+  const found = data?.elsewhere.find((one) => one.service === name);
+  if (!found) return null;
+  return (
+    <p role="status" className="break-words text-sm text-warning">
+      {t("networkBackups.elsewhereFiles", { name, node: found.node, others: found.backupsOn.join(", ") })}
+    </p>
+  );
+}
+
 /** The Files tab of a static service (#60): the file manager over its folder on its node. */
 export function ServiceFiles() {
   const { t } = useLocale();
-  const { networkKey, service } = useNetworkService();
+  const { networkKey, service, can } = useNetworkService();
   const { name } = service;
   const [reads, setReads] = useState(0);
   const [fetching, setFetching] = useState(false);
@@ -80,6 +101,7 @@ export function ServiceFiles() {
           </Button>
         </div>
       </div>
+      {can("network.backups") && <FilesElsewhere key={name} networkKey={networkKey} name={name} />}
       {problem && (
         <p role="alert" className="text-sm text-destructive">
           {problem}

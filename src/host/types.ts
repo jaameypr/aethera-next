@@ -38,14 +38,34 @@ export interface ServerRef {
 
 export type ProxyKind = "paper" | "fabric" | "neoforge";
 
-/** Why a route is left out of the routes file. name-twice: the wish names it for two servers, so neither has it. */
-export type RouteReason = "no-container" | "not-a-server" | "other-server" | "not-on-network" | "no-port" | "name-twice";
+/**
+ * Why a route is left out of the routes file. name-twice: the wish names it
+ * for two servers, so neither has it. no-bridge: CloudNet's route, on a
+ * machine whose Docker has no bridge network to reach it by.
+ */
+export type RouteReason =
+  | "no-container"
+  | "not-a-server"
+  | "other-server"
+  | "not-on-network"
+  | "no-port"
+  | "name-twice"
+  | "no-bridge";
+
+/** A hostname for the proxy of the CloudNet node on this machine (#64): its port, at the bridge's own address. */
+export interface CloudnetRoute {
+  name: string;
+  port: number;
+  proxyProtocol: boolean;
+}
 
 export interface RoutingWish {
   /** The host's players' domain; null: routing off here (then `routes` is empty). */
   domain: string | null;
   /** Never a hostname or a backend: the host makes both. */
   routes: { name: string; server: ServerRef }[];
+  /** On the panel's own machine only: no node takes a wish with it. */
+  cloudnet?: CloudnetRoute;
 }
 
 export interface RoutingState {
@@ -154,7 +174,14 @@ export type ContainerRemoval =
    * For a container that is being replaced: ask it to stop (it normally has
    * already; a failure to stop is ignored), then remove it at once.
    */
-  | { mode: "replace"; stopTimeoutSeconds: number };
+  | { mode: "replace"; stopTimeoutSeconds: number }
+  /**
+   * Remove it only if it is not running (Docker's own refusal, so no window
+   * between a look and the removal): a running or restarting one is refused
+   * (REFUSED, CONTAINER_RUNNING_TEXT) and left as it is. A runner of before
+   * this mode refuses it as a way it does not know.
+   */
+  | { mode: "stopped" };
 
 export interface ContainerSummary {
   id: string;
@@ -271,13 +298,22 @@ export type PortCheck =
   /** The host could not be asked. Says nothing about the port. */
   | { status: "unknown"; reason: string };
 
+export interface PortCheckOptions {
+  ignoreContainerId?: string;
+  quick?: boolean;
+  protocol?: "tcp" | "udp";
+}
+
 export interface HostPorts {
   /**
-   * Is this port free on the host?
+   * Is this port free on the host? The same number over TCP and over UDP are
+   * two ports.
    * @param options.ignoreContainerId a container whose own use of the port
    *   does not count (the server's own, when its settings are saved again)
+   * @param options.protocol the port's protocol; TCP when not said. A node
+   *   whose runner is older than PORT_UDP_PROTOCOL says "unknown" over UDP.
    */
-  check(port: number, options?: { ignoreContainerId?: string; quick?: boolean }): Promise<PortCheck>;
+  check(port: number, options?: PortCheckOptions): Promise<PortCheck>;
 }
 
 // ---------------------------------------------------------------------------

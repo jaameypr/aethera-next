@@ -32,6 +32,8 @@ export interface LogsSource {
   hasStreams?: boolean;
   /** More for the toolbar, e.g. a button that reads the log again. */
   actions?: ReactNode;
+  /** The lines were not read yet, so there is no count of them to show. */
+  unread?: boolean;
   /** In place of the lines while there are none. */
   empty?: ReactNode;
   /** For a screen reader. */
@@ -80,7 +82,7 @@ const LogRow = memo(function LogRow({ entry }: { entry: LogLine }) {
 
 export function LogsView({ source }: { source: LogsSource }) {
   const { t } = useLocale();
-  const { logs, connected, clear, hasStreams = false, actions, empty, label } = source;
+  const { logs, connected, clear, hasStreams = false, actions, unread = false, empty, label } = source;
   const [filter, setFilter] = useState<StreamFilter>("all");
   const [autoScroll, setAutoScroll] = useState(true);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -128,7 +130,7 @@ export function LogsView({ source }: { source: LogsSource }) {
             </span>
           )}
           <span className="text-sm text-muted-foreground">
-            {t("servers.logs.lines", { count: filtered.length })}
+            {!unread && t(filtered.length === 1 ? "servers.logs.linesOne" : "servers.logs.lines", { count: filtered.length })}
           </span>
           {autoScroll && connected && (
             <span className="text-xs font-medium text-brand">{t("servers.logs.following")}</span>

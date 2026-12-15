@@ -281,6 +281,14 @@ describe("server hardening turned on or off with an update (install command --up
     }
   });
 
+  it("keeps the pids limit set for the node (AETHERA_SERVER_PIDS_LIMIT) across an update (#132)", () => {
+    const old = runnerInfo({
+      Config: { ...runnerInfo().Config, Env: [...(runnerInfo().Config.Env ?? []), "AETHERA_SERVER_PIDS_LIMIT=8192"] },
+    });
+    const { create } = nextRunnerConfig(old, oldImageInfo, NEW_IMAGE, "r", { serverHardening: true });
+    expect(create.Env).toContain("AETHERA_SERVER_PIDS_LIMIT=8192");
+  });
+
   it("keeps the old runner's setting, or its lack of one, when not told", () => {
     expect(nextRunnerConfig(withSetting("false"), oldImageInfo, NEW_IMAGE, "r").create.Env).toContain("AETHERA_SERVER_HARDENING=false");
     expect(

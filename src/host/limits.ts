@@ -20,8 +20,9 @@ export const LOG_LINE_MAX_CHARS = 256 * 1024;
 export const FILE_TREE_MAX_ENTRIES = 50_000;
 
 /**
- * The largest add-on (a mod, a plugin, a datapack) the panel takes. It is
- * held whole on its way to the server's folder, on the panel and on a node.
+ * The largest add-on (a mod, a plugin, a datapack) the panel takes. One that
+ * is uploaded is written as it arrives, on this machine and on a node; a
+ * runner from before ADDON_STREAM_PROTOCOL held it whole.
  */
 export const ADDON_MAX_BYTES = 128 * 1024 * 1024;
 

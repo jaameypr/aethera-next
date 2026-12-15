@@ -56,6 +56,11 @@ const EXPECTED: Record<string, Record<string, Row>> = {
     POST: VIEW_AND_NODES,
     DELETE: VIEW_AND_NODES,
   },
+  "[key]/local-route/route.ts": {
+    GET: { permission: "network.view" },
+    PUT: { permission: "network.settings", global: "nodes.manage" },
+    DELETE: { permission: "network.settings", global: "nodes.manage" },
+  },
   "[key]/players/route.ts": {
     GET: { permission: "network.view" },
   },
@@ -98,6 +103,7 @@ const EXPECTED: Record<string, Record<string, Row>> = {
   "[key]/templates/route.ts": { GET: TEMPLATES, POST: TEMPLATES },
   "[key]/templates/transfer/route.ts": { GET: TEMPLATES },
   "[key]/templates/[storage]/[prefix]/[name]/route.ts": { DELETE: TEMPLATES },
+  "[key]/templates/[storage]/[prefix]/[name]/copy/route.ts": { POST: TEMPLATES },
   "[key]/templates/[storage]/[prefix]/[name]/files/route.ts": { GET: TEMPLATES, PUT: TEMPLATES, POST: TEMPLATES, DELETE: TEMPLATES },
   "[key]/templates/[storage]/[prefix]/[name]/download/route.ts": { GET: TEMPLATES },
   "[key]/templates/[storage]/[prefix]/[name]/uploads/[uploadId]/route.ts": { GET: TEMPLATES, PUT: TEMPLATES, DELETE: TEMPLATES },
@@ -164,11 +170,11 @@ const IMPORTERS: Record<string, string[]> = {
   "src/app/(app)/networks/page.tsx": ["network-access", "network-nodes"],
   // Names and texts only, in the browser.
   "src/components/networks/add-network-member-dialog.tsx": ["permissions"],
-  "src/components/networks/first-steps-when-empty.tsx": ["network-state"],
+  "src/components/networks/first-steps-when-empty.tsx": ["first-steps", "network-state"],
   "src/components/networks/diagram/details.tsx": ["state-types", "tabs"],
   "src/components/networks/diagram/model.ts": ["state-facts", "state-types"],
   "src/components/networks/diagram/network-canvas.tsx": ["state-types"],
-  "src/components/networks/diagram/network-diagram.tsx": ["state-types", "tabs"],
+  "src/components/networks/diagram/network-diagram.tsx": ["first-steps", "state-types", "tabs"],
   "src/components/networks/diagram/network-list.tsx": ["state-types"],
   "src/components/networks/diagram/network-picture.ts": ["state-types"],
   "src/components/networks/diagram/texts.ts": ["state-types"],
@@ -179,6 +185,8 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/network-members-panel.tsx": ["permissions"],
   "src/components/networks/network-players-panel.tsx": ["state-types"],
   "src/components/networks/network-cluster-dialogs.tsx": ["cluster-types"],
+  // What the owner's firewall on the panel's machine lets in, in words.
+  "src/components/networks/panel-machine-note.tsx": ["cluster-types", "panel-machine-firewall"],
   "src/components/networks/network-cluster-status.tsx": ["cluster-types"],
   "src/components/networks/network-nodes-panel.tsx": ["cluster-types"],
   "src/components/networks/use-network-cluster.ts": ["cluster-types"],
@@ -192,6 +200,7 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/services/backups-list.tsx": ["network-backup-types", "service-names", "service-tabs"],
   "src/components/networks/services/network-backups.tsx": ["network-backup-types", "service-names", "service-types"],
   "src/components/networks/services/service-file-source.ts": ["service-names"],
+  "src/components/networks/services/service-files.tsx": ["network-backup-types"],
   "src/components/networks/services/service-frame.tsx": ["permissions", "service-names", "service-tabs", "service-types"],
   "src/components/networks/services/service-parts.tsx": ["service-types", "state-types"],
   "src/components/networks/services/services-panel.tsx": ["service-names", "service-types"],
@@ -201,8 +210,24 @@ const IMPORTERS: Record<string, string[]> = {
   // The role names of the record, and the limits of its rule for backups.
   "src/lib/db/models/network.ts": ["keys", "network-backup-types", "permissions"],
   // A CloudNet node joins a network by its id, and gives it its version; its token's maker must have an open account
-  // and still have access. A revoked one takes its services with it, and the others of its network shut it out.
-  "src/lib/nodes/node.service.ts": ["account", "cloudnet-version", "cluster-shut-out", "ids", "model", "network-access", "service-records"],
+  // and still have access. A revoked one takes its services and the hostname of its network (#64) with it, its backups
+  // are settled, and the others of its network shut it out.
+  "src/lib/nodes/node.service.ts": [
+    "account",
+    "backups-of-node",
+    "cloudnet-version",
+    "cluster-shut-out",
+    "ids",
+    "local-route.service",
+    "model",
+    "network-access",
+    "service-records",
+  ],
+  // The hostname of the network on the panel's machine, for its router and beside the servers' names.
+  "src/lib/nodes/local-node.ts": ["model"],
+  // How long a line of a console is shown at most.
+  "src/lib/nodes/install-cloudnet.ts": ["console-text"],
+  "src/lib/routing/route-holds.ts": ["model"],
   // Names for the audit log, which only admin.system reads.
   "src/lib/services/audit.service.ts": ["model"],
   // Deleting an account: refused for an owner, and a member leaves.

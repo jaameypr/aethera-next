@@ -54,6 +54,8 @@ export const PROJECT_LOG_ACTIONS = [
   "SERVER_MOVE_BACKUPS_BACK",
   /** A user kept the backups made on a move's target before it went back where they are (who, server, host, count). */
   "SERVER_MOVE_BACKUPS_KEPT",
+  /** A user dismissed what moving a move's target backups back had left listed (who, server, host, count). */
+  "SERVER_MOVE_BACKUPS_DISMISSED",
   /** A run of "empty this host" ended (in the nodes log). */
   "HOST_EMPTIED",
   /** An admin set or cleared the players' domain of the panel's own machine (in the nodes log). */
@@ -83,6 +85,8 @@ export const PROJECT_LOG_ACTIONS = [
   "NETWORK_MEMBER_REMOVED",
   /** A CloudNet node console command, with its full text (`command`) and `outcome`: requested, hint or refused (`reason`). */
   "NETWORK_CONSOLE_COMMAND",
+  /** The hostname of a network on the panel's router was set, changed or taken away (networkId, networkKey, networkName, from, to, proxyProtocol). */
+  "NETWORK_ROUTE_CHANGED",
   /** A player was kicked from a network (networkId, networkKey, networkName, playerId, playerName, `reason`, `outcome`: requested or refused with `reason`). */
   "NETWORK_PLAYER_KICKED",
   /** A player was sent to a server of a network (the same, with `server` and `task`). */
@@ -99,8 +103,10 @@ export const PROJECT_LOG_ACTIONS = [
   "NETWORK_TEMPLATE_FILE_DELETED",
   /** ... a folder made (`path`), ... */
   "NETWORK_TEMPLATE_FOLDER_CREATED",
-  /** ... or a zip unpacked into it (`count` files of `size` bytes). */
+  /** ... a zip unpacked into it (`zip` its name, `count` files of `size` bytes, `paths` some of them, plugins first), ... */
   "NETWORK_TEMPLATE_UNPACKED",
+  /** ... or it was sent to the other nodes of the cluster, over theirs (`nodes` their names, `away` those it did not reach). */
+  "NETWORK_TEMPLATE_COPIED",
   /**
    * An update of the network's CloudNet (networkId, networkKey, networkName, from, to; `result`: started,
    * updated, failed with `node` and `error`, or `byHand: true` for one done on its node).

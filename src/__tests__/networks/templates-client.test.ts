@@ -77,6 +77,63 @@ describe("the list of a template's files", () => {
   });
 });
 
+describe("the list, as a node may make it up", () => {
+  const given = (texts: string[]) => {
+    const open: ReadableStreamDefaultController<Uint8Array>[] = [];
+    fake.now.download = async () => ({
+      size: 0,
+      stream: new ReadableStream<Uint8Array>({
+        start(controller) {
+          const text = texts[open.push(controller) - 1];
+          if (text !== undefined) {
+            controller.enqueue(Buffer.from(text));
+            controller.close();
+          }
+        },
+      }),
+    });
+    return open;
+  };
+
+  it.each([
+    ["lists in lists", `${"[".repeat(1_000_000)}${"]".repeat(1_000_000)}`],
+    ["more values than the files it shows have", `[${"{},".repeat(800_000)}{}]`],
+  ])("is not parsed when it is made of %s", async (_what, files) => {
+    given([`{"files":${files}}`]);
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      await expect(client.templateTree("n", ref)).rejects.toMatchObject({ code: "TREE_TOO_LARGE" });
+      expect(parse.mock.calls.filter(([text]) => text.length > 100_000)).toEqual([]);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("is read one at a time for each node, and the next also after one that failed", async () => {
+    const open = given([]);
+    const first = client.templateTree("n", ref);
+    const second = client.templateTree("n", ref);
+    const third = client.templateTree("n", ref);
+    const other = client.templateTree("m", ref);
+    await vi.waitFor(() => expect(open).toHaveLength(2));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(open).toHaveLength(2);
+    const end = (i: number) => {
+      open[i].enqueue(Buffer.from('{"files":[]}'));
+      open[i].close();
+    };
+    open[0].error(new Error("gone"));
+    await expect(first).rejects.toThrow("gone");
+    await vi.waitFor(() => expect(open).toHaveLength(3));
+    end(2);
+    await second;
+    await vi.waitFor(() => expect(open).toHaveLength(4));
+    end(3);
+    end(1);
+    expect(await Promise.all([third, other])).toEqual([{ entries: [], leftOut: 0 }, { entries: [], leftOut: 0 }]);
+  });
+});
+
 describe("a runner from before templates", () => {
   it("is told to be updated, whichever way it refuses", async () => {
     fake.now.fail = { on: "templateStorage", error: new HostError("PATH_REFUSED", "no") };

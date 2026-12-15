@@ -29,11 +29,30 @@ const MODRINTH_ID = /^[A-Za-z0-9]{8}$/;
 /** The jar's file name as it lands in mods/: a plain name, no path, at most 128 characters. */
 const JAR_FILE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,123}\.jar$/;
 
-/** The loader the server's software is: a pack's own loader for a pack, else its type. */
-function loaderOf(server: IServer): string {
-  const packed = server.serverType === "modrinth" || server.serverType === "curseforge";
-  return (packed ? server.resolvedLoader : (server.serverType ?? server.modLoader) ?? undefined)?.toLowerCase() ?? "";
+/** The TYPE the server's own env sets, lowercase, or "" when it sets none. The user's env wins over the panel's TYPE in the container. */
+function typeEnvOf(server: IServer): string {
+  const env = server.env as unknown;
+  const value = env instanceof Map ? env.get("TYPE") : (env as Record<string, unknown> | undefined | null)?.TYPE;
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
 }
+
+/**
+ * The loader the server's software is: what the image runs. That is the TYPE
+ * of the server's own env when it sets one (it overrides the panel's: a
+ * "spigot" server with TYPE=PURPUR runs Purpur), else for a pack the loader
+ * its settings give (proxyLoader) or the pack's own, else the server's type.
+ * A TYPE that is a pack's own (MODRINTH, AUTO_CURSEFORGE) leaves it to the
+ * pack's loader.
+ */
+function loaderOf(server: IServer): string {
+  const own = typeEnvOf(server);
+  if (own && !PACK_TYPES.has(own)) return own;
+  const packed = server.serverType === "modrinth" || server.serverType === "curseforge" || PACK_TYPES.has(own);
+  return (packed ? server.proxyLoader || server.resolvedLoader : (server.serverType ?? server.modLoader) ?? undefined)?.toLowerCase() ?? "";
+}
+
+/** The image's TYPE values that install a pack: the software is the pack's loader. */
+const PACK_TYPES = new Set(["modrinth", "auto_curseforge", "curseforge"]);
 
 /** Paper takes the PROXY protocol from 1.19 on. */
 function paperTakesIt(version: string | null): boolean {
@@ -223,6 +242,12 @@ const KIND_READ: Record<string, ProxyKind | null> = {
   neoforge: "neoforge",
   vanilla: null,
   spigot: null,
+  // Forge reads no kind, and the NeoForge mod is NOT put on it (#138): it is
+  // built for NeoForge's loader (the Modrinth lookup asks for that loader, and
+  // for 1.20.1 the two diverge), so on Forge it can fail to load or stop the
+  // server from starting, which a router's convenience does not justify. A
+  // Forge server is then reached without the PROXY protocol (why: "loader"),
+  // as Vanilla and Spigot are, and sees the router's address as its players'.
   forge: null,
 };
 

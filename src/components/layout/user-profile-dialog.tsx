@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { PasswordInput } from "@/components/ui/password-input";
 import { changePasswordAction } from "@/app/(app)/actions/profile";
+import { accessRefusalText, isAccessRefusal } from "@/lib/access-refusals";
 import { useLocale } from "@/context/locale-context";
 import { AlertCircle } from "lucide-react";
 import { toast } from "sonner";
@@ -49,7 +50,11 @@ export function UserProfileDialog({
 
     setLoading(true);
     try {
-      await changePasswordAction({ currentPassword, newPassword });
+      const result = await changePasswordAction({ currentPassword, newPassword });
+      if (isAccessRefusal(result)) {
+        setError(accessRefusalText(t, result));
+        return;
+      }
       toast.success(t("profile.passwordChanged"));
       setCurrentPassword("");
       setNewPassword("");
@@ -75,7 +80,10 @@ export function UserProfileDialog({
         </DialogHeader>
         <form onSubmit={handleSubmit} className="space-y-4">
           {error && (
-            <div className="flex animate-shake items-start gap-2 rounded-md border-l-4 border-destructive bg-destructive-muted p-3 text-sm text-destructive">
+            <div
+              role="alert"
+              className="flex animate-shake items-start gap-2 rounded-md border-l-4 border-destructive bg-destructive-muted p-3 text-sm text-destructive"
+            >
               <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
               <span>{error}</span>
             </div>

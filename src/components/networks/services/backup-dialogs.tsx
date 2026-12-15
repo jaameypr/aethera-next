@@ -52,13 +52,14 @@ function Ask({ title, texts, button, busy, onConfirm, onClose }: Omit<AskProps, 
  */
 export function RestoreDialog({ mode, ...ask }: AskProps & { mode: { name: string; min: number } | null }) {
   const { t, locale } = useLocale();
-  const { service: name, createdAt } = ask.backup;
+  const { service: name, createdAt, saved } = ask.backup;
   return (
     <Ask
       {...ask}
       title={t("networkBackups.ask.restoreTitle", { name })}
       texts={[
         t("networkBackups.ask.restoreText", { name, when: absoluteTime(createdAt, locale) }),
+        ...(saved === "unconfirmed" ? [t("networkBackups.ask.restoreUnconfirmed")] : []),
         t("networkBackups.ask.restoreStop"),
         ...(mode && mode.min > 0 ? [t("networkBackups.ask.restoreMaintenance", { mode: mode.name, min: mode.min })] : []),
         t("networkBackups.ask.restoreSafe"),

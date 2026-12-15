@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { finishAgain, finishWaitMs, uploadToServer } from "@/lib/utils/server-upload";
+import { discardUpload, finishAgain, finishWaitMs, uploadToServer } from "@/lib/utils/server-upload";
 import { UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
 import { jobPolling } from "@/components/backups/follow-job";
 import { buildT, getTranslations } from "@/lib/i18n";
@@ -22,6 +22,8 @@ let holdPieces = false;
 let held: Array<() => void> = [];
 /** What the panel answers to a piece: 200 takes it. */
 let pieceStatus = 200;
+/** What it says to the next pieces instead, in their order. */
+let pieceAnswers: { status: number; body: unknown }[] = [];
 const everyMs = jobPolling.everyMs;
 
 class FakeXhr {
@@ -48,9 +50,11 @@ class FakeXhr {
     pieces.push(this.rec);
     const answer = () =>
       queueMicrotask(() => {
-        this.status = pieceStatus;
-        this.responseText =
-          pieceStatus === 200 ? JSON.stringify({ size: Number(this.rec.headers["X-Upload-Offset"]) + blob.size }) : "{}";
+        const said = pieceAnswers.shift();
+        this.status = said?.status ?? pieceStatus;
+        this.responseText = said
+          ? JSON.stringify(said.body)
+          : pieceStatus === 200 ? JSON.stringify({ size: Number(this.rec.headers["X-Upload-Offset"]) + blob.size }) : "{}";
         this.onload?.();
       });
     if (holdPieces) held.push(answer);
@@ -64,6 +68,7 @@ beforeEach(() => {
   holdPieces = false;
   held = [];
   pieceStatus = 200;
+  pieceAnswers = [];
   finishAnswer = { status: 202, body: { jobId: "j1" } };
   jobs = [{ status: "done", result: { path: "a.txt" } }];
   jobPolling.everyMs = 0;
@@ -180,6 +185,61 @@ describe("uploadToServer", () => {
     expect(deletes()).toHaveLength(0);
   });
 
+  describe("while the panel's disk is full", () => {
+    const FULL = { status: 507, body: { error: "The disk has no room left for this", code: "DISK_FULL" } };
+    const MiB = 1024 * 1024;
+    const big = new Blob([new Uint8Array(6 * MiB)]);
+    const pieceIds = () => pieces.map((p) => p.headers["X-Upload-Id"]);
+    /** An upload that stops at a full disk; says its id. */
+    async function stopped(goOn?: string) {
+      pieceAnswers = goOn ? [FULL] : [{ status: 200, body: { size: 5 * MiB } }, FULL];
+      let id = "";
+      const err = await uploadToServer("s1", big, "file", {}, { ...quick, goOn, onStarted: (started) => (id = started) }).catch((e) => e);
+      expect(err).toMatchObject({ kind: "refused", code: "DISK_FULL", kept: true });
+      expect(uploadErrorText(err, t, "")).toBe("The disk is full. Free up some space and try again.");
+      return id;
+    }
+
+    it("is refused at once, what arrived kept, and goes on from there when it is told to", async () => {
+      const id = await stopped();
+      expect(pieces).toHaveLength(2);
+      expect(deletes()).toHaveLength(0);
+
+      expect(await stopped(id)).toBe(id);
+      expect(deletes()).toHaveLength(0);
+
+      // A part of the piece that failed had been written: the panel says how much of it is there.
+      pieceAnswers = [{ status: 409, body: { error: "offset", code: "UPLOAD_OFFSET", size: 5 * MiB + 3 } }];
+      await uploadToServer("s1", big, "file", {}, { ...quick, goOn: id });
+      expect(new Set(pieceIds())).toEqual(new Set([id]));
+      expect(pieces.map((p) => Number(p.headers["X-Upload-Offset"]))).toEqual([0, 5 * MiB, 5 * MiB, 5 * MiB, 5 * MiB + 3]);
+      expect(finishes()[0].url).toBe(`/api/servers/s1/uploads/${id}/finish`);
+      expect(deletes()).toHaveLength(0);
+    });
+
+    it("lets go of it when the page is left, once, and then starts anew", async () => {
+      const id = await stopped();
+      window.dispatchEvent(new Event("pagehide"));
+      window.dispatchEvent(new Event("pagehide"));
+      expect(deletes().map((c) => c.url)).toEqual([`/api/servers/s1/uploads/${id}`]);
+      await uploadToServer("s1", file, "file", {}, { ...quick, goOn: id });
+      expect(pieceIds().at(-1)).not.toBe(id);
+    });
+
+    it("lets go of it when it is discarded, or refused for good on its next try", async () => {
+      const id = await stopped();
+      await discardUpload("s1", id);
+      window.dispatchEvent(new Event("pagehide"));
+      expect(deletes()).toHaveLength(1);
+
+      const other = await stopped();
+      pieceAnswers = [{ status: 400, body: { error: "No" } }];
+      await uploadToServer("s1", file, "file", {}, { ...quick, goOn: other }).catch(() => {});
+      window.dispatchEvent(new Event("pagehide"));
+      expect(deletes().map((c) => c.url)).toEqual([`/api/servers/s1/uploads/${id}`, `/api/servers/s1/uploads/${other}`]);
+    });
+  });
+
   it("lets go of the staged file with one DELETE when the pieces cannot be sent", async () => {
     pieceStatus = 503;
     const err = await uploadToServer("s1", file, "file", {}, quick).catch((e) => e);
@@ -247,7 +307,8 @@ describe("uploadToServer", () => {
       vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
         calls.push({ url, init });
         if (String(url).endsWith("/finish")) return Response.json({ jobId: "j1" }, { status: 202 });
-        if (String(url).startsWith("/api/jobs/")) return Response.json({ error: "No" }, { status });
+        // The panel's own answer carries its header.
+        if (String(url).startsWith("/api/jobs/")) return Response.json({ error: "No" }, { status, headers: { "x-aethera-panel": "1" } });
         // The panel refuses to renew the session as well.
         if (url === "/api/auth/refresh") return Response.json({ error: "Invalid refresh token" }, { status: 401 });
         return new Response(null, { status: 204 });

@@ -32,7 +32,7 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 const { parseHelperRequest, parseHelperAnswer, HELPER_LINE_MAX, HELPER_RUNTIME_MAX_MS } = await import("@/host/cloudnet/helper/request");
 const { PortBook, HELPER_STATE_DIR, PORTS_FILE, LOCK_SUFFIX, BOOK_LOCK_WAIT_MS } = await import("@/host/cloudnet/helper/ports");
-const { cloudnetUpdateSystem, realSystem, ruleOwner, PROGRAM_TIMEOUT_MS, UFW_RULE_FILES } = await import("@/host/cloudnet/helper/system");
+const { cloudnetUpdateSystem, realSystem, ruleOwner, PROGRAM_TIMEOUT_MS, syncDisk, UFW_RULE_FILES } = await import("@/host/cloudnet/helper/system");
 const { SERVICE_STOP_SECONDS } = await import("@/host/cloudnet/helper/cloudnet-files");
 const install = await import("@/lib/nodes/install-cloudnet");
 const { runHelper, HELPER_READ_TIMEOUT_MS } = await import("@/host/cloudnet/helper/main");
@@ -565,6 +565,29 @@ describe("the helper", () => {
   });
 });
 
+describe("the helper on the panel's own machine", () => {
+  const HERE: CloudnetConfig = {
+    ...CONFIG,
+    proxyPort: 44950,
+    local: { servicePorts: [44955, 45954], memoryMaxMb: 4096, proxyAddress: "172.17.0.1" },
+  };
+
+  it("opens and closes no port, runs no ufw and reads none of its rules; it still restarts CloudNet", async () => {
+    const { system, calls } = recordingSystem();
+    for (const verb of ["openPort", "closePort"]) {
+      for (const port of [25570, 2222, 44950]) {
+        const { answer } = await ask(`${JSON.stringify({ verb, port, proto: "tcp" })}\n`, { system, config: HERE });
+        expect(answer, `${verb} ${port}`).toMatchObject({ ok: false, code: "FIREWALL_NOT_OURS" });
+      }
+    }
+    expect(calls).toEqual([]);
+    expect(system.existingRule).not.toHaveBeenCalled();
+    expect(await bookText()).toBeNull();
+    expect((await ask('{"verb":"restart"}\n', { system, config: HERE })).answer).toEqual({ ok: true, state: "restarting" });
+    expect(calls).toEqual(["restart"]);
+  });
+});
+
 describe("a rule an owner set in ufw by hand", () => {
   const OWNERS_25570 = '{"verb":"openPort","port":25570,"proto":"tcp"}\n';
 
@@ -951,9 +974,11 @@ describe("the helper's system calls", () => {
     const system = cloudnetUpdateSystem("/opt/cloudnet");
     await system.stopCloudnet();
     await system.startCloudnet();
+    await syncDisk("/opt/cloudnet");
     expect(exec.calls.map(({ file, args }) => [file, args])).toEqual([
       ["/usr/bin/systemctl", ["stop", "cloudnet.service"]],
       ["/usr/bin/systemctl", ["start", "cloudnet.service"]],
+      ["/usr/bin/sync", ["-f", "/opt/cloudnet"]],
     ]);
     expect(exec.calls[0].options.timeout).toBeGreaterThan(install.CLOUDNET_STOP_SECONDS * 1000);
     // What an update gives an installed CloudNet is what an install gives a new one.

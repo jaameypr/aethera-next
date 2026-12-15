@@ -9,9 +9,10 @@ import { NODES_LOG_KEY } from "@/lib/constants/nodes";
 import { HttpError, notFound, RoutedServersError, routingNeedsUpdate } from "@/lib/api/errors";
 import { HostError } from "@/host/errors";
 import { ROUTING_PROTOCOL } from "@/host/protocol/messages";
-import { domainsOverlap, isIdn, normaliseDomain } from "@/host/rules/routing";
+import { domainsOverlap, isIdn, normaliseDomain, ROUTER_PORT } from "@/host/rules/routing";
 import type { RoutingState } from "@/host/types";
 import { hostFor, localHostOff, LOCAL_HOST_ID } from "@/lib/hosts";
+import { localNode } from "@/lib/nodes/local-node";
 import { isOnline } from "@/lib/nodes/presence";
 import { withServerNamesLock } from "@/lib/services/server-folders.service";
 import {
@@ -121,6 +122,17 @@ async function domainChange(
       "A server on its way to this host, or that a move may bring back, has port 25565 of its own: try again once its move has ended",
       PORT_IN_USE,
     );
+  }
+  // ... nor while CloudNet's proxy on this machine has it.
+  if (domain) {
+    const cloudnet = await localNode();
+    if (cloudnet?.proxyPort === ROUTER_PORT && cloudnet.hosts.includes(hostId)) {
+      throw new HttpError(
+        409,
+        `The proxy of the CloudNet node "${cloudnet.name}" on this machine has port ${ROUTER_PORT}: the router needs it`,
+        PORT_IN_USE,
+      );
+    }
   }
   // Its servers reached by name, those on their way to it, and those a move may bring back.
   const routed = await routesHeld(hostId);

@@ -168,7 +168,7 @@ describe("revoking a node", () => {
     const dialog = screen.getByRole("dialog");
     fireEvent.click(within(dialog).getByRole("button", { name: "Revoke" }));
     expect(calls).not.toContain("POST /api/nodes/65f0000000000000000000a1/revoke");
-    expect(screen.getByText("This cannot be undone.")).toBeTruthy();
+    expect(screen.getByText("Click again to revoke it. This cannot be undone.")).toBeTruthy();
 
     fireEvent.click(within(dialog).getByRole("button", { name: "Revoke" }));
     await waitFor(() => expect(calls).toContain("POST /api/nodes/65f0000000000000000000a1/revoke"));
@@ -562,6 +562,20 @@ describe("a CloudNet node in the list", () => {
     expect(within(rows[1]).getByRole("button", { name: /Settings berlin/ })).toBeTruthy();
   });
 
+  it("is marked when it runs on the panel's machine, with its ports and its memory (#64)", () => {
+    const here = { ...CN_NODE, local: { proxyPort: 44950, servicePorts: [44955, 45954] as [number, number], memoryMaxMb: 4096 } };
+    const { unmount } = render(<NodesPanel initialLocal={LOCAL} initialNodes={[here]} setup={{ ready: true }} />);
+    const row = screen.getAllByTestId("node-row").at(-1)!;
+    expect(within(row).getByText("On the panel's machine")).toBeTruthy();
+    expect(within(row).getByText("Proxy on port 44950, services on 44955 to 45954, at most 4 GB of memory")).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Revoke lobby" }));
+    expect(within(screen.getByRole("dialog")).getByText(/--role cloudnet --uninstall/)).toBeTruthy();
+    expect(calls.filter((c) => c.endsWith("/ports"))).toEqual([]);
+    unmount();
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[{ ...CN_NODE, local: null }]} setup={{ ready: true }} />);
+    expect(screen.queryByText("On the panel's machine")).toBeNull();
+  });
+
   it("asks before it restarts CloudNet, then orders the restart", async () => {
     routes[`POST /api/nodes/${CN_NODE.id}/cloudnet/restart`] = () => ({ status: 200, body: { state: "restarting" } });
     render(<NodesPanel initialLocal={LOCAL} initialNodes={[CN_NODE]} setup={{ ready: true }} />);
@@ -783,6 +797,19 @@ describe("removing a CloudNet node", () => {
       ).toBeTruthy(),
     );
     expect(calls.filter((c) => c === `POST /api/nodes/${CN_NODE.id}/remove`)).toEqual([]);
+  });
+
+  it("says how many backups of static services are on a CloudNet node, and asks before they are left there", async () => {
+    routes[`GET /api/nodes/${CN_NODE.id}/remove`] = () => ({ status: 200, body: { servers: 0, backups: 7 } });
+    routes[`GET /api/nodes/${CN_NODE.id}/ports`] = () => ({ status: 200, body: { opened: [], fixed: [] } });
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[CN_NODE]} setup={{ ready: true }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Remove lobby" }));
+    const dialog = screen.getByRole("dialog");
+    expect((await within(dialog).findByText(/Backups of static services on this node: 7/)).textContent).toContain("Download");
+    const remove = within(dialog).getByRole("button", { name: "Remove" }) as HTMLButtonElement;
+    expect(remove.disabled).toBe(true);
+    fireEvent.click(within(dialog).getByRole("checkbox"));
+    await waitFor(() => expect(remove.disabled).toBe(false));
   });
 
   it("says nothing of CloudNet when a servers node is removed", async () => {

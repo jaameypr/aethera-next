@@ -125,6 +125,13 @@ export interface INetwork extends Document {
    * on a record from before #57 until a node says one.
    */
   cloudnetVersion: string | null;
+  /**
+   * The hostname the panel's router passes on to the proxy of this network's
+   * node on the panel's own machine (#64): its first label, as a server's.
+   * Set only through local-route.service.ts, which keeps it apart from the
+   * servers' names; it counts only while that node is there.
+   */
+  localRoute?: { name: string; proxyProtocol: boolean };
   /** What is kept of each static service's backups. Missing on a record from before #61: no limit. */
   backupRule?: BackupRule;
   cloudnetUpdate?: INetworkCloudnetUpdate;
@@ -223,6 +230,9 @@ const NetworkSchema = new Schema<INetwork>(
     // before #57 reads as missing, not as a new id made up on each read.
     clusterId: { type: String, default: null, select: false, immutable: true },
     cloudnetVersion: { type: String, default: null },
+    localRoute: {
+      type: new Schema({ name: { type: String, required: true }, proxyProtocol: { type: Boolean, required: true } }, { _id: false }),
+    },
     backupRule: {
       type: new Schema<BackupRule>(
         {

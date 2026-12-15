@@ -18,6 +18,7 @@ import { useLocale } from "@/context/locale-context";
 import type { ClusterNodeView, ClusterView, RemovalView } from "@/lib/networks/cluster-types";
 import { cn } from "@/lib/utils";
 import { clusterRequest, withPort } from "./cluster-request";
+import { PanelMachineNote } from "./panel-machine-note";
 
 /**
  * The dialogs of a network's cluster (#63), all for who manages nodes. Each
@@ -124,6 +125,7 @@ export function ConnectNodeDialog({ networkKey, view, node, onClose, onChanged }
               ))}
             </dl>
           </div>
+          <PanelMachineNote nodes={involved} />
           <Failure text={error} />
         </div>
         <DialogFooter>
@@ -181,6 +183,7 @@ export function NodeEndpointDialog({ networkKey, node, onClose, onChanged }: Dia
             if (!busy && portOk && host.trim()) save({ host: host.trim(), port: Number(port) });
           }}
         >
+          {node.local && <p className="text-sm text-warning">{t("nodes.local.cluster.endpoint")}</p>}
           <div className="space-y-1.5">
             <Label htmlFor="cluster-endpoint-host">{t("networkCluster.endpoint.host")}</Label>
             <Input
@@ -209,8 +212,8 @@ export function NodeEndpointDialog({ networkKey, node, onClose, onChanged }: Dia
               aria-describedby="cluster-endpoint-port-hint"
               onChange={(e) => setPort(e.target.value)}
             />
-            <p id="cluster-endpoint-port-hint" className="text-xs text-muted-foreground">
-              {t("networkCluster.endpoint.portHint")}
+            <p id="cluster-endpoint-port-hint" className={cn("text-xs", portOk ? "text-muted-foreground" : "text-destructive")}>
+              {t(portOk ? "networkCluster.endpoint.portHint" : "networkCluster.endpoint.portRule")}
             </p>
           </div>
           <Failure text={error} />
@@ -330,6 +333,7 @@ export function RemoveNodeDialog({ networkKey, view, node, onClose, onChanged }:
           )}
           {removal && !waits && removal.online && running && <p className="text-warning">{t("networkCluster.remove.alone")}</p>}
           {removal && !removal.online && <p className="text-muted-foreground">{t("networkCluster.remove.offline")}</p>}
+          {removal && removal.backups > 0 && <p className="text-warning">{t("networkBackups.leaving", { count: removal.backups })}</p>}
           {view.nodes.length === 1 && <p className="text-warning">{t("networkCluster.remove.onlyOne")}</p>}
           {armed && (
             <div className="flex animate-shake items-start gap-2 rounded-md border border-destructive/40 bg-destructive-muted px-3 py-2 text-destructive">

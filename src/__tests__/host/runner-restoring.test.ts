@@ -3,7 +3,8 @@ import { HostError } from "@/host/errors";
 import { createHandlers } from "@/host/runner/handlers";
 import { RunningJobs, trackJobs } from "@/host/runner/jobs";
 import { RunnerStreams } from "@/host/runner/streams";
-import type { BackupJob, BackupJobResult, Host, ServerRef } from "@/host/types";
+import { ORDER_RESULTS } from "@/host/protocol/messages";
+import type { BackupJob, BackupJobResult, BackupProgress, Host, ServerRef } from "@/host/types";
 
 // While a backup is restored into a server on the node, nothing creates,
 // deploys or starts that server's container there: not the panel's order,
@@ -20,6 +21,9 @@ function gate() {
   const opened = new Promise<void>((resolve) => (open = resolve));
   return { open, opened };
 }
+
+/** Has the job under way say how far it is. */
+const say: { progress: (p: BackupProgress) => void } = { progress: () => {} };
 
 function stubHost(work: Promise<void>) {
   const started: string[] = [];
@@ -44,7 +48,8 @@ function stubHost(work: Promise<void>) {
       },
     },
     backups: {
-      runJob: async (job: BackupJob): Promise<BackupJobResult> => {
+      runJob: async (job: BackupJob, sink?: { onProgress?: (p: BackupProgress) => void }): Promise<BackupJobResult> => {
+        say.progress = (p) => sink?.onProgress?.(p);
         await work;
         return job.type === "backup:create"
           ? { type: "backup:create", location: `${job.server.id}/${job.filename}`, size: 1 }
@@ -129,6 +134,67 @@ describe("a server being restored into on the node", () => {
     await expect(host.backups.restore(SERVER, `${SERVER.id}/a.tar.gz`)).rejects.toThrow("broken archive");
     await host.containers.start("c1");
     expect(stub.started).toEqual(["c1"]);
+  });
+
+  it("is answered for while the restore runs: how far it is now, whatever became of the panel that ordered it", async () => {
+    const g = gate();
+    const jobs = new RunningJobs();
+    const streams = new RunnerStreams();
+    const handlers = createHandlers({ host: trackJobs(stubHost(g.opened).host, jobs), streams, jobs });
+    const ask = async (serverId = SERVER.id) =>
+      ORDER_RESULTS["backups.progress"](await handlers["backups.progress"]({ serverId }));
+    expect(await ask()).toBeNull();
+
+    const restore = handlers["backups.runJob"]({
+      job: { type: "backup:restore", server: SERVER, location: `${SERVER.id}/a.tar.gz`, components: ["world"] },
+      stream: STREAM,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    // It runs, and has said nothing yet.
+    expect(await ask()).toEqual({ progress: null });
+    say.progress({ percent: 20, message: "Extracting config" });
+    say.progress({ percent: 63.5, message: "Extracting world" });
+    expect(await ask()).toEqual({ progress: { percent: 63.5, message: "Extracting world" } });
+    // The panel that followed it is gone: its stream is stopped, the job goes on.
+    streams.stop(STREAM);
+    say.progress({ percent: 250, message: `Extracting\u0007 ${"x".repeat(400)}` });
+    const now = (await ask()) as { progress: BackupProgress };
+    expect(now.progress.percent).toBe(100);
+    expect(now.progress.message).toHaveLength(200);
+    expect(now.progress.message).not.toContain("\u0007");
+    say.progress({ percent: Number.NaN, message: "Extracting world" });
+    expect(await ask()).toEqual({ progress: { percent: 0, message: "Extracting world" } });
+    expect(await ask(OTHER.id)).toBeNull();
+
+    g.open();
+    await restore;
+    expect(await ask()).toBeNull();
+  });
+
+  it("is answered for only as a restore: a backup that is made of the server is none", async () => {
+    const g = gate();
+    const jobs = new RunningJobs();
+    const handlers = createHandlers({ host: trackJobs(stubHost(g.opened).host, jobs), streams: new RunnerStreams(), jobs });
+    const made = handlers["backups.runJob"]({
+      job: { type: "backup:create", server: SERVER, filename: "a.tar.gz", components: ["world"] },
+      stream: STREAM,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    say.progress({ percent: 10, message: "Archiving" });
+    expect(await handlers["backups.progress"]({ serverId: SERVER.id })).toBeNull();
+    g.open();
+    await made;
+  });
+
+  it.each([
+    ["no server", {}],
+    ["a field more", { serverId: SERVER.id, all: true }],
+    ["a server that is no id", { serverId: "../x" }],
+    ["an id that is no text", { serverId: 5 }],
+    ["more than one id", { serverId: [SERVER.id] }],
+  ])("is asked for with the id of one server and nothing else: not with %s", async (_what, args) => {
+    const handlers = createHandlers({ host: stubHost(Promise.resolve()).host, streams: new RunnerStreams(), jobs: new RunningJobs() });
+    expect(await refusal(handlers["backups.progress"](args))).toMatch(/^REFUSED/);
   });
 
   it("is named by the runner only as ids, and the order takes no fields", async () => {

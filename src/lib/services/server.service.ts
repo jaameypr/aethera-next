@@ -18,6 +18,7 @@ import {
   type ProjectMemberRole,
 } from "@/lib/services/project.service";
 import { grantIfAbsent } from "@/lib/services/permission-grant.service";
+import { changingMembers } from "@/lib/services/access-turns";
 import {
   fingerprintDataDir,
   getLocalHost,
@@ -67,11 +68,23 @@ import {
   hostIdOf,
   isPortKeyTaken,
   keyedAs,
+  keysForChange,
   keysOn,
+  portsTakenFrom,
   portTakenRefusal,
+  serverStarting,
   serverChanged,
 } from "@/lib/services/port-reservations";
-import { portKey, PORT_IN_USE_STATUS, publishedPorts, saysPortInUse } from "@/host/rules/ports";
+import {
+  portKey,
+  PORT_IN_USE_STATUS,
+  PORT_RESERVED,
+  publishedPorts,
+  RCON_PORT_NONE_FREE,
+  RCON_PORT_NONE_FREE_STATUS,
+  saysPortInUse,
+} from "@/host/rules/ports";
+import { reserveForStart } from "@/lib/services/start-ports";
 import {
   assertServerNamesFree,
   assertStillOn,
@@ -482,23 +495,31 @@ export async function createServer(
   // Populate server.access for all existing project members so that
   // assertServerPermission has consistent data regardless of when the
   // server was created relative to when members were added.
-  const project = await ProjectModel.findOne({ key: projectKey })
-    .select("members")
-    .lean();
-  if (project?.members.length) {
-    const accessEntries = project.members
-      .map((m) => ({
-        userId: m.userId,
-        permissions: ROLE_SERVER_PERMISSIONS[m.role as ProjectMemberRole] ?? [],
-      }))
-      .filter((e) => e.permissions.length > 0);
+  // In the turn of the project's member changes: one that came before it is
+  // in the members read here, one that comes after it finds the server (its
+  // record is there by now). One made since the record was may have given
+  // someone their entry already: they get no second one.
+  await changingMembers(projectKey, async () => {
+    const project = await ProjectModel.findOne({ key: projectKey })
+      .select("members")
+      .lean();
+    if (project?.members.length) {
+      const now = await ServerModel.findById(server._id).select("access").lean();
+      const listed = new Set((now?.access ?? []).map((a) => a.userId.toString()));
+      const accessEntries = project.members
+        .map((m) => ({
+          userId: m.userId,
+          permissions: ROLE_SERVER_PERMISSIONS[m.role as ProjectMemberRole] ?? [],
+        }))
+        .filter((e) => e.permissions.length > 0 && !listed.has(e.userId.toString()));
 
-    if (accessEntries.length > 0) {
-      await ServerModel.findByIdAndUpdate(server._id, {
-        $push: { access: { $each: accessEntries } },
-      });
+      if (accessEntries.length > 0) {
+        await ServerModel.findByIdAndUpdate(server._id, {
+          $push: { access: { $each: accessEntries } },
+        });
+      }
     }
-  }
+  });
 
   return Object.assign(server.toObject() as IServer, movedAside ? { folderMovedAside: movedAside } : {});
 }
@@ -518,6 +539,7 @@ const CONFIG_FIELDS = new Set([
   "resolvedMinecraftVersion",
   "resolvedLoader",
   "resolvedLoaderVersion",
+  "proxyLoader",
   "javaArgs",
   "javaVersion",
   "env",
@@ -555,6 +577,15 @@ export async function updateServer(
   if (!server) throw new Error("Server not found");
   // Its ports and settings go with it to the other host as they are now.
   assertNotMoving(server);
+
+  // A modpack's loader is a plain name: it becomes the pack's loader in the container's environment.
+  // The one set for the PROXY protocol is none, or a plain name too.
+  for (const [field, value] of [["resolvedLoader", patch.resolvedLoader], ["proxyLoader", patch.proxyLoader]] as const) {
+    if (value === undefined || (field === "proxyLoader" && value === null)) continue;
+    if (typeof value !== "string" || !/^[A-Za-z]{2,24}$/.test(value)) {
+      throw badRequest("A loader is a plain name such as fabric, quilt, neoforge or forge");
+    }
+  }
 
   // A new image must be an allowed one; a server keeps the one it has.
   if (patch.image !== undefined && patch.image !== server.image) assertAllowedImage(patch.image);
@@ -602,11 +633,18 @@ export async function updateServer(
   const hostId = hostIdOf(server.host);
   const had = new Set(before.map((port) => portKey(hostId, port)));
   const newPorts = after.filter((port) => !had.has(portKey(hostId, port)));
+  // While it starts, its container is made with the ports it has: one it gave
+  // up now would go to another server, and it would come up on it all the same.
+  const changesPorts = newPorts.length > 0 || after.length !== before.length;
+  if (changesPorts && server.status === "starting") throw serverStarting();
   // The record's reservations, changed in the same write as its ports, and
   // only on the record as it was read: a change of its ports, its route or
   // its host meanwhile is refused rather than given the wrong keys.
-  const reserve = touchesPorts ? { portKeys: keysOn(server.host, after) } : {};
-  const asRead = touchesPorts ? { ...keyedAs(server), move: null } : {};
+  const reserve = touchesPorts ? { portKeys: await keysForChange(server, after) } : {};
+  const asRead = {
+    ...(touchesPorts ? { ...keyedAs(server), move: null } : {}),
+    ...(changesPorts ? { status: { $ne: "starting" } } : {}),
+  };
 
   // A container runs with the configuration it was created from, whatever is
   // stored afterwards. A change to it is counted, so that a running server
@@ -637,9 +675,10 @@ export async function updateServer(
 
   /** Why a write found no record as it was read: gone, moving, or changed meanwhile. */
   const notWritten = async (): Promise<never> => {
-    const now = await ServerModel.findById(serverId).select("host move").lean<IServer>();
+    const now = await ServerModel.findById(serverId).select("host move status").lean<IServer>();
     if (!now) throw new Error("Server not found");
     if (now.move || hostIdOf(now.host) !== hostId) throw new HttpError(409, SERVER_MOVING_MESSAGE, SERVER_MOVING);
+    if (changesPorts && now.status === "starting") throw serverStarting();
     throw serverChanged();
   };
 
@@ -791,6 +830,13 @@ function notifyDiscord(
 ): void {
   // Never rejects: the Discord module being away must not affect a start/stop.
   void sendServerEventToDiscordModule(server._id.toString(), event, server.name, details);
+}
+
+/** What the record of a server says of a start that failed: a port it could not have is said as the page says it, not in Docker's words. */
+function startFailure(err: unknown): string {
+  const text = errorText(err, "deploy failed");
+  if (errorCode(err) === RCON_PORT_NONE_FREE) return RCON_PORT_NONE_FREE_STATUS;
+  return errorCode(err) === PORT_RESERVED || saysPortInUse(text) ? PORT_IN_USE_STATUS : text;
 }
 
 /** Runs the Docker part of an operation without making the caller wait. */
@@ -954,6 +1000,21 @@ async function readyRoutedStart(server: IServer): Promise<IServer> {
 }
 
 /**
+ * Sees to it that the ports the server's container is about to be made with
+ * are its own (reserveForStart); looked at before the claim already
+ * (assertStartAllowed), but for a move's own start. From the claim on they do
+ * not change any more: a change of them is refused while the server starts
+ * (updateServer, setServerRouting). Returns the record the container is made
+ * from: read again when the server got another RCON port.
+ */
+async function withItsPorts(server: IServer): Promise<IServer> {
+  if (!(await reserveForStart(server._id, server))) return server;
+  const now = await ServerModel.findById(server._id);
+  if (!now) throw new Error("Server not found");
+  return now;
+}
+
+/**
  * Brings the server's container up and stores the result.
  * Expects the status to be "starting", claimed by the caller.
  */
@@ -971,6 +1032,7 @@ async function _executeStartServer(
   await applyPropertiesBeforeStart(server);
 
   try {
+    server = await withItsPorts(server);
     server = await readyRoutedStart(server);
     if (!containerId || !(await startExistingContainer(server, containerId))) {
       const result = await deployContainer(server);
@@ -983,15 +1045,14 @@ async function _executeStartServer(
       console.warn(`[server] The node of ${serverId} went away during a start; it stays starting until the node is back`);
       throw err;
     }
-    // Docker could not publish the port: something took it since the server
-    // was given it. Said as the page says it, not in Docker's words.
+    // Docker could not publish the port: something took it since the server was given it.
     const portInUse = saysPortInUse(errorText(err, ""));
     const failed = await ServerModel.updateOne(
       { _id: serverId, status: "starting" },
       {
         $set: {
           status: "error",
-          containerStatus: portInUse ? PORT_IN_USE_STATUS : errorText(err, "deploy failed"),
+          containerStatus: startFailure(err),
         },
       },
     );
@@ -1350,10 +1411,11 @@ async function _executeVersionUpdateAndStart(
     //    reached by name is made ready as on every start (its PROXY mod
     //    follows the new version).
     await applyPropertiesBeforeStart(fresh);
+    fresh = await withItsPorts(fresh);
     fresh = await readyRoutedStart(fresh);
     result = await deployContainer(fresh);
   } catch (err) {
-    await fail(errorText(err, "deploy failed"));
+    await fail(startFailure(err));
     throw err;
   }
 
@@ -1724,6 +1786,11 @@ export interface ServerStatusInfo {
    */
   autopauseRefused: boolean;
   /**
+   * Ports of its own that another server of its host reserves: it is not
+   * started until one of the two has another one. Absent when there are none.
+   */
+  portsTaken?: number[];
+  /**
    * Its host hardens its servers' containers, and its container runs, made
    * before (no hardened label): Docker's own restarts start it as it is, the
    * panel's next start or restart makes it anew, hardened. False for a
@@ -1767,6 +1834,7 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
   const server = await ServerModel.findById(serverId).lean<IServer>();
   if (!server || !observed) throw new Error("Server not found");
   const hardens = (await hostHardens(server.host)) === true;
+  const portsTaken = await portsTakenFrom(server);
 
   const startedAt =
     observed.kind === "present" && observed.running && observed.startedAt
@@ -1815,6 +1883,7 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
       !!server.containerId &&
       observed.labels[HARDENED_LABEL] !== "true",
     autopauseRefused: hardens && serverEnablesAutopause(server),
+    ...(portsTaken.length > 0 ? { portsTaken } : {}),
     scheduledRestart: restartPlanInfo(server.scheduledRestart),
     hostReachable: isHostReachable(server),
     ...(server.route && server.status === "running" && routerIsDown(server.host ?? LOCAL_HOST_ID)

@@ -1,10 +1,11 @@
 import { createGunzip } from "node:zlib";
 import { pipeline, Readable } from "node:stream";
-import { HostError } from "../../errors";
+import { errorCode, HostError } from "../../errors";
 import {
   BACKUP_BYTES_MAX,
   BACKUP_ENTRIES_MAX,
   BACKUP_JOBS_MAX,
+  RESTORES_LEFT_MAX,
   type BackupKept,
   type BackupList,
   type BackupMade,
@@ -35,6 +36,13 @@ import { PER_ENTRY_BYTES, type BackupStore } from "./store";
  * replaced once no process works in it any more, and the service started.
  * Whatever fails up to there puts the folder from before back and starts it
  * again.
+ *
+ * Every restore ends in two parts (finish). First the service gets the one
+ * folder that is its: that is tried for as long as it takes, and no file of
+ * the service is changed before. Then it is started, and its game mode's
+ * maintenance ended: that is tried for hours, and then given up on, with
+ * what is left to do said in the list of backups (RestoreLeft). What lies
+ * next to the folder is removed last, and nothing waits for that.
  */
 
 export interface JobTiming {
@@ -48,9 +56,25 @@ export interface JobTiming {
   startMs: number;
   /** The pauses between the tries to finish a restore that was cut short; the last repeats. */
   retryMs: number[];
+  /** So many tries to start the service and to end the maintenance: with the pauses above, about three hours. */
+  giveUpAfter: number;
 }
 
-const TIMING: JobTiming = { stopMs: 4 * 60_000, forceMs: 2 * 60_000, lookMs: 1000, startMs: 20_000, retryMs: [5_000, 15_000, 60_000] };
+/**
+ * A try CloudNet did not answer counts a tenth: its owner may have stopped
+ * it for the night, and that is no reason to leave a service down. It does
+ * count, as a call that always hangs says the same.
+ */
+const REFUSED_COUNTS = 10;
+
+const TIMING: JobTiming = {
+  stopMs: 4 * 60_000,
+  forceMs: 2 * 60_000,
+  lookMs: 1000,
+  startMs: 20_000,
+  retryMs: [5_000, 15_000, 60_000, 5 * 60_000],
+  giveUpAfter: 40,
+};
 
 /** How often a start in the moment between stop and swap is answered with another stop. */
 const START_RACES_MAX = 3;
@@ -65,6 +89,10 @@ const said = (err: unknown) => (err instanceof Error ? err.message : String(err)
 export class ServiceBackups {
   private readonly running = new Map<string, BackupRunning>();
   private readonly finishing = new Set<string>();
+  /** How many changes to a service's files are under way. */
+  private readonly changing = new Map<string, number>();
+  /** What was last said about a restore that does not come to its end. */
+  private readonly troubles = new Map<string, string>();
   private readonly timing: JobTiming;
 
   constructor(
@@ -72,9 +100,9 @@ export class ServiceBackups {
       store: BackupStore;
       journal: BackupJournal;
       control: Pick<ServiceControl, "facts" | "ownNode" | "command" | "force" | "start" | "createAgain">;
-      files: Pick<FilesClient, "measure" | "pack" | "unpack" | "swap" | "swapBack" | "settle" | "working">;
+      files: Pick<FilesClient, "measure" | "free" | "pack" | "unpack" | "swap" | "swapBack" | "settle" | "clear" | "working">;
       saving: Pick<Saving, "off" | "on" | "recover">;
-      maintenance: Pick<Maintenance, "on" | "off">;
+      maintenance: Pick<Maintenance, "on" | "off" | "forget">;
       log: (line: string) => void;
       signal?: AbortSignal;
       timing?: Partial<JobTiming>;
@@ -83,24 +111,42 @@ export class ServiceBackups {
     this.timing = { ...TIMING, ...d.timing };
   }
 
-  /** A backup is made or restored now: the runner is not to be replaced. */
+  /**
+   * A backup is made or restored now: the runner is not to be replaced. A
+   * restore that is only still tried to be ended does not count: it is in
+   * the journal, and goes on with the next runner.
+   */
   get busy(): boolean {
-    return this.running.size > 0 || this.finishing.size > 0;
+    return this.running.size > 0;
   }
 
-  /** Refuses a change to the files of a service whose folder is being replaced. */
-  assertKept(service: string): void {
-    if (this.running.get(service)?.work === "restore" || this.d.journal.now.restores[service]) {
+  /**
+   * A change to the files of a service. Refused while its folder is being
+   * replaced: what is written then would be lost. And no restore begins
+   * until `work` is done, for the same reason.
+   */
+  async change<T>(service: string, work: () => Promise<T>): Promise<T> {
+    const noted = this.d.journal.now.restores[service];
+    if (this.running.get(service)?.work === "restore" || (noted && !noted.settled)) {
       throw new HostError("BACKUP_BUSY", "A backup of this service is being restored, so its files are not changed now");
+    }
+    this.changing.set(service, (this.changing.get(service) ?? 0) + 1);
+    try {
+      return await work();
+    } finally {
+      const left = this.changing.get(service)! - 1;
+      if (left > 0) this.changing.set(service, left);
+      else this.changing.delete(service);
     }
   }
 
   async list(): Promise<BackupList> {
     const running = [...this.running.values()];
-    for (const [service, { backup }] of Object.entries(this.d.journal.now.restores)) {
+    const { restores, left } = this.d.journal.now;
+    for (const [service, { backup }] of Object.entries(restores)) {
       if (!this.running.has(service)) running.push({ backup, service, work: "restore" });
     }
-    return { backups: await this.d.store.list(), running: running.slice(0, 16) };
+    return { backups: await this.d.store.list(), running: running.slice(0, 16), left: Object.values(left) };
   }
 
   async create(service: string, backup: string): Promise<BackupMade> {
@@ -121,8 +167,12 @@ export class ServiceBackups {
         } else if (before?.running) {
           saved = "none";
         }
-        const { bytes } = await files.pack(service, [], true);
-        return await store.keep({ backup, service, saved: () => this.savedAfter(service, before, saved) }, bytes);
+        const { bytes, close } = await files.pack(service, [], true);
+        try {
+          return await store.keep({ backup, service, saved: () => this.savedAfter(service, before, saved) }, bytes);
+        } finally {
+          close();
+        }
       } finally {
         if (off) await saving.on(service);
       }
@@ -158,29 +208,38 @@ export class ServiceBackups {
     return this.job({ service, backup, work: "restore" }, () =>
       this.d.store.using(backup, async (kept) => {
         if (kept.service !== service) throw new HostError("REFUSED", "This backup is another service's");
+        if (this.changing.has(service)) throw new HostError("FILES_CHANGING", "A file of this service is being changed: restore the backup once that is done");
         const { files, journal, maintenance } = this.d;
         await this.staticFacts(service);
-        const { free } = await files.measure(service);
+        const free = await files.free(service);
         const size = kept.bytes + kept.entries * PER_ENTRY_BYTES;
         if (size + receiveMargin(size) > free) {
           throw new HostError("NO_DISK_ROOM", "The node's disk has not enough free space to restore this backup");
         }
         const note = (more: Partial<RestoreNoted>) =>
           journal.change((j) => {
-            j.restores[service] = { backup, made: null, run: false, back: false, ...more };
+            delete j.left[service];
+            j.restores[service] = { backup, made: null, run: false, back: false, settled: false, tries: 0, ...more };
           });
         let before: ServiceFacts | null = null;
         let undo = false;
         // From here on something lies next to the service's folder that must go again.
         await note({});
         try {
-          await files.unpack(service, backup, { entries: kept.entries, bytes: kept.bytes }, this.unpacked(kept));
+          const archive = this.unpacked(kept);
+          try {
+            await files.unpack(service, backup, { entries: kept.entries, bytes: kept.bytes }, archive);
+          } finally {
+            // Also where nobody read it: the archive would stay open.
+            archive.destroy();
+          }
           before = await this.staticFacts(service);
           if (!before?.running) {
             await this.putInPlace(service, backup);
             return { started: false };
           }
           const made = { task: before.task, number: before.number, node: before.node };
+          await journal.keepConfiguration(backup, before.configuration);
           await note({ made, run: true });
           await maintenance.on(before.task, service);
           await this.putInPlace(service, backup);
@@ -196,14 +255,14 @@ export class ServiceBackups {
           if (undo) await journal.change((j) => Object.assign(j.restores[service], { run: true, back: true }));
           throw err;
         } finally {
-          if (!(await this.finish(service, before?.configuration))) void this.finishLater(service);
+          if (!(await this.finish(service))) void this.finishLater(service);
         }
       }),
     );
   }
 
   /** The archive's tar. What is damaged in it ends the stream with an error. */
-  private unpacked(kept: BackupKept): AsyncIterable<Uint8Array> {
+  private unpacked(kept: BackupKept): Readable {
     return pipeline(Readable.from(this.d.store.read(kept)), createGunzip(), () => {});
   }
 
@@ -290,33 +349,107 @@ export class ServiceBackups {
   recover(): void {
     this.d.saving.recover();
     for (const service of Object.keys(this.d.journal.now.restores)) void this.finishLater(service, true);
+    void this.clear();
   }
 
-  /**
-   * Ends the restore noted for `service`: the folder in its place is a whole
-   * one, the one from before or the backup's, the other is removed, and the
-   * service runs if it did before. False: to be tried again.
-   */
-  private async finish(service: string, configuration: Record<string, unknown> | null = null): Promise<boolean> {
-    const { files, journal, log, maintenance } = this.d;
+  /** Ends the restore noted for `service`, as the comment at the top says. False: to be tried again. */
+  private async finish(service: string): Promise<boolean> {
+    const { journal } = this.d;
     const noted = journal.now.restores[service];
     if (!noted) return true;
+    if (noted.settled) return this.finishRest(service, noted);
     try {
       if (noted.back) {
         await this.stopped(service);
-        await files.swapBack(service, noted.backup);
+        await this.d.files.swapBack(service, noted.backup);
       }
-      await files.settle(service, noted.backup);
-      if (noted.run) await this.startAgain(service, { made: noted.made, configuration });
-      await maintenance.off(service);
-      await journal.change((j) => {
-        delete j.restores[service];
-      });
-      return true;
+      await this.settle(service, noted.backup);
+      await journal.change((j) => Object.assign(j.restores[service], { back: false, settled: true }));
     } catch (err) {
-      log(`The restore of ${service} is not brought to its end yet, it is tried again: ${said(err)}`);
+      this.trouble(service, err);
       return false;
     }
+    const over = await this.finishRest(service, noted);
+    void this.clear();
+    return over;
+  }
+
+  /** The service runs if it did before, and its game mode's maintenance ends. Each for itself: one that fails keeps no other from it. */
+  private async finishRest(service: string, { backup, made, tries: before }: RestoreNoted): Promise<boolean> {
+    const { journal, log, maintenance } = this.d;
+    const note = (more: Partial<RestoreNoted>) => journal.change((j) => Object.assign(j.restores[service], more));
+    let failed: unknown = null;
+    const tried = async (work: () => Promise<void>): Promise<boolean> => {
+      try {
+        await work();
+        return true;
+      } catch (err) {
+        failed ??= err;
+        return false;
+      }
+    };
+    const started = await tried(async () => {
+      if (!journal.now.restores[service].run) return;
+      await this.startAgain(service, { made, configuration: await journal.configurationOf(backup) });
+      await note({ run: false });
+    });
+    const ended = await tried(() => maintenance.off(service));
+    const over = started && ended;
+    if (!over) {
+      const tries = before + (errorCode(failed) === "CLOUDNET_UNREACHABLE" ? 1 : REFUSED_COUNTS);
+      if (tries < this.timing.giveUpAfter * REFUSED_COUNTS) {
+        this.trouble(service, failed);
+        await tried(() => note({ tries }));
+        return false;
+      }
+    }
+    if (
+      !(await tried(async () => {
+        const left = over ? null : { backup, service, start: !started, maintenance: await maintenance.forget(service) };
+        await journal.change((j) => {
+          delete j.restores[service];
+          if (!left || (!left.start && left.maintenance === null)) return;
+          j.left[service] = left;
+          for (const old of Object.keys(j.left).slice(0, -RESTORES_LEFT_MAX)) delete j.left[old];
+        });
+      }))
+    ) {
+      this.trouble(service, failed);
+      return false;
+    }
+    if (!over) log(`The files of ${service} are in place, but the rest of its restore is given up on: ${said(failed)}`);
+    this.troubles.delete(service);
+    await journal.dropConfiguration(backup);
+    return true;
+  }
+
+  /** The service has its folder again; a server that was started in a wrong one is stopped for it, and runs after it. */
+  private async settle(service: string, backup: string): Promise<void> {
+    const { files, journal } = this.d;
+    try {
+      await files.settle(service, backup);
+    } catch (err) {
+      if (errorCode(err) !== "BACKUP_BUSY") throw err;
+      await journal.change((j) => Object.assign(j.restores[service], { run: true }));
+      await this.stopped(service);
+      await files.settle(service, backup);
+    }
+  }
+
+  /** Said once, and again only when it is something else. */
+  private trouble(service: string, err: unknown): void {
+    const message = said(err);
+    if (this.troubles.get(service) === message) return;
+    this.troubles.set(service, message);
+    this.d.log(`The restore of ${service} is not brought to its end yet, it is tried again: ${message}`);
+  }
+
+  /** What restores set aside is of no use to anybody: gone as soon as it goes, and nothing waits for it. */
+  private async clear(): Promise<void> {
+    await this.d.files.clear().catch((err: unknown) => {
+      // A node from before it kept backups has nothing to clear.
+      if (errorCode(err) !== "FILES_HELPER_MISSING" && !this.d.signal?.aborted) this.d.log(`Folders a restore left could not be removed, they are tried again after the next: ${said(err)}`);
+    });
   }
 
   private async finishLater(service: string, atOnce = false): Promise<void> {

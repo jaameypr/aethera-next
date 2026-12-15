@@ -114,7 +114,7 @@ export default function SetupPage() {
             <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-xl bg-brand text-brand-foreground shadow-glow-brand">
               <Shield className="h-6 w-6" />
             </div>
-            <CardTitle className="text-2xl">{t("auth.setup.title")}</CardTitle>
+            <CardTitle role="heading" aria-level={1} className="text-2xl">{t("auth.setup.title")}</CardTitle>
             <CardDescription>{t("auth.setup.description")}</CardDescription>
           </CardHeader>
         </motion.div>

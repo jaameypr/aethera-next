@@ -50,6 +50,13 @@ let routes: Record<string, Route>;
 let calls: { key: string; body?: unknown }[];
 let canManage: boolean;
 
+// The switch measures its thumb; jsdom has no observer.
+globalThis.ResizeObserver ??= class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof ResizeObserver;
+
 beforeEach(() => {
   replace.mockReset();
   calls = [];
@@ -88,6 +95,8 @@ describe("the Nodes tab", () => {
     expect(screen.queryByRole("button", { name: /Add node/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Revoke/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Ports/ })).toBeNull();
+    // Only a node on the panel's machine has a hostname to ask for.
+    expect(calls.some((c) => c.key.includes("local-route"))).toBe(false);
   });
 
   it("adds a node: posts the name and port, and shows the command", async () => {
@@ -113,6 +122,69 @@ describe("the Nodes tab", () => {
     });
   });
 
+  it("makes the command for the panel's own machine once switched, from that machine's port (#64)", async () => {
+    routes["GET /api/networks/lobby/nodes"] = () => ({
+      status: 200,
+      body: { nodes: [], canManage: true, setup: { ready: true }, localPlace: "free" },
+    });
+    routes["POST /api/networks/lobby/nodes"] = () => ({ status: 409, body: { error: "x", code: "LOCAL_NODE_EXISTS" } });
+    render(<NetworkNodesPanel networkKey="lobby" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Add node" }));
+    fireEvent.change(screen.getByLabelText("Node name"), { target: { value: "lobby-2" } });
+    const port = screen.getByLabelText("Proxy port") as HTMLInputElement;
+    const local = screen.getByRole("switch", { name: "On the panel's machine" });
+    fireEvent.click(local);
+    expect(port.value).toBe("44950");
+    expect(screen.getByText(/Run the command yourself on the machine the panel runs on/)).toBeTruthy();
+    expect(screen.getByText(/the ports 44955 to 45954 and the proxy's/)).toBeTruthy();
+    expect(screen.getByText(/CloudNet cannot get at the panel, its database/)).toBeTruthy();
+    // A port of the services' is not the proxy's there.
+    fireEvent.change(port, { target: { value: "45000" } });
+    expect((screen.getByRole("button", { name: "Create command" }) as HTMLButtonElement).disabled).toBe(true);
+    // A port of the user's own stays when the switch changes; the default follows it.
+    fireEvent.change(port, { target: { value: "30000" } });
+    fireEvent.click(local);
+    expect(port.value).toBe("30000");
+    fireEvent.change(port, { target: { value: "25565" } });
+    fireEvent.click(local);
+    expect(port.value).toBe("44950");
+    fireEvent.click(screen.getByRole("button", { name: "Create command" }));
+    await screen.findByText(/A CloudNet node runs on the panel's machine already. Remove it first/);
+    expect(calls.find((c) => c.key === "POST /api/networks/lobby/nodes")?.body).toEqual({
+      name: "lobby-2",
+      proxyPort: 44950,
+      local: true,
+    });
+  });
+
+  it("marks the node on the panel's machine, and offers no second one (#64)", async () => {
+    routes["GET /api/networks/lobby/nodes"] = () => ({
+      status: 200,
+      body: { nodes: [{ ...NODE, local: true }], canManage: true, setup: { ready: true }, localPlace: "taken" },
+    });
+    routes["GET /api/networks/lobby/local-route"] = () => ({
+      status: 200,
+      body: {
+        route: { reason: null, domain: "mc.example.com", name: "lobby", hostname: "lobby.mc.example.com", proxyProtocol: false, live: true, why: null },
+        setup: null,
+        canChange: false,
+      },
+    });
+    render(<NetworkNodesPanel networkKey="lobby" />);
+    await screen.findByText("On the panel's machine");
+    // And how players get to it.
+    await screen.findByText("lobby.mc.example.com");
+    // What stays there when it is revoked has its own words: no ports to close, an uninstall to run.
+    fireEvent.click(screen.getByRole("button", { name: "Revoke lobby-1" }));
+    expect(screen.getByText(/--role cloudnet --uninstall/)).toBeTruthy();
+    expect(screen.queryByText(/ports opened from the panel/)).toBeNull();
+    expect(calls.some((c) => c.key.endsWith("/ports"))).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add node" }));
+    expect((screen.getByRole("switch", { name: "On the panel's machine" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText(/runs on the panel's machine already. There can be one/)).toBeTruthy();
+  });
+
   it("disables adding and says why when the panel is not set up for CloudNet", async () => {
     routes["GET /api/networks/lobby/nodes"] = () => ({
       status: 200,
@@ -129,10 +201,22 @@ describe("the Nodes tab", () => {
     await screen.findByText("lobby-1");
     fireEvent.click(screen.getByRole("button", { name: "Revoke lobby-1" }));
     fireEvent.click(await screen.findByRole("button", { name: "Revoke" }));
-    expect(screen.getByText("This cannot be undone.")).toBeTruthy();
+    expect(screen.getByText("Click again to revoke it. This cannot be undone.")).toBeTruthy();
     expect(calls.some((c) => c.key.endsWith("/revoke"))).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
     await waitFor(() => expect(calls.some((c) => c.key === `POST /api/networks/lobby/nodes/${NODE_ID}/revoke`)).toBe(true));
+  });
+
+  it("says that a node's new command ends the one before", async () => {
+    const waiting = { ...NODE, state: "pending", online: false, cloudnetVersion: null };
+    routes["GET /api/networks/lobby/nodes"] = () => ({ status: 200, body: { nodes: [waiting], canManage, setup: { ready: true } } });
+    render(<NetworkNodesPanel networkKey="lobby" />);
+    expect(screen.getByText("Loading nodes…")).toBeTruthy();
+    await screen.findByText("lobby-1");
+    expect(screen.queryByText("Loading nodes…")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "New command lobby-1" }));
+    expect(await screen.findByText("New command for lobby-1")).toBeTruthy();
+    expect(screen.getByText(/A command you made for it before stops working/)).toBeTruthy();
   });
 
   it("opens the ports dialog on the network's own ports route", async () => {
@@ -339,7 +423,8 @@ describe("the network's CloudNet", () => {
       },
     });
     render(<NetworkNodesPanel networkKey="lobby" />);
-    const status = await screen.findByRole("status");
+    await screen.findByTestId("network-cloudnet");
+    const status = screen.getByRole("status");
     expect(status.textContent).toMatch(/b1 .*services are being stopped/i);
     expect(status.textContent).toMatch(/Survival-1/);
     expect(updateButton()).toBeNull();
@@ -350,13 +435,15 @@ describe("the network's CloudNet", () => {
     const update = { to: "4.0.0-RC17", from: "4.0.0-RC16", at: new Date().toISOString() };
     withCloudnet({ update: { ...update, state: "running", nodes: [{ ...node, name: "a1", state: "waiting", step: "backup" }, { ...node, name: "b1", state: "waiting", step: null }] } });
     const { unmount } = render(<NetworkNodesPanel networkKey="lobby" />);
-    const status = await screen.findByRole("status");
+    await screen.findByTestId("network-cloudnet");
+    const status = screen.getByRole("status");
     expect(status.textContent).toMatch(/a1 waits until the backup on it is done.*b1 waits for its turn/);
     unmount();
 
     withCloudnet({ update: { ...update, state: "failed", nodes: [{ ...node, name: "a1", state: "skipped", step: "backup" }, { ...node, name: "b1", state: "done", step: "start" }] } });
     render(<NetworkNodesPanel networkKey="lobby" />);
-    expect((await screen.findByRole("status")).textContent).toMatch(/a1 left as it was: a backup was still being made or restored there.*b1 updated/);
+    await screen.findByTestId("network-cloudnet");
+    expect(screen.getByRole("status").textContent).toMatch(/a1 left as it was: a backup was still being made or restored there.*b1 updated/);
     fireEvent.click(updateButton()!);
     expect(screen.getByRole("dialog").textContent).toMatch(/waits there for up to 30 minutes/);
   });

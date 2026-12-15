@@ -1,10 +1,13 @@
 import net from "node:net";
 import { HostError, type HostErrorCode } from "../../errors";
 import { parseFolderList, type FolderList } from "../../protocol/cloudnet-files";
+import { fitsShape } from "../../protocol/json-shape";
 import { BodyFailed, ConnectionBroken, Incoming, sendBody, write } from "./frames";
-import { FILES_ANSWER_MAX, filesRequestLine, READ_TEXT_MAX, type FilesRequest } from "./request";
+import { FILES_ANSWER_MAX, FILES_ANSWER_SHAPE, FILES_SAID_MAX, filesRequestLine, READ_TEXT_MAX, type FilesRequest } from "./request";
 import type { Measured } from "./operations";
 import type { TarLimits } from "./tar";
+import { Gathered } from "../gathered";
+import { Turns } from "../turns";
 
 /**
  * How the runner reaches the files helper: one connection per request, to a
@@ -19,13 +22,22 @@ export const FILES_SOCKET = "/run/aethera-cloudnet-files.sock";
 export const FILES_ASK_MAX_MS = 60_000;
 /** A remove goes file by file; the panel waits 11 min. */
 export const FILES_REMOVE_MAX_MS = 10 * 60_000;
-/** Silence while a file moves: the other end of it is the panel's, or a browser's, pace. */
-const BODY_IDLE_MS = 45 * 60_000;
-/** Silence while the helper goes through a whole folder before it answers. */
+/** The most the helper takes to go through a whole folder. */
 const WALK_MAX_MS = 60 * 60_000;
+/** The most a file or an archive takes to the helper, at the panel's or a browser's pace. */
+const BODY_MAX_MS = 12 * 60 * 60_000;
+/** The helper says every few seconds that it is at work (frames.ts): quiet for this long, it hangs. */
+const SILENCE_MAX_MS = 30_000;
 
-/** Connections at once; the socket takes 16. */
-const AT_ONCE = 8;
+/**
+ * Connections at once; the socket takes 16. The runner moves 6 files and
+ * makes 2 backups at once, so a folder is still listed meanwhile.
+ */
+const AT_ONCE = 12;
+/** Lists among them: the one request that may be answered with a long line. */
+const LISTS_AT_ONCE = 2;
+/** How long a request waits for its turn: the panel waits 90 s for what is asked then. */
+const TURN_MAX_MS = 20_000;
 const RETRIES = 2;
 const RETRY_PAUSE_MS = 1000;
 
@@ -34,6 +46,7 @@ const CODES = new Set<HostErrorCode>([
   "NOT_FOUND",
   "TOO_LARGE",
   "LINK_REFUSED",
+  "NOT_ALL_REMOVED",
   "FILE_EXISTS",
   "FILE_CHANGED",
   "BACKUP_BUSY",
@@ -65,10 +78,23 @@ interface Connection {
 }
 
 export class FilesClient {
-  private open = 0;
-  private readonly waiting: (() => void)[] = [];
+  private readonly connections = new Turns(AT_ONCE);
+  private readonly lists = new Turns(LISTS_AT_ONCE);
 
-  constructor(private readonly options: { socketPath?: string; signal?: AbortSignal } = {}) {}
+  constructor(
+    private readonly options: { socketPath?: string; signal?: AbortSignal; turnMaxMs?: number; silenceMaxMs?: number } = {},
+  ) {}
+
+  private get silenceMaxMs(): number {
+    return this.options.silenceMaxMs ?? SILENCE_MAX_MS;
+  }
+
+  /** One of these turns, once there is one; whoever holds them may not let go: said, so that nobody waits for good. */
+  private async turn(turns: Turns): Promise<() => void> {
+    const end = await turns.take(this.options.turnMaxMs ?? TURN_MAX_MS);
+    if (end) return end;
+    throw new HostError("HELPER_BUSY", "This node's files helper is busy with other requests, so nothing was asked of it; try again shortly");
+  }
 
   private async connect(): Promise<net.Socket> {
     const socketPath = this.options.socketPath ?? (process.env.AETHERA_CLOUDNET_FILES_SOCKET || FILES_SOCKET);
@@ -99,14 +125,8 @@ export class FilesClient {
   /** A turn and a connection; `close` gives both back. */
   private async begin(): Promise<Connection> {
     if (this.options.signal?.aborted) throw unreachable("the runner stops");
-    if (this.open >= AT_ONCE) await new Promise<void>((resolve) => this.waiting.push(resolve));
-    else this.open++;
+    const release = await this.turn(this.connections);
     let socket: net.Socket;
-    const release = () => {
-      const next = this.waiting.shift();
-      if (next) next();
-      else this.open--;
-    };
     try {
       socket = await this.connect();
     } catch (err) {
@@ -115,13 +135,17 @@ export class FilesClient {
     }
     const stop = () => socket.destroy();
     this.options.signal?.addEventListener("abort", stop, { once: true });
+    // However little it says at a time: nothing holds a connection for good.
+    const longest = setTimeout(stop, BODY_MAX_MS);
+    longest.unref();
     let closed = false;
     return {
       socket,
-      incoming: new Incoming(socket, BODY_IDLE_MS),
+      incoming: new Incoming(socket, this.silenceMaxMs),
       close: () => {
         if (closed) return;
         closed = true;
+        clearTimeout(longest);
         this.options.signal?.removeEventListener("abort", stop);
         socket.destroy();
         release();
@@ -129,25 +153,32 @@ export class FilesClient {
     };
   }
 
-  /** The helper's next line, as an object that says it went well. */
-  private async answer(c: Connection, waitMs: number): Promise<Record<string, unknown>> {
-    let value: unknown;
-    try {
-      value = JSON.parse(await c.incoming.line(FILES_ANSWER_MAX, waitMs));
-    } catch (err) {
-      throw unreachable(err instanceof ConnectionBroken ? err.message : "its answer is none");
+  /** The helper's next line that is an answer, as an object that says it went well: `waitMs` in all, and never silent for long. */
+  private async answer(c: Connection, waitMs: number, max = FILES_SAID_MAX): Promise<Record<string, unknown>> {
+    const until = Date.now() + waitMs;
+    for (;;) {
+      let value: unknown;
+      try {
+        const left = until - Date.now();
+        if (left <= 0) throw new ConnectionBroken(`It took more than ${Math.round(waitMs / 1000)} s`);
+        const line = await c.incoming.line(max, Math.min(left, this.silenceMaxMs));
+        value = fitsShape(line, FILES_ANSWER_SHAPE) ? JSON.parse(line) : null;
+      } catch (err) {
+        throw unreachable(err instanceof ConnectionBroken ? err.message : "its answer is none");
+      }
+      if (!value || typeof value !== "object" || Array.isArray(value)) throw unreachable("its answer is none");
+      const answer = value as Record<string, unknown>;
+      if (answer.alive === true) continue;
+      if (answer.ok !== true) throw refused(answer.code, answer.message);
+      return answer;
     }
-    if (!value || typeof value !== "object" || Array.isArray(value)) throw unreachable("its answer is none");
-    const answer = value as Record<string, unknown>;
-    if (answer.ok !== true) throw refused(answer.code, answer.message);
-    return answer;
   }
 
-  private async ask(r: FilesRequest, waitMs: number): Promise<Record<string, unknown>> {
+  private async ask(r: FilesRequest, waitMs: number, max?: number): Promise<Record<string, unknown>> {
     const c = await this.begin();
     try {
       await this.say(c, r);
-      return await this.answer(c, waitMs);
+      return await this.answer(c, waitMs, max);
     } finally {
       c.close();
     }
@@ -166,7 +197,7 @@ export class FilesClient {
       await this.say(c, r);
       const first = await this.answer(c, WALK_MAX_MS);
       if (first.go !== true) throw unreachable("its answer is none");
-      const last = this.answer(c, BODY_IDLE_MS);
+      const last = this.answer(c, BODY_MAX_MS);
       const sent = sendBody(c.socket, source, (err) => ({ code: "FAILED", message: err instanceof Error ? err.message : String(err) }));
       // The helper may refuse in the middle (a full disk): then the rest is not sent.
       const outcome = await Promise.race([
@@ -191,11 +222,15 @@ export class FilesClient {
     }
   }
 
-  /** A request answered with a body. Its stream must be read to its end, or ended: the connection is open until then. */
+  /**
+   * A request answered with a body. `close` must be called whatever becomes
+   * of it: ending `bytes` does nothing while nobody has read from it yet,
+   * and the connection would be taken for good.
+   */
   private async receive<T>(
     r: FilesRequest,
     read: (answer: Record<string, unknown>) => T,
-  ): Promise<T & { bytes: AsyncGenerator<Buffer, Record<string, unknown>> }> {
+  ): Promise<T & { bytes: AsyncGenerator<Buffer, Record<string, unknown>>; close: () => void }> {
     const c = await this.begin();
     try {
       await this.say(c, r);
@@ -211,7 +246,7 @@ export class FilesClient {
           c.close();
         }
       })();
-      return { ...answer, bytes };
+      return { ...answer, bytes, close: c.close };
     } catch (err) {
       c.close();
       throw err;
@@ -219,21 +254,27 @@ export class FilesClient {
   }
 
   async list(service: string, path: string[]): Promise<FolderList> {
-    const answer = await this.ask({ op: "list", service, path }, FILES_ASK_MAX_MS);
-    return parseFolderList({ entries: answer.entries, truncated: answer.truncated });
+    const end = await this.turn(this.lists);
+    try {
+      const answer = await this.ask({ op: "list", service, path }, FILES_ASK_MAX_MS, FILES_ANSWER_MAX);
+      return parseFolderList({ entries: answer.entries, truncated: answer.truncated });
+    } finally {
+      end();
+    }
   }
 
   /** A file of at most READ_TEXT_MAX bytes, whole. */
   async readText(service: string, path: string[]): Promise<Buffer> {
-    const { bytes } = await this.receive({ op: "read", service, path, text: true }, () => ({}));
-    const parts: Buffer[] = [];
-    let total = 0;
-    for await (const part of bytes) {
-      total += part.byteLength;
-      if (total > READ_TEXT_MAX) throw new HostError("TOO_LARGE", "The file is larger than the editor takes");
-      parts.push(part);
+    const { bytes, close } = await this.receive({ op: "read", service, path, text: true }, () => ({}));
+    const text = new Gathered(READ_TEXT_MAX);
+    try {
+      for await (const part of bytes) {
+        if (!text.add(part)) throw new HostError("TOO_LARGE", "The file is larger than the editor takes");
+      }
+    } finally {
+      close();
     }
-    return Buffer.concat(parts);
+    return text.bytes();
   }
 
   /** A file as it is, with the size it has now: its bytes are exactly that many, or the stream fails. */
@@ -259,7 +300,12 @@ export class FilesClient {
 
   async measure(service: string): Promise<Measured> {
     const answer = await this.ask({ op: "measure", service }, WALK_MAX_MS);
-    return { entries: count(answer.entries), bytes: count(answer.bytes), free: count(answer.free) };
+    return { entries: count(answer.entries), bytes: count(answer.bytes) };
+  }
+
+  /** What the disk of the service's folder has free, in bytes. */
+  async free(service: string): Promise<number> {
+    return count((await this.ask({ op: "free", service }, FILES_ASK_MAX_MS)).free);
   }
 
   /** How many processes still work in the service's folder. */
@@ -281,10 +327,14 @@ export class FilesClient {
   }
 
   async swapBack(service: string, backup: string): Promise<void> {
-    await this.ask({ op: "swapBack", service, backup }, WALK_MAX_MS);
+    await this.ask({ op: "swapBack", service, backup }, FILES_ASK_MAX_MS);
   }
 
   async settle(service: string, backup: string): Promise<void> {
-    await this.ask({ op: "settle", service, backup }, WALK_MAX_MS);
+    await this.ask({ op: "settle", service, backup }, FILES_ASK_MAX_MS);
+  }
+
+  async clear(): Promise<void> {
+    await this.ask({ op: "clear" }, WALK_MAX_MS);
   }
 }

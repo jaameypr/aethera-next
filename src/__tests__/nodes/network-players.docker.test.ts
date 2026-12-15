@@ -3,31 +3,36 @@ import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import mongoose from "mongoose";
 import type { NetworkAccess } from "@/lib/networks/network-access";
+import { NETWORK, docker, playerBotImage } from "./harness/harness";
+import { LIVE_PAPER } from "./harness/live-network";
 
 // The Players tab against a real CloudNet with the Bridge module (#62): the
 // list, a kick and a send, with a bot (mineflayer, offline mode) that joins
-// through the network's proxy. The rows are written; they ran nowhere yet.
+// through the network's proxy.
 //
 // They need a network that is already running: the panel's database (the
 // MONGODB_URI of this process), a network in it whose CloudNet node is
 // connected, with the Bridge module, a Velocity proxy and two Paper
 // servers running (tasks Lobby and Survival, so Lobby-1 and Survival-1), and
-// the proxy's address reachable from here. The shared Docker run of the
-// networks epic makes that network; these rows only use it:
+// the proxy's address reachable from the harness's network.
+// network-live.docker.test.ts makes that network and runs these rows on it:
 //
-//   NODES_TEST_PLAYERS=1 NODES_TEST_PLAYERS_NETWORK=<key> NODES_TEST_PLAYERS_USER=<owner id>
-//   NODES_TEST_PLAYERS_PROXY=<host:port> NODES_TEST_PLAYERS_VERSION=1.21.4
-//   npx vitest run src/__tests__/nodes/network-players.docker.test.ts
+//   NODES_TEST_LIVE=1 npx vitest run src/__tests__/nodes/network-live.docker.test.ts -t "the players of a network"
 //
-// The bot is the spike's (harness/player-bot.cjs), run in a Node container
-// that installs mineflayer on the way.
+// In a process that has such a network by other means:
+// NODES_TEST_PLAYERS=1 NODES_TEST_PLAYERS_NETWORK=<key> NODES_TEST_PLAYERS_USER=<owner id>
+// NODES_TEST_PLAYERS_PROXY=<host:port> NODES_TEST_PLAYERS_VERSION=<Minecraft version>.
+//
+// The bot (harness/player-bot.cjs) runs in a container of its own.
 
 const ENABLED = process.env.NODES_TEST_PLAYERS === "1";
-const KEY = process.env.NODES_TEST_PLAYERS_NETWORK ?? "";
-const USER = process.env.NODES_TEST_PLAYERS_USER ?? "";
-const PROXY = process.env.NODES_TEST_PLAYERS_PROXY ?? "";
-const VERSION = process.env.NODES_TEST_PLAYERS_VERSION ?? "1.21.4";
+/** Known once the network is there, which is after this file was read. */
+let KEY = "";
+let USER = "";
+let PROXY = "";
+const VERSION = process.env.NODES_TEST_PLAYERS_VERSION ?? LIVE_PAPER;
 const BOT = "SpikeBot";
+const BOT_CONTAINER = "nodes-test-live-bot";
 const MINUTE = 60_000;
 
 let access: NetworkAccess;
@@ -41,12 +46,13 @@ let botOut = "";
 function startBot(seconds: number): void {
   const [host, port] = PROXY.split(":");
   botOut = "";
-  const dir = path.resolve(__dirname, "harness");
+  const script = path.resolve(__dirname, "harness/player-bot.cjs");
+  docker(["rm", "-f", BOT_CONTAINER]);
   bot = spawn(
     "docker",
     [
-      "run", "--rm", "--network", "host", "-v", `${dir}:/bot:ro`, "-w", "/work", "node:22",
-      "sh", "-c", `npm i --silent --no-audit --no-fund mineflayer >/dev/null 2>&1; node /bot/player-bot.cjs ${BOT} ${host} ${port} ${VERSION} ${seconds}`,
+      "run", "--rm", "--name", BOT_CONTAINER, "--network", NETWORK, "-v", `${script}:/bot/player-bot.cjs:ro`, playerBotImage(),
+      "node", "/bot/player-bot.cjs", BOT, host, port, VERSION, String(seconds),
     ],
     { env: { ...process.env, MSYS_NO_PATHCONV: "1" } },
   );
@@ -67,7 +73,11 @@ const botNow = async () => (await players.playersView(access)).players?.find((p)
 
 describe.skipIf(!ENABLED)("the players of a network, against a real CloudNet with the Bridge", () => {
   beforeAll(async () => {
+    KEY = process.env.NODES_TEST_PLAYERS_NETWORK ?? "";
+    USER = process.env.NODES_TEST_PLAYERS_USER ?? "";
+    PROXY = process.env.NODES_TEST_PLAYERS_PROXY ?? "";
     expect(KEY && USER && PROXY, "NODES_TEST_PLAYERS_NETWORK, _USER and _PROXY are needed").toBeTruthy();
+    playerBotImage();
     await (await import("@/lib/db/connection")).connectDB();
     ({ ProjectLogModel } = await import("@/lib/db/models/project-log"));
     players = await import("@/lib/networks/players.service");
@@ -75,11 +85,12 @@ describe.skipIf(!ENABLED)("the players of a network, against a real CloudNet wit
     const found = await (await import("@/lib/networks/network-access")).resolveNetworkAccess(KEY, USER);
     if (!found) throw new Error("The user has no access to the network");
     access = found;
-  }, 2 * MINUTE);
+  }, 10 * MINUTE);
 
   afterAll(async () => {
     bot?.kill();
-    await mongoose.disconnect();
+    docker(["rm", "-f", BOT_CONTAINER]);
+    if (process.env.NODES_TEST_LIVE !== "1") await mongoose.disconnect();
   });
 
   it("P1: the bot that joins is listed, with the proxy it came through and the server it is on", async () => {

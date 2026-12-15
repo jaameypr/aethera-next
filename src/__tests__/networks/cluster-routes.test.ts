@@ -16,7 +16,7 @@ const calls = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/networks/cluster-connect", () => ({ connectNode: calls.connectNode, applyCluster: calls.applyCluster }));
 vi.mock("@/lib/networks/cluster-remove", () => ({
-  removalOf: async () => ({ services: [], known: true, drains: false, online: true }),
+  removalOf: async () => ({ services: [], known: true, drains: false, online: true, backups: 0 }),
   removeFromNetwork: calls.removeFromNetwork,
   backToStandalone: calls.backToStandalone,
 }));
@@ -86,7 +86,7 @@ describe("changing a network's cluster", () => {
     expect(calls.connectNode).toHaveBeenCalledWith(f.id, node, f.users.manager);
     expect(calls.setNodeEndpoint).toHaveBeenCalledWith(f.id, node, f.users.manager, { host: "198.51.100.1", port: 51821 });
     expect(calls.removeFromNetwork).toHaveBeenCalledWith(f.id, node, f.users.manager, { wait: true });
-    expect(calls.sayToJob.mock.calls).toEqual([[f.id, node, "now"], [f.id, node, "cancel"]]);
+    expect(calls.sayToJob.mock.calls).toEqual([[f.id, node, "now", f.users.manager], [f.id, node, "cancel", f.users.manager]]);
   });
 
   it("takes no node of another network, and no id that is none", async () => {

@@ -85,9 +85,37 @@ export function failedOpening(req: Request, err: unknown): unknown {
   return noteFailedOpening(req) ? new GatewayError(429, "Too many requests") : err;
 }
 
+declare global {
+  var aetheraRevokedNodes: { at: number; ids: Promise<Set<string>> } | undefined;
+}
+
+/**
+ * Whether a node was revoked or removed, for the session routes: from a list
+ * read at most once a minute (as the active ones are), never per request.
+ * The panel tells a revoked runner so, signed (see the challenge route), so
+ * that it stops asking; an unknown node id gets no such word.
+ */
+export async function isRevokedNode(nodeId: string, now = Date.now()): Promise<boolean> {
+  let cached = globalThis.aetheraRevokedNodes;
+  if (!cached || now - cached.at >= ACTIVE_FOR_MS) {
+    const ids = (async () => {
+      await connectDB();
+      const found = await NodeModel.find({ state: { $in: ["revoked", "removed"] } }).select("_id").lean();
+      return new Set(found.map((n) => String(n._id)));
+    })();
+    const entry = { at: now, ids };
+    cached = globalThis.aetheraRevokedNodes = entry;
+    ids.catch(() => {
+      if (globalThis.aetheraRevokedNodes === entry) globalThis.aetheraRevokedNodes = undefined;
+    });
+  }
+  return (await cached.ids).has(nodeId);
+}
+
 /** A node was enrolled or revoked: the next look asks the database. */
 export function forgetActiveNodeIds(): void {
   globalThis.aetheraActiveNodes = undefined;
+  globalThis.aetheraRevokedNodes = undefined;
 }
 
 export interface RunnerCaller {
@@ -123,8 +151,8 @@ export async function authenticateRunner(req: Request): Promise<RunnerCaller> {
 
 /**
  * For the routes only a servers runner calls (events, the autonomy report,
- * stream data, bulk pieces): 403 for any other caller, before its body is
- * read. A CloudNet runner has no containers, streams or transfers.
+ * stream data): 403 for any other caller, before its body is read. A
+ * CloudNet runner has no containers and no streams.
  */
 export function serversOnly(caller: RunnerCaller): RunnerCaller {
   if (caller.role !== "servers") throw new GatewayError(403, "Not a servers node");
@@ -148,7 +176,7 @@ export function runnerRoute<C>(
     try {
       return await handler(req, context);
     } catch (err) {
-      if (err instanceof GatewayError) return runnerJson({ error: err.message }, err.status);
+      if (err instanceof GatewayError) return runnerJson({ ...err.extra, error: err.message }, err.status);
       if (err instanceof ProtocolError) return runnerJson({ error: err.message }, 400);
       // Said once, with what to do, where it was found.
       if (err instanceof PanelKeyUnreadable) return runnerJson({ error: "Internal error" }, 500);

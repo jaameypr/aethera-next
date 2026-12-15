@@ -109,6 +109,13 @@ describe("the Players tab", () => {
     expect(screen.queryByRole("searchbox")).toBeNull();
   });
 
+  it("says that it is being loaded", async () => {
+    const { container } = render(<NetworkPlayersPanel networkKey="lobby" />);
+    expect(container.textContent).toContain("Loading players…");
+    await screen.findByText("Anna");
+    expect(screen.queryByText("Loading players…")).toBeNull();
+  });
+
   it("draws 100 of 500 players at first, and more on request", async () => {
     answer.players = Array.from({ length: 500 }, (_, i) => player(`00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, `P${String(i).padStart(3, "0")}`));
     render(<NetworkPlayersPanel networkKey="lobby" />);

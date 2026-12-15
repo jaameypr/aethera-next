@@ -1,3 +1,4 @@
+import dgram from "node:dgram";
 import { checkPortAvailable, listContainers } from "@pruefertit/docker-orchestrator";
 import type { LocalHostDeps } from "./deps";
 import {
@@ -8,6 +9,7 @@ import {
   removeLeftoverProbes,
   within,
 } from "./port-probe";
+import type { PortProtocol } from "../rules/ports";
 import type { HostPorts, PortCheck } from "../types";
 
 /** The ports of this machine: the check, and the cleanup of the probes a check left. */
@@ -20,7 +22,7 @@ export interface LocalPorts extends HostPorts {
 }
 
 /**
- * Is a port free on this host?
+ * Is a port free on this host, over TCP or over UDP?
  *
  * Asked in this order:
  *
@@ -50,6 +52,24 @@ export interface LocalPorts extends HostPorts {
  * program's start removes such probes (removeLeftovers).
  */
 const MAX_PROBES_WAITING = 8;
+
+/**
+ * Whether something of what this process sees has the port: it takes the port
+ * for a moment, as a server's container would.
+ */
+async function askedHere(port: number, protocol: PortProtocol): Promise<PortCheck> {
+  const taken: PortCheck = { status: "taken", by: "listener" };
+  if (protocol === "tcp") return (await checkPortAvailable(port)) ? { status: "free" } : taken;
+  return new Promise((resolve) => {
+    const socket = dgram.createSocket("udp4");
+    socket.once("error", (err: NodeJS.ErrnoException) => {
+      socket.close();
+      // Any other failure (no right to a low port) is this process's own.
+      resolve(err.code === "EADDRINUSE" ? taken : { status: "unknown", reason: err.message });
+    });
+    socket.bind({ port, address: "0.0.0.0", exclusive: true }, () => socket.close(() => resolve({ status: "free" })));
+  });
+}
 
 /**
  * One queue of probes per process. Next.js can bundle the host code into
@@ -87,6 +107,8 @@ export function createLocalPorts(deps: LocalHostDeps): LocalPorts {
       if (!Number.isInteger(port) || port < 1 || port > 65535) {
         throw new Error("Not a port number");
       }
+      const protocol = options?.protocol ?? "tcp";
+      if (protocol !== "tcp" && protocol !== "udp") throw new Error("Not a port's protocol");
 
       let client: Awaited<ReturnType<LocalHostDeps["docker"]["getDockerClient"]>>;
       let containers: Awaited<ReturnType<typeof listContainers>>;
@@ -98,13 +120,14 @@ export function createLocalPorts(deps: LocalHostDeps): LocalPorts {
         if (options?.quick) return { status: "unknown", reason };
         // Docker cannot be asked at all. What this process can still see for
         // itself counts; everything else is not known.
-        if (!(await checkPortAvailable(port))) return { status: "taken", by: "listener" };
+        const here = await askedHere(port, protocol);
+        if (here.status === "taken") return here;
         return { status: "unknown", reason };
       }
 
       const prefix = probe().namePrefix ?? PROBE_NAME_PREFIX;
       const publishing = containers.filter((c) =>
-        (c.ports ?? []).some((p) => p.publicPort === port && p.type !== "udp"),
+        (c.ports ?? []).some((p) => p.publicPort === port && (p.type === "udp") === (protocol === "udp")),
       );
       const holder = publishing.find(
         (c) =>
@@ -135,11 +158,7 @@ export function createLocalPorts(deps: LocalHostDeps): LocalPorts {
         };
       }
 
-      if (image === null) {
-        return (await checkPortAvailable(port))
-          ? { status: "free" }
-          : { status: "taken", by: "listener" };
-      }
+      if (image === null) return askedHere(port, protocol);
 
       if (probeQueue.waiting >= MAX_PROBES_WAITING) {
         return { status: "unknown", reason: "Too many port checks at once" };
@@ -153,6 +172,7 @@ export function createLocalPorts(deps: LocalHostDeps): LocalPorts {
             image: usable,
             command: probe().command,
             namePrefix: prefix,
+            protocol,
           }),
         );
       } finally {

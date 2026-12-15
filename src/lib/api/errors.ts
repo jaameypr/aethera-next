@@ -1,7 +1,12 @@
-import { isHostError } from "@/host/errors";
+import { errorCode, isHostError } from "@/host/errors";
 import { withoutHostPaths } from "@/host/paths";
 import { formatBytes } from "@/lib/formatters";
-import { isAccessRefusalCode, type AccessRefusal, type AccessRefusalCode } from "@/lib/access-refusals";
+import {
+  isAccessRefusalCode,
+  type AccessRefusal,
+  type AccessRefusalCode,
+  type AccessRefusalDetails,
+} from "@/lib/access-refusals";
 
 export class HttpError extends Error {
   public code?: string;
@@ -153,14 +158,15 @@ export class ImportLimitError extends HttpError {
 
 /**
  * A refusal of who may do what that a page says in its user's words (see
- * access-refusals): its code, and the limit it names (PROJECT_LIMIT).
+ * access-refusals): its code, and what it names (PROJECT_LIMIT's limit,
+ * INVALID_PERMISSION's entry).
  */
 export class AccessRefusalError extends HttpError {
   constructor(
     status: number,
     message: string,
     code: AccessRefusalCode,
-    public readonly limit?: number,
+    public readonly details: AccessRefusalDetails = {},
   ) {
     super(status, message, code);
     this.name = "AccessRefusalError";
@@ -170,8 +176,7 @@ export class AccessRefusalError extends HttpError {
 /** The refusal an action passes on to its page (`{ refusal }`), or null for any other error. */
 export function accessRefusalOf(error: unknown): AccessRefusal | null {
   if (!(error instanceof HttpError) || !isAccessRefusalCode(error.code)) return null;
-  const limit = error instanceof AccessRefusalError ? error.limit : undefined;
-  return { refusal: error.code, ...(limit !== undefined ? { limit } : {}) };
+  return { refusal: error.code, ...(error instanceof AccessRefusalError ? error.details : {}) };
 }
 
 /** How the panel says that a node's runner is too old to route by name, wherever it says it. */
@@ -189,6 +194,12 @@ export function routingNeedsUpdate(): HttpError {
 export const INTERNAL_ERROR = "INTERNAL_ERROR";
 export const INTERNAL_ERROR_TEXT = "Internal error";
 
+/** What the system says when a disk, or a user's share of it, is full. */
+const DISK_FULL_CODES: ReadonlySet<string> = new Set(["ENOSPC", "EDQUOT"]);
+/** 507 DISK_FULL: a disk filled up while something was written to it. */
+const DISK_FULL = "DISK_FULL";
+const DISK_FULL_TEXT = "The disk has no room left for this";
+
 /**
  * The host's refusals that are about the state of the node, not the request
  * (409): an order of the other role, and the CloudNet node's own refusals.
@@ -200,6 +211,7 @@ const CONFLICT_CODES = new Set<string>([
   "NOT_OPENED",
   "TOO_MANY_PORTS",
   "OPEN_OUTSIDE_PANEL",
+  "FIREWALL_NOT_OURS",
   "HELPER_UNREACHABLE",
   "HELPER_BUSY",
   "CLOUDNET_UNREACHABLE",
@@ -213,6 +225,8 @@ const CONFLICT_CODES = new Set<string>([
   "FILE_CHANGED",
   "NOT_TEXT",
   "BACKUP_BUSY",
+  "FILES_CHANGING",
+  "NOT_ALL_REMOVED",
   "NODE_UPDATING",
   "FILES_HELPER_MISSING",
   "RANGE_TAKEN",
@@ -258,6 +272,12 @@ function classify(error: unknown): PublicError {
     const told: PublicError = { status, text: withoutHostPaths(error.message), code: error.reason ?? error.code };
     if (error.limit !== undefined) told.limit = error.limit;
     return told;
+  }
+  if (DISK_FULL_CODES.has(errorCode(error) ?? "")) {
+    // While it was written to, on this machine or on a node: the system's own
+    // error, of which the log has the rest.
+    console.error("A disk is full:", error);
+    return { status: 507, text: DISK_FULL_TEXT, code: DISK_FULL };
   }
   if (error instanceof Error && error.name === "SyntaxError") {
     return { status: 400, text: "The request body is not valid JSON" };
@@ -325,7 +345,7 @@ export function errorResponse(error: unknown) {
     body.limit = error.limit;
     body.used = error.used;
   }
-  if (error instanceof AccessRefusalError && error.limit !== undefined) body.limit = error.limit;
+  if (error instanceof AccessRefusalError) Object.assign(body, error.details);
   return Response.json(body, { status });
 }
 

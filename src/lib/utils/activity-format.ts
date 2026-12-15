@@ -10,6 +10,7 @@ const MOVE_ACTIONS = new Set([
   "SERVER_MOVE_WAIT_GIVEN_UP",
   "SERVER_MOVE_BACKUPS_BACK",
   "SERVER_MOVE_BACKUPS_KEPT",
+  "SERVER_MOVE_BACKUPS_DISMISSED",
   "HOST_EMPTIED",
 ]);
 
@@ -43,6 +44,7 @@ const NETWORK_CHANGES = new Set([
   "NETWORK_MEMBER_ADDED",
   "NETWORK_MEMBER_ROLE_CHANGED",
   "NETWORK_MEMBER_REMOVED",
+  "NETWORK_ROUTE_CHANGED",
   "NETWORK_CLOUDNET_UPDATED",
   "NETWORK_DELETED",
 ]);
@@ -52,7 +54,8 @@ const CLOUDNET_UPDATE_RESULTS: Record<string, string> = { started: "STARTED", fa
 
 /**
  * A change of a network's cluster (#63), logged twice: when it was asked for,
- * and with what came of it minutes later (no result: it is done).
+ * and with what came of it minutes later (no result: it is done). A removal
+ * that waits may have another between them: somebody ended the wait ("now").
  */
 const CLUSTER_CHANGES = new Set([
   "NETWORK_NODE_CONNECTED",
@@ -61,7 +64,7 @@ const CLUSTER_CHANGES = new Set([
   "NETWORK_NODE_STANDALONE",
   "NETWORK_NODE_SHUT_OUT",
 ]);
-const CLUSTER_RESULTS: Record<string, string> = { requested: "REQUESTED", failed: "FAILED", cancelled: "CANCELLED" };
+const CLUSTER_RESULTS: Record<string, string> = { requested: "REQUESTED", failed: "FAILED", cancelled: "CANCELLED", now: "NOW" };
 
 /** A node console command that got a hint, or was refused, instead of being sent: its own label. */
 /** A player kick or send: its `outcome` says when it was refused (CloudNet did not do it), or nobody knows whether it was done. */
@@ -69,6 +72,12 @@ const PLAYER_ACTIONS = new Set(["NETWORK_PLAYER_KICKED", "NETWORK_PLAYER_SENT"])
 
 const CONSOLE_OUTCOMES: Record<string, string> = { hint: "NETWORK_CONSOLE_COMMAND_HINT", refused: "NETWORK_CONSOLE_COMMAND_REFUSED" };
 
+/** NODE_ENROLL_REFUSED's `reason`, for a runner that said it is on the panel's own machine: its own label. */
+const LOCAL_REFUSALS: Record<string, string> = {
+  "local-proof": "NODE_ENROLL_REFUSED_LOCAL_PROOF",
+  "local-taken": "NODE_ENROLL_REFUSED_LOCAL_TAKEN",
+  "local-ports": "NODE_ENROLL_REFUSED_LOCAL_PORTS",
+};
 /** A change to a network's template (templates.service.ts): `result: "failed"` when it failed, with part of it maybe made. */
 const TEMPLATE_CHANGE = /^NETWORK_TEMPLATE_/;
 /** The entries that hold a command somebody typed. */
@@ -83,6 +92,29 @@ const DROP_REASONS: Record<string, string> = { maintenance: "MAINTENANCE", panel
 /** A host as logged: a node's name, or "local" for the panel's own machine. */
 function hostOf(t: TFunction, value: unknown): string {
   return value == null || value === "" || value === "local" ? t("servers.hosts.local") : String(value);
+}
+
+/** The roles of a network's members that have a name (`networks.roles`). */
+const NETWORK_ROLES = new Set<unknown>(["admin", "manager", "viewer"]);
+
+/** A role in a network by the name its pages give it; any other as it was logged. */
+function roleOf(t: TFunction, action: string, role: unknown): string {
+  return action.startsWith("NETWORK_MEMBER_") && NETWORK_ROLES.has(role)
+    ? t(`networks.roles.${String(role)}`)
+    : String(role ?? "");
+}
+
+/** Names of the panel's own nodes, one after the other. */
+function namesOf(value: unknown): string {
+  return Array.isArray(value) ? value.map((name) => visibleText(String(name))).join(", ") : "";
+}
+
+/** The paths an entry names, each in quotes as it may hold a comma, and how many more there were. */
+function pathsOf(t: TFunction, paths: unknown, count: unknown): string {
+  if (!Array.isArray(paths) || paths.length === 0) return "";
+  const named = paths.map((path) => `"${visibleText(String(path))}"`).join(", ");
+  const more = typeof count === "number" ? count - paths.length : 0;
+  return `: ${more > 0 ? t("networkTemplates.morePaths", { paths: named, count: more }) : named}`;
 }
 
 /** A piece of a label: the panel's words (with the names in them), or a console command somebody typed. */
@@ -122,7 +154,7 @@ export function activityLabelParts(
     // A move names its server `name` (other actions may use that key for something else).
     server: String(details.serverName ?? details.server ?? (move ? details.name : undefined) ?? ""),
     member: String(details.memberUsername ?? details.member ?? ""),
-    role: String(details.role ?? ""),
+    role: roleOf(t, action, details.role),
     from: move ? hostOf(t, details.from) : String(details.from ?? ""),
     to: move ? hostOf(t, details.to) : visibleText(String(details.to ?? "")),
     node: String(details.nodeName ?? ""),
@@ -142,6 +174,9 @@ export function activityLabelParts(
     // A template of a CloudNet network, and a file or folder in it.
     template: String(details.template ?? ""),
     path: visibleText(String(details.path ?? "")),
+    // The zip that was unpacked into it, and the nodes it was copied to.
+    zip: details.zip ? `"${visibleText(String(details.zip))}"` : t("networkTemplates.someZip"),
+    nodes: namesOf(details.nodes),
     // The node of a network another one shut out (NETWORK_NODE_SHUT_OUT).
     revoked: String(details.revokedName ?? ""),
     quota: String(details.quota ?? ""),
@@ -204,6 +239,17 @@ export function activityLabelParts(
       .split("{command}")
       .flatMap((text, i) => [...(i > 0 ? [{ command }] : []), ...(text ? [{ text: interpolate(text, vars) }] : [])]);
   }
+  // A CloudNet node on the panel's own machine, and why a runner that said it is there was refused.
+  if (action === "NODE_ADDED" && details.local === true) key = "NODE_ADDED_LOCAL";
+  if (
+    action === "NODE_ENROLL_REFUSED" &&
+    typeof details.reason === "string" &&
+    Object.hasOwn(LOCAL_REFUSALS, details.reason)
+  ) {
+    key = LOCAL_REFUSALS[details.reason];
+  }
+  // A network's hostname on the panel's router, set or changed (the plain label), or taken away.
+  if (action === "NETWORK_ROUTE_CHANGED" && details.to == null) key = "NETWORK_ROUTE_CHANGED_GONE";
   // A server switched to a name (the plain label), renamed, or switched back to its own port.
   if (action === "SERVER_ROUTING_CHANGED") {
     if (details.change === "renamed") key = "SERVER_ROUTING_CHANGED_RENAMED";
@@ -211,13 +257,16 @@ export function activityLabelParts(
   }
   if (TEMPLATE_CHANGE.test(action)) {
     if (action === "NETWORK_TEMPLATE_FILE_DELETED" && details.folder === true) key = "NETWORK_TEMPLATE_FILE_DELETED_FOLDER";
-    const label = t(`activity.actions.${key}`, vars);
+    let label = t(`activity.actions.${key}`, vars);
+    const away = namesOf(details.away);
+    if (action === "NETWORK_TEMPLATE_COPIED" && away) label += `; ${t("networkTemplates.copy.notReached", { nodes: away })}`;
+    if (action === "NETWORK_TEMPLATE_UNPACKED") label += pathsOf(t, details.paths, details.count);
     return [{ text: details.result === "failed" ? `${label} ${t("networkTemplates.changeFailed")}` : label }];
   }
   if (SERVICE_DISK_CHANGE.test(action)) {
     if (action === "NETWORK_BACKUP_DELETED" && details.byRule === true) key = "NETWORK_BACKUP_DELETED_BY_RULE";
     const label = t(`activity.actions.${key}`, vars);
-    const outcome = details.result === "failed" || details.result === "unknown" ? details.result : null;
+    const outcome = ["failed", "unknown", "partly"].find((result) => result === details.result);
     return [{ text: outcome ? `${label} ${t(`activity.nodeOutcome.${outcome}`)}` : label }];
   }
   const label = t(`activity.actions.${key}`, vars);

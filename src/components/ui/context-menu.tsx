@@ -20,7 +20,7 @@ const ContextMenuContent = React.forwardRef<
       ref={ref}
       className={cn(
         menuSurfaceClassName,
-        "min-w-[10rem] origin-[var(--radix-context-menu-content-transform-origin)]",
+        "min-w-[10rem] max-w-[var(--radix-context-menu-content-available-width)] origin-[var(--radix-context-menu-content-transform-origin)]",
         className,
       )}
       {...props}

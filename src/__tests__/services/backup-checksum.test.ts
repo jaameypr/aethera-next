@@ -731,3 +731,85 @@ describe("the checksum a record keeps", () => {
     expect((await BackupModel.create({ ...fields, sha256: "a".repeat(64) })).sha256).toBe("a".repeat(64));
   });
 });
+
+describe("a backup that is moved back in the moment it is restored (#140)", () => {
+  /**
+   * What moving the target's backups back does to a backup: its archive is
+   * under another name, its record says so, the old one is gone. Done when the
+   * restore asks to claim its server: it has read the record, has no job yet.
+   */
+  async function movedWhenClaiming(
+    server: { id: string; dir: string },
+    backup: { _id: mongoose.Types.ObjectId; path: string },
+    times = 1,
+  ) {
+    const { rename } = await import("node:fs/promises");
+    const moved = path.join(path.dirname(backup.path), "moved-back.tar.gz");
+    const real = ServerModel.findOneAndUpdate.bind(ServerModel);
+    let left = times;
+    // The claim is a query with .lean(): the move happens as it is run.
+    const spy = vi.spyOn(ServerModel, "findOneAndUpdate").mockImplementation(((...args: unknown[]) => {
+      const query = (real as (...a: unknown[]) => { lean: <T>() => Promise<T> })(...args);
+      if (left <= 0) return query;
+      left--;
+      return {
+        lean: async () => {
+          // To and fro, when it is moved more than once.
+          const now = (await BackupModel.findById(backup._id).lean())!.path!;
+          const to = now === moved ? backup.path : moved;
+          await rename(now, to);
+          await BackupModel.updateOne({ _id: backup._id }, { $set: { path: to } });
+          return query.lean();
+        },
+      };
+    }) as never);
+    return { moved, done: () => spy.mockRestore() };
+  }
+
+  it("is restored from where the archive is now, in the job", async () => {
+    const server = await seedServer({ "world/level.dat": "made" });
+    const backup = await madeBackup(server.id);
+    await writeFile(path.join(server.dir, "world/level.dat"), "current");
+    const race = await movedWhenClaiming(server, backup);
+    try {
+      const job = await strategy.restoreBackupViaWorker(String(backup._id), server.id, ["world"], ACTOR);
+      const ended = await jobEnded(String(job._id));
+      expect(ended.status).toBe("done");
+    } finally {
+      race.done();
+    }
+    expect(await server.content("world/level.dat")).toBe("made");
+  });
+
+  it("is restored from where the archive is now, in the panel's own process", async () => {
+    const server = await seedServer({ "world/level.dat": "made" });
+    const backup = await madeBackup(server.id);
+    await writeFile(path.join(server.dir, "world/level.dat"), "current");
+    const race = await movedWhenClaiming(server, backup);
+    try {
+      await backups.restoreBackup(String(backup._id), server.id, ACTOR);
+    } finally {
+      race.done();
+    }
+    expect(await server.content("world/level.dat")).toBe("made");
+    expect((await ServerModel.findById(server.id).lean())?.restoringSince).toBeFalsy();
+  });
+
+  it.each([
+    ["the job", (id: string, server: string) => strategy.restoreBackupViaWorker(id, server, ["world"], ACTOR)],
+    ["the panel's own process", (id: string, server: string) => backups.restoreBackup(id, server, ACTOR)],
+  ])("is refused (409), and the server as it was, when it is moved at every try (%s)", async (_way, restore) => {
+    const server = await seedServer({ "world/level.dat": "made" });
+    const backup = await madeBackup(server.id);
+    await writeFile(path.join(server.dir, "world/level.dat"), "current");
+    const race = await movedWhenClaiming(server, backup, 100);
+    try {
+      const refused = await restore(String(backup._id), server.id).then(() => null, (err: Error) => err);
+      expect(refused).toMatchObject({ statusCode: 409, code: "BACKUP_MOVED", message: "The backup was moved; try again" });
+    } finally {
+      race.done();
+    }
+    expect(await server.content("world/level.dat")).toBe("current");
+    expect((await ServerModel.findById(server.id).lean())?.restoringSince).toBeFalsy();
+  });
+});

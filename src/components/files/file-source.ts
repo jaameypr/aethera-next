@@ -62,6 +62,8 @@ export interface FileText {
 export interface FileUploadOptions {
   /** Ends the upload while it is on its way (an UploadError "cancelled"). */
   signal: AbortSignal;
+  /** The id of an upload of this file that stopped (UploadStoppedError): it goes on from where it did. */
+  goOn?: string;
   /** How much of the file has been sent, from 0 to 100. */
   onProgress: (percent: number) => void;
   /** The file is all there and is put in place: it cannot be taken back any more. */
@@ -81,6 +83,8 @@ export interface FileSource {
   readonly rowsAtOnce?: number;
   /** Said before a folder is deleted and once it is, where that does not do all the words "deleted" say. */
   readonly folderDelete?: { ask: (path: string) => string; done: string };
+  /** Said besides when somebody drops a folder, which no source takes: how its files get here all at once, where that is possible. */
+  readonly folderDropHint?: string;
 
   /** The entries of `folder`: all below it too, unless `can.listsByFolder`. */
   list(folder: string): Promise<FileEntry[]>;
@@ -94,7 +98,11 @@ export interface FileSource {
    */
   write(path: string, content: string, seen?: string): Promise<{ version?: string }>;
   remove(path: string, isDirectory: boolean): Promise<void>;
-  /** Uploads a file to `path`, replacing one that is there. Fails with an UploadError (upload-chunked.ts). */
+  /**
+   * Uploads a file to `path`, replacing one that is there. Fails with an
+   * UploadError (upload-chunked.ts) when it was cancelled, and with an
+   * UploadStoppedError when it can go on.
+   */
   upload(path: string, file: File, options: FileUploadOptions): Promise<void>;
   /**
    * Where the browser gets the file (a folder: its zip) from. Asks first
@@ -112,6 +120,20 @@ export class FileNotOpenedError extends Error {
   constructor(readonly reason: "too-large" | "not-text") {
     super(reason);
     this.name = "FileNotOpenedError";
+  }
+}
+
+/**
+ * An upload stopped at the panel's full disk, which keeps what arrived: the
+ * manager offers to go on with it, or lets go of it (discardStopped).
+ */
+export class UploadStoppedError extends Error {
+  constructor(
+    message: string,
+    readonly uploadId: string,
+  ) {
+    super(message);
+    this.name = "UploadStoppedError";
   }
 }
 

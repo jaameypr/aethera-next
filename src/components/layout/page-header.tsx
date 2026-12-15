@@ -32,7 +32,7 @@ export function PageHeader({
     >
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          <h1 className="truncate text-[1.75rem] font-semibold leading-tight tracking-tight text-foreground">
+          <h1 className="wrap-anywhere text-[1.75rem] font-semibold leading-tight tracking-tight text-foreground sm:truncate">
             {title}
           </h1>
           {badge}

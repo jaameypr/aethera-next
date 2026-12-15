@@ -10,6 +10,7 @@ import {
   RESERVED_NODE_NAMES,
   type INode,
   type NodeCapacity,
+  type NodeLocal,
   type NodeState,
 } from "@/lib/db/models/node";
 import { ProjectLogModel, type ProjectLogAction } from "@/lib/db/models/project-log";
@@ -23,13 +24,15 @@ import { BackupModel } from "@/lib/db/models/backup";
 import { RESTORE_COPY_SWEPT_MS, RestoreCopyModel, type IRestoreCopy } from "@/lib/db/models/restore-copy";
 import { b64url, sha256Hex } from "@/host/protocol/codec";
 import { fingerprint, signBytes, verifyBytes } from "@/host/protocol/keys";
-import { parseEnrollRequest, statement, type NodeRole } from "@/host/protocol/messages";
+import { parseEnrollRequest, statement, type EnrollRequest, type LocalClaim, type NodeRole } from "@/host/protocol/messages";
 import { CLUSTER_NODES_MAX } from "@/host/protocol/cluster";
 import { NetworkModel } from "@/lib/db/models/network";
 import { accountIsOpen } from "@/lib/networks/account";
 import { assertInstallerFits, pinAtEnrollment } from "@/lib/networks/cloudnet-version";
 import { canonicalId } from "@/lib/networks/ids";
+import { dropLocalRoute } from "@/lib/networks/local-route.service";
 import { resolveNetworkAccessById } from "@/lib/networks/network-access";
+import { countBackupsOfNode, settleBackupsOfNode } from "@/lib/networks/backups-of-node";
 import { forgetServicesOfNode } from "@/lib/networks/service-records";
 import { checkPermission } from "@/lib/services/permission-check";
 import { forgetActiveNodeIds } from "./gateway";
@@ -40,7 +43,8 @@ import { endSessions } from "./sessions";
 import { dropNode } from "./outbox";
 import { closeTransfersOf } from "./bulk";
 import { forgetNode, isConnected, isOnline, lastSeen } from "./presence";
-import { getLocalHost, LOCAL_HOST_ID, localHostOff } from "@/lib/hosts";
+import { getLocalHost, isPanelMachine, LOCAL_HOST_ID, localHostOff, panelEngineId } from "@/lib/hosts";
+import { localNode } from "./local-node";
 import { cloudnetUninstallCommand, panelUrl, scriptCommand } from "./setup";
 import { recordedSupport, settleRunnerUpdates, updatesItself } from "./node-update.service";
 import { supportOf, type RunnerSupport } from "./runner-support";
@@ -48,8 +52,11 @@ import { APP_VERSION } from "@/lib/version";
 import { getSystemSettings } from "@/lib/db/models/system-settings";
 import { ROUTING_PROTOCOL } from "@/host/protocol/messages";
 import { serverHardening } from "@/host/rules/hardening";
-import { protocolOf, routingOf } from "@/lib/routing/routes-sync";
+import { ROUTER_PORT } from "@/host/rules/routing";
+import { playersDomainOf, protocolOf, routingOf } from "@/lib/routing/routes-sync";
 import { setPlayersDomain } from "@/lib/routing/routing.service";
+import { serverPortIn } from "@/lib/services/port-check.service";
+import { withServerNamesLock } from "@/lib/services/server-folders.service";
 
 /** An install token is good for this long, once. */
 export const INSTALL_TOKEN_TTL_MS = 15 * 60_000;
@@ -238,17 +245,37 @@ export interface Enrollment {
  * Why an enrollment was refused: the token was used or ran out, the runner
  * could not prove it holds its key, the key is another node's, the node is
  * no longer waiting (revoked, or enrolled already), the token is for a node
- * of the other role, or its maker may no longer add the node.
+ * of the other role, or its maker may no longer add the node. A CloudNet
+ * runner that says it is on the panel's own machine (#64): it did not prove
+ * that, the panel has such a node already, or a server there has one of its
+ * ports.
  */
-type Refusal = "used" | "expired" | "proof" | "key" | "node" | "role" | "maker";
+type Refusal =
+  | "used"
+  | "expired"
+  | "proof"
+  | "key"
+  | "node"
+  | "role"
+  | "maker"
+  | "local-proof"
+  | "local-taken"
+  | "local-ports";
 
 /**
  * Notes a refused enrollment: in the audit log when the token is one the
  * panel made (its maker is the actor), in the server log always. A runner
- * of the wrong role is told so (the admin ran the other installer); every
+ * of the wrong role is told so (the admin ran the other installer), and one
+ * on the panel's machine why it cannot be there (`local`: what the admin at
+ * the terminal can do about it, said only to a token that is good); every
  * other refusal says nothing more.
  */
-async function refuseEnrollment(tokenHash: string, fallback: Refusal, runnerRole?: NodeRole): Promise<never> {
+async function refuseEnrollment(
+  tokenHash: string,
+  fallback: Refusal,
+  runnerRole?: NodeRole,
+  local?: { message: string; port?: number },
+): Promise<never> {
   const token = await InstallTokenModel.findOne({ tokenHash }).lean();
   if (!token) {
     console.warn("[nodes] Enrollment refused: a token the panel does not know");
@@ -263,8 +290,10 @@ async function refuseEnrollment(tokenHash: string, fallback: Refusal, runnerRole
     reason,
     by: "runner",
     ...(reason === "role" && runnerRole ? { runnerRole } : {}),
+    ...(local?.port ? { port: local.port } : {}),
   });
   if (reason === "role") throw new GatewayError(403, `This token is for a ${roleOf(token)} node`);
+  if (local) throw new GatewayError(403, local.message);
   throw new GatewayError(403, "Enrollment refused");
 }
 
@@ -302,6 +331,77 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
     return refuseEnrollment(tokenHash, "proof");
   }
 
+  return request.local ? enrollLocal(request, request.local, tokenHash) : enrollWith(request, tokenHash);
+}
+
+const LOCAL_TAKEN = "This panel has a CloudNet node on its machine already";
+
+/**
+ * Enrolls the CloudNet node of the panel's own machine (#64). Its claim is
+ * checked before the token is taken, so after a refusal the admin runs the
+ * command again with the same token. The panel's Docker is asked only for a
+ * token that is good: no stranger makes it work. Then, alone among the
+ * creates and moves of servers on that machine, the place and the ports: no
+ * server gets a port of CloudNet's in between.
+ */
+async function enrollLocal(request: EnrollRequest, claim: LocalClaim, tokenHash: string): Promise<Enrollment> {
+  const good = await InstallTokenModel.exists({
+    tokenHash,
+    usedAt: { $exists: false },
+    expiresAt: { $gt: new Date() },
+    ...roleFilter(request.role),
+  });
+  // Refused there with its reason, as without the claim.
+  if (!good) return enrollWith(request, tokenHash);
+
+  const proven = await isPanelMachine(claim.nonce, request.token);
+  const engine = proven ? await panelEngineId() : null;
+  const beside =
+    !claim.serversNode || (await NodeModel.exists({ _id: claim.serversNode, state: "active", ...roleFilter("servers") }));
+  if (!engine || !beside) {
+    return refuseEnrollment(tokenHash, "local-proof", request.role, {
+      message: "The panel did not find this install's proof in its own Docker: this is not the machine it runs on",
+    });
+  }
+
+  const hosts = [LOCAL_HOST_ID, ...(claim.serversNode ? [claim.serversNode] : [])];
+  const work = async (): Promise<Enrollment> => {
+    const taken = await NodeModel.exists({ "local.engine": engine, state: { $in: ["pending", "active"] } });
+    if (taken) return refuseEnrollment(tokenHash, "local-taken", request.role, { message: LOCAL_TAKEN });
+
+    const server = await serverPortIn(hosts, claim);
+    if (server) {
+      const option = server.port === claim.proxyPort ? "--proxy-port" : "--service-ports";
+      return refuseEnrollment(tokenHash, "local-ports", request.role, {
+        message: `Port ${server.port} is a server's or a module's on this machine: give CloudNet other ports (${option})`,
+        port: server.port,
+      });
+    }
+    if (claim.proxyPort === ROUTER_PORT) {
+      for (const host of hosts) {
+        if (!(await playersDomainOf(host))) continue;
+        return refuseEnrollment(tokenHash, "local-ports", request.role, {
+          message: `Port ${ROUTER_PORT} is the panel's router's on this machine: give CloudNet's proxy another one (--proxy-port)`,
+          port: ROUTER_PORT,
+        });
+      }
+    }
+    return enrollWith(request, tokenHash, {
+      engine,
+      hosts,
+      proxyPort: claim.proxyPort,
+      servicePorts: [claim.servicePorts[0], claim.servicePorts[1]],
+      memoryMaxMb: claim.memoryMaxMb,
+      at: new Date(),
+    });
+  };
+  return withServerNamesLock(LOCAL_HOST_ID, () =>
+    claim.serversNode ? withServerNamesLock(claim.serversNode, work) : work(),
+  );
+}
+
+/** Takes the token, checks its maker and binds the key to its node; `local`: marked as on the panel's machine. */
+async function enrollWith(request: EnrollRequest, tokenHash: string, local?: NodeLocal): Promise<Enrollment> {
   const now = new Date();
   const good = { tokenHash, usedAt: { $exists: false }, expiresAt: { $gt: now } };
   // Only a token for the runner's own role is taken; one for the other role stays unused.
@@ -331,6 +431,7 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
           keyFingerprint,
           runnerVersion: request.runnerVersion,
           ...(request.hostname ? { hostname: request.hostname } : {}),
+          ...(local ? { local } : {}),
           // Not seen yet: online comes with the runner's first call with a session.
           enrolledAt: now,
         },
@@ -338,8 +439,13 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
       { new: true },
     ).lean<INode>();
   } catch (err) {
-    if ((err as { code?: number }).code === 11000) return refuseEnrollment(tokenHash, "key");
-    throw err;
+    const { code, keyPattern } = err as { code?: number; keyPattern?: Record<string, unknown> };
+    if (code !== 11000) throw err;
+    // Another enrollment got the place where the check above could not see it (another panel process).
+    if (keyPattern && "local.engine" in keyPattern) {
+      return refuseEnrollment(tokenHash, "local-taken", request.role, { message: LOCAL_TAKEN });
+    }
+    return refuseEnrollment(tokenHash, "key");
   }
   if (!node) return refuseEnrollment(tokenHash, "node");
   forgetActiveNodeIds();
@@ -352,6 +458,9 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
     runnerVersion: request.runnerVersion,
     ...(request.hostname ? { hostname: request.hostname } : {}),
     ...(request.role === "cloudnet" ? { nodeRole: "cloudnet", networkId: String(taken.network ?? "") } : {}),
+    ...(local
+      ? { local: true, proxyPort: local.proxyPort, servicePorts: local.servicePorts, memoryMaxMb: local.memoryMaxMb }
+      : {}),
   });
   if (taken.network) {
     // A network's CloudNet version begins with its first node; the node's own word follows within a minute.
@@ -423,8 +532,16 @@ export async function revokeNode(nodeId: string, actorId: string, options: { tol
     nodeName: node.name,
     ...(node.keyFingerprint ? { keyFingerprint: node.keyFingerprint } : {}),
   });
+  // Its network's hostname on the panel's router leads nowhere now, unless another node of the network is there (after a move of the panel).
+  const here = node.local ? await localNode() : null;
+  if (node.local && node.network && !(here?.live && here.networkId === node.network.toString())) {
+    await dropLocalRoute(node.network.toString()).catch((err) =>
+      console.error(`[nodes] The hostname of the revoked node "${node.name}" could not be taken away:`, err),
+    );
+  }
   if (roleOf(node) === "cloudnet") {
     await forgetServicesOfNode(nodeId).catch((err) => console.warn("[nodes] The services of a revoked node are still remembered:", err));
+    await settleBackupsOfNode(nodeId).catch((err) => console.warn("[nodes] Backups a revoked node was at are not settled yet:", err));
   }
 }
 
@@ -463,7 +580,8 @@ export async function leftOnNode(
     BackupModel.countDocuments({ $or: [{ host: nodeId }, { "copies.host": nodeId }] }),
     restoreCopiesLeft(nodeId),
   ]);
-  return { servers, backups, restoreCopies };
+  // Those of a CloudNet node's static services have records of their own.
+  return { servers, backups: backups + (await countBackupsOfNode(nodeId)), restoreCopies };
 }
 
 /**
@@ -551,6 +669,18 @@ export async function removeNode(
   );
   if (!removed) throw conflict("The node changed meanwhile");
   forgetNode(nodeId);
+  // An update is logged with its outcome, which nobody hears any more.
+  const { update } = removed;
+  if (update?.state === "running") {
+    await audit("NODE_UPDATED", update.by, {
+      nodeId,
+      nodeName: node.name,
+      result: "failed",
+      from: update.fromVersion ?? "",
+      ...(roleOf(node) === "cloudnet" ? { to: update.to } : { image: update.to }),
+      error: "The node was removed before the update ended",
+    });
+  }
   await audit("NODE_REMOVED", actorId, {
     nodeId,
     nodeName: node.name,
@@ -558,6 +688,8 @@ export async function removeNode(
     backups: left.backups,
   });
   if (roleOf(node) === "cloudnet") {
+    // Once more: a node that was revoked before, when this could not be done.
+    await settleBackupsOfNode(nodeId).catch((err) => console.warn("[nodes] Backups a removed node was at are not settled yet:", err));
     return { ...left, uninstall: cloudnetUninstallCommand(), purge: cloudnetUninstallCommand({ purge: true }) };
   }
   const url = panelUrl();
@@ -607,6 +739,8 @@ export interface NodeRow {
   cloudnetVersion: string | null;
   /** Whether it hardens its servers' containers, as its runner said last; null when it did not say (too old). */
   serverHardening: boolean | null;
+  /** The CloudNet node on the panel's own machine (#64): its ports and its memory. Null for every other node. */
+  local: { proxyPort: number; servicePorts: [from: number, to: number]; memoryMaxMb: number } | null;
 }
 
 export async function listNodes(): Promise<NodeRow[]> {
@@ -624,6 +758,7 @@ export async function listNodes(): Promise<NodeRow[]> {
       { id: net._id.toString(), name: net.name, key: net.key },
     ]),
   );
+  const here = (await localNode())?.id;
   const order: Record<NodeState, number> = { active: 0, pending: 1, revoked: 2, removed: 3 };
   return docs
     .map((n) => {
@@ -656,6 +791,14 @@ export async function listNodes(): Promise<NodeRow[]> {
         network: n.network ? (networks.get(n.network.toString()) ?? null) : null,
         cloudnetVersion: n.cloudnetVersion ?? null,
         serverHardening: typeof n.serverHardening === "boolean" ? n.serverHardening : null,
+        local:
+          id === here && n.local
+            ? {
+                proxyPort: n.local.proxyPort,
+                servicePorts: [n.local.servicePorts[0], n.local.servicePorts[1]] as [number, number],
+                memoryMaxMb: n.local.memoryMaxMb,
+              }
+            : null,
       };
     })
     .filter((n) => n.state !== "removed")

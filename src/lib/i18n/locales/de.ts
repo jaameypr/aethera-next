@@ -85,7 +85,7 @@ export const de = {
   profile: {
     changePassword: "Passwort ändern",
     changePasswordDesc:
-      "Gib dein aktuelles Passwort ein und wähle ein neues.",
+      "Gib dein aktuelles Passwort ein und wähle ein neues. Hier bleibst du angemeldet, überall sonst wirst du abgemeldet.",
     currentPassword: "Aktuelles Passwort",
     newPassword: "Neues Passwort",
     confirmNewPassword: "Neues Passwort bestätigen",
@@ -155,6 +155,12 @@ export const de = {
       keylessServersDesc:
         "Eine Verschiebung hat diese Server auf ihren Host gebracht, während ein anderer Server ihren Ordnerschlüssel hielt. Solange ein Server seinen Schlüssel nicht hat, hält das Panel keinen anderen Server von seinem Ordnernamen fern. Starte das Panel neu: Bei seinem Start bekommt jeder Server den Schlüssel, der zu ihm passt.",
       keylessServersHeldBy: "Sein Schlüssel liegt bei {server}",
+    },
+    ownLoss: {
+      warning:
+        "Damit nimmst du dir selbst Berechtigungen weg: {names}. Du kannst sie dir nicht zurückgeben, das kann nur jemand, der sie hat.",
+      refused:
+        "Nur du hast alle Berechtigungen, deshalb wird das nicht gespeichert: Niemand könnte sie zurückgeben. Gib zuerst einem anderen Konto alle Berechtigungen.",
     },
     users: {
       title: "Benutzer",
@@ -391,6 +397,7 @@ export const de = {
         noAnswer: "Router-Zustand unbekannt.",
         details: "Einzelheiten",
         updateReady: "Ein Router-Update ist bereit.",
+        otherHost: "Ein anderer Aethera-Host am selben Docker dieser Maschine hat den Router. Server dieses Hosts sind nicht über ihren Namen erreichbar.",
         restart: "Router neu starten",
         restartConfirm: "Jeder Spieler auf {host} wird kurz getrennt und kann sich gleich danach wieder verbinden.",
         restarted: "Der Router wurde neu gestartet.",
@@ -411,7 +418,7 @@ export const de = {
       online: "Online",
       switchedOff: "Abgeschaltet",
       offline: "Offline",
-      pending: "Wartet auf Anmeldung",
+      pending: "Wartet auf Installation",
       revoked: "Gesperrt",
       runnerVersion: "Runner {version}",
       key: "Schlüssel {fingerprint}",
@@ -437,7 +444,7 @@ export const de = {
       revokeTitle: "Node {name} sperren?",
       revokeDesc:
         "Sein Runner wird sofort getrennt und kann sich mit seinem Schlüssel nie wieder verbinden. Um die Maschine wieder zu nutzen, füge sie als neuen Node hinzu.",
-      revokeArmed: "Das lässt sich nicht rückgängig machen.",
+      revokeArmed: "Klick noch einmal, um ihn zu sperren. Das lässt sich nicht rückgängig machen.",
       revokeServers:
         "Server auf diesem Node: {count}. Sie bleiben im Panel, als Server eines entfernten Nodes markiert, und können nur noch gelöscht werden; Löschen entfernt sie nur aus dem Panel. Ihre Container bleiben unverändert auf der Maschine, bis sie dort entfernt werden.",
       revokeMoves:
@@ -496,11 +503,11 @@ export const de = {
         tooOld: "Update nötig",
         tooNew: "Neuer als dieses Panel",
         updating: "Wird aktualisiert…",
-        update: "Aktualisieren",
+        update: "Runner aktualisieren",
         updateAll: "Alle Runner aktualisieren",
         failed: "Das letzte Update ist fehlgeschlagen: {error}",
         failedNoReason: "Das letzte Update ist fehlgeschlagen",
-        failedByHand: "Um ihn von Hand zu aktualisieren, führe das auf dem Node als root aus; CloudNet und seine Dienste laufen weiter:",
+        failedByHand: "Um ihn von Hand zu aktualisieren, führe das auf dem Node als root aus; CloudNet und seine Services laufen weiter:",
         tooOldHint:
           "Der Runner auf diesem Node ist zu alt für dieses Panel. Seine Server laufen weiter, aber das Panel tut auf diesem Node nichts, bis sein Runner aktualisiert ist.",
         tooNewHint:
@@ -569,7 +576,7 @@ export const de = {
         network: "Netzwerk {name}",
         restart: "CloudNet neu starten",
         restartTitle: "CloudNet auf {name} neu starten?",
-        restartConfirm: "CloudNet stoppt alle seine Dienste und startet neu. Spieler darauf werden getrennt.",
+        restartConfirm: "CloudNet stoppt alle seine Services und startet neu. Spieler darauf werden getrennt.",
         restarting: "CloudNet auf {name} startet neu",
         restartBusy: "Änderungen für diesen Node laufen noch. Versuch es gleich noch einmal.",
         restartUnknown:
@@ -606,6 +613,8 @@ export const de = {
           WRONG_ROLE: "Das ist kein CloudNet-Node.",
           OPEN_OUTSIDE_PANEL:
             "Dieser Port ist schon außerhalb des Panels offen: Jemand hat ihn von Hand in ufw geöffnet. Das Panel lässt ihn, wie er ist; schließ ihn in ufw, wenn du ihn hier verwalten willst.",
+          FIREWALL_NOT_OURS:
+            "Dieser Node läuft auf der Maschine des Panels. Ihre Firewall gehört dir: Öffne oder schließe den Port dort selbst.",
           HELPER_BUSY: "Der Firewall-Helfer des Nodes arbeitet noch an einer früheren Anfrage, daher wurde nichts geändert. Versuch es in einer Minute noch einmal.",
           BUSY: "Änderungen für diesen Node laufen noch. Versuch es gleich noch einmal.",
         },
@@ -971,7 +980,8 @@ export const de = {
   networks: {
     list: {
       title: "Netzwerke",
-      subtitle: "{count} Netzwerk(e)",
+      subtitleOne: "1 Netzwerk",
+      subtitle: "{count} Netzwerke",
       noNetworksDesc: "Du bist noch in keinem Netzwerk",
       noNetworksHint: "Ein Netzwerk ist eine Gruppe von CloudNet-Nodes, die zusammenarbeiten. Erstelle eines oder bitte seinen Eigentümer, dich hinzuzufügen.",
       noNetworksHintNoCreate: "Ein Netzwerk ist eine Gruppe von CloudNet-Nodes, die zusammenarbeiten. Bitte seinen Eigentümer, dich hinzuzufügen.",
@@ -979,6 +989,11 @@ export const de = {
       nodesNone: "Noch keine Nodes",
       nodesOne: "1 Node, {online} online",
       nodesMany: "{nodes} Nodes, {online} online",
+    },
+    notFound: {
+      title: "Hier ist nichts",
+      text: "Diese Seite gibt es nicht, oder du bist kein Mitglied des Netzwerks. Wenn du sie brauchst, bitte den Eigentümer des Netzwerks, dich hinzuzufügen.",
+      back: "Zu den Netzwerken",
     },
     roles: {
       owner: "Eigentümer",
@@ -1005,7 +1020,7 @@ export const de = {
       networkNotFound: "Dieses Netzwerk gibt es nicht, oder du bist nicht darin.",
       networkForbidden: "Deine Rolle in diesem Netzwerk erlaubt das nicht.",
       forbidden: "Das darfst du nicht.",
-      badKey: "Ein Key hat 2 bis 32 Kleinbuchstaben und Ziffern, in Gruppen, die einzelne Bindestriche verbinden.",
+      badKey: "Ein Key hat 2 bis 32 Zeichen: Kleinbuchstaben, Ziffern und dazwischen einzelne Bindestriche.",
       badName: "Ein Name hat 1 bis 40 Zeichen.",
       badDescription: "Eine Beschreibung hat höchstens 500 Zeichen.",
       nothingToChange: "Es gibt nichts zu ändern.",
@@ -1029,7 +1044,7 @@ export const de = {
       key: "Key",
       keyPlaceholder: "lobby-netzwerk",
       keyHint: "Steht in der Adresse der Seiten des Netzwerks. Er lässt sich nicht ändern.",
-      keyRule: "Ein Key hat 2 bis 32 Kleinbuchstaben und Ziffern, in Gruppen, die einzelne Bindestriche verbinden.",
+      keyRule: "Ein Key hat 2 bis 32 Zeichen: Kleinbuchstaben, Ziffern und dazwischen einzelne Bindestriche.",
       keyReserved: "„{key}“ ist für eine Seite des Panels reserviert. Wähl einen anderen Key.",
       stepAnnounce: "Schritt {n} von {total}: {name}",
       openExisting: "Das Netzwerk {key} öffnen",
@@ -1039,38 +1054,38 @@ export const de = {
       create: "Netzwerk erstellen",
       made: "Das Netzwerk {key} wurde erstellt.",
       nodeTitle: "Den ersten Node hinzufügen",
-      nodeDescription: "Gib dem Node einen Namen und führe dann den Befehl, den er bekommt, auf dem Rechner aus, auf dem CloudNet laufen soll.",
+      nodeDescription: "Gib dem Node einen Namen und führe dann den Befehl, den er bekommt, auf der Maschine aus, auf der CloudNet laufen soll.",
       nodeName: "Name des Nodes",
       nodeNameHint: "1 bis 40 Kleinbuchstaben, Ziffern und Bindestriche; kein Bindestrich am Anfang oder Ende.",
       proxyPort: "Proxy-Port",
       proxyPortHint: "Der Port, auf dem Spieler den Proxy erreichen. 25565 ist der von Minecraft.",
-      portRule: "Ein Port von 1024 bis 65535, und keiner von 1410, 2812 und 51820.",
+      portRule: "Ein Port von 1024 bis 65535, aber nicht 1410, 2812 oder 51820: Die braucht der Node selbst.",
       createCommand: "Befehl erstellen",
       later: "Einen Node später hinzufügen",
       askNodeAdmin:
-        "Das Netzwerk ist erstellt. Einen Node hinzuzufügen braucht die Node-Berechtigung, die du nicht hast: Bitte einen Node-Admin, den ersten Node im Tab „Nodes“ des Netzwerks hinzuzufügen.",
+        "Das Netzwerk ist erstellt. Einen Node hinzuzufügen braucht die Node-Berechtigung, die du nicht hast: Bitte einen Node-Admin, den ersten Node im Tab Nodes des Netzwerks hinzuzufügen.",
       openNetwork: "Netzwerk öffnen",
       openWithoutWaiting: "Netzwerk öffnen, ohne zu warten",
       errors: { create: "Das Netzwerk konnte nicht erstellt werden." },
     },
     install: {
-      title: "Führe das auf dem neuen Rechner aus",
+      title: "Führe das auf der neuen Maschine aus",
       copy: "Kopieren",
       copied: "Kopiert",
-      hint: "Wird nur jetzt angezeigt. Er funktioniert einmal, 15 Minuten lang (bis {time}).",
+      hint: "Der Befehl wird nur jetzt angezeigt. Er funktioniert einmal, 15 Minuten lang (bis {time}).",
       eula: "Die Installation fragt dich, ob du die Minecraft-EULA akzeptierst.",
       rootWarning:
-        "Die Installation läuft dort als root und richtet CloudNet und einen Runner für das Panel ein. Nimm nur einen Rechner, der dafür gedacht ist.",
+        "Die Installation läuft dort als root und richtet CloudNet und einen Runner für das Panel ein. Nimm nur eine Maschine, die dafür gedacht ist.",
       newCommand: "Neuer Befehl",
       waiting: "Warte, bis der Node sich verbindet…",
       enrolled: "Der Node hat sich verbunden und startet CloudNet…",
       online: "Der Node {name} ist online.",
-      revoked: "Der Node wurde widerrufen.",
+      revoked: "Der Node wurde gesperrt.",
       gone: "Der Node gehört nicht mehr zu diesem Netzwerk.",
       expired: "Der Befehl ist abgelaufen, bevor sich der Node verbunden hat. Fordere einen neuen Befehl an.",
       lost: "Du hast keinen Zugriff mehr auf dieses Netzwerk.",
       enrolledSlow:
-        "CloudNet ist noch nicht online. Prüfe, ob die Installation auf dem Rechner fertig ist und ob der Rechner das Panel erreicht.",
+        "CloudNet ist noch nicht online. Prüfe, ob die Installation auf der Maschine fertig ist und ob die Maschine das Panel erreicht.",
       setup: {
         missing: "Das Panel hat keine öffentliche Adresse (APP_PUBLIC_URL).",
         missingHint: "Setze APP_PUBLIC_URL in der .env auf die https-Adresse, unter der das Panel erreichbar ist, und starte das Panel neu.",
@@ -1096,7 +1111,7 @@ export const de = {
       cancel: "Abbrechen",
       remove: "Entfernen",
       roleDesc: {
-        admin: "Alles, auch Mitglieder, Einstellungen und die Node-Konsole",
+        admin: "Alles, auch Mitglieder, Einstellungen und die CloudNet-Konsole",
         manager: "Services, Konsole, Dateien, Templates, Backups und Spieler",
         viewer: "Sieht das Netzwerk, seine Nodes und seine Mitglieder",
       },
@@ -1131,11 +1146,12 @@ export const de = {
       key: "Key",
       cloudnetVersion: "CloudNet-Version",
       versionUnknown: "nicht festgelegt",
-      readOnlyHint: "Key und CloudNet-Version werden beim Erstellen des Netzwerks festgelegt und lassen sich hier nicht ändern.",
+      readOnlyHint: "Der Key lässt sich nicht ändern. Die CloudNet-Version ändert sich mit einem Update von CloudNet im Tab Nodes.",
       errors: { save: "Die Einstellungen konnten nicht gespeichert werden." },
     },
     nodes: {
       subtitle: "Die CloudNet-Nodes dieses Netzwerks.",
+      loading: "Nodes werden geladen…",
       refresh: "Aktualisieren",
       add: "Node hinzufügen",
       none: "Noch keine Nodes",
@@ -1144,28 +1160,30 @@ export const de = {
       online: "Online",
       offline: "Offline",
       pending: "Wartet auf Installation",
-      revoked: "Widerrufen",
+      revoked: "Gesperrt",
       version: "CloudNet {version}",
       ports: "Ports",
-      revoke: "Widerrufen",
-      revokeTitle: "Node {name} widerrufen?",
+      revoke: "Sperren",
+      revokeTitle: "Node {name} sperren?",
       revokeDesc:
-        "Sein Runner wird sofort abgeschnitten und kann sich nie wieder mit seinem Schlüssel verbinden. CloudNet läuft auf dem Rechner weiter. Um den Rechner wieder zu nutzen, füge ihn als neuen Node hinzu.",
-      revokeArmed: "Das lässt sich nicht rückgängig machen.",
-      revokedToast: "Node {name} widerrufen",
+        "Sein Runner wird sofort abgeschnitten und kann sich nie wieder mit seinem Schlüssel verbinden. CloudNet läuft auf der Maschine weiter. Um die Maschine wieder zu nutzen, füge sie als neuen Node hinzu.",
+      revokeArmed: "Klick noch einmal, um ihn zu sperren. Das lässt sich nicht rückgängig machen.",
+      revokedToast: "Node {name} gesperrt",
       cancel: "Abbrechen",
       close: "Schließen",
       newCommand: "Neuer Befehl",
       refreshFailed: "Aktualisieren hat nicht geklappt. Das ist die letzte Liste, die das Panel bekommen hat.",
       dialog: {
         title: "Node hinzufügen",
-        description: "Gib dem Node einen Namen und führe dann den Befehl, den er bekommt, auf diesem Rechner aus.",
+        description: "Gib dem Node einen Namen und führe dann den Befehl, den er bekommt, auf dieser Maschine aus.",
+        againTitle: "Neuer Befehl für {name}",
+        againDescription: "Der Node wartet noch auf seine Installation. Ein Befehl, den du vorher für ihn erstellt hast, gilt dann nicht mehr.",
         namePlaceholder: "z. B. lobby-1",
       },
       errors: {
         load: "Die Nodes konnten nicht geladen werden",
         add: "Der Node konnte nicht hinzugefügt werden.",
-        revoke: "Der Node konnte nicht widerrufen werden.",
+        revoke: "Der Node konnte nicht gesperrt werden.",
       },
     },
   },
@@ -1242,7 +1260,8 @@ export const de = {
       roleUpdated: "Rolle aktualisiert",
       memberRemoved: '"{name}" entfernt',
       noMembersInvite: "Noch keine Mitglieder. Lade jemanden ein!",
-      permStart: "Starten/Stoppen",
+      permStart: "Starten",
+      permStop: "Stoppen",
       permConsole: "Konsole",
       permFiles: "Dateien",
       permBackups: "Backups",
@@ -1352,6 +1371,7 @@ export const de = {
         ROUTING_NEEDS_UPDATE: "Routing braucht einen neueren Runner auf diesem Host. Aktualisiere zuerst den Runner.",
         SERVER_MOVING: "Der Server wird gerade umgezogen. Versuche es noch einmal, wenn der Umzug fertig ist.",
         SERVER_CHANGED: "Der Server wurde inzwischen geändert. Lade die Seite neu und versuche es noch einmal.",
+        SERVER_STARTING: "Der Server startet gerade mit den Ports, die er hat. Ändere sie, sobald er läuft, oder stoppe ihn zuerst.",
         HOST_UNREACHABLE: "Dieser Host ist gerade nicht erreichbar.",
       },
     },    page: {
@@ -1362,8 +1382,12 @@ export const de = {
     restoreOnNode: {
       title: "In diesen Server wird auf {node} ein Backup wiederhergestellt (seit {since}).",
       desc: "Das Panel hat die Wiederherstellung aus den Augen verloren: Der Node war weg, oder das Panel wurde währenddessen neu gestartet. Sie läuft dort vielleicht weiter. Du kannst den Server starten, sobald der Node sagt, dass sie fertig ist.",
-      lastSeen: "Zuletzt gesehen: {percent} % {message} ({at}). Mehr von ihrem Fortschritt zeigt das Panel erst, wenn sie fertig ist.",
-      noneSeen: "Das Panel hat keinen Fortschritt von ihr gesehen. Es zeigt keinen, bis sie fertig ist.",
+      descLive: "Das Panel hatte die Wiederherstellung kurz aus den Augen verloren: Der Node war weg, oder das Panel wurde währenddessen neu gestartet. Der Node macht damit weiter. Du kannst den Server starten, sobald sie fertig ist.",
+      progressLabel: "Fortschritt der Wiederherstellung",
+      now: "Jetzt: {percent} % {message}",
+      noneYet: "Der Node hat noch keinen Fortschritt von ihr gemeldet.",
+      lastSeen: "Zuletzt gesehen: {percent} % {message} ({at}). Wie weit sie jetzt ist, sagt der Node nicht.",
+      noneSeen: "Das Panel hat keinen Fortschritt von ihr gesehen, und der Node sagt nicht, wie weit sie ist.",
     },
 
     hosts: {
@@ -1667,6 +1691,14 @@ export const de = {
         "Der Container dieses Servers wurde mit Umgebungsvariablen gebaut, die das Panel nicht mehr erlaubt; über sie könnte darin Code als root laufen. Der nächste Neustart oder Start baut ihn ohne sie neu.",
       autopauseHardened:
         "Dieser Server startet nicht: Auf seinem Host ist die Server-Härtung an, und die Autopause des Images (ENABLE_AUTOPAUSE) funktioniert damit nicht. Entferne ENABLE_AUTOPAUSE aus seinen Umgebungsvariablen und starte ihn dann.",
+      portsTaken:
+        "Dieser Server startet nicht: Ein anderer Server auf seinem Host hat seinen Port reserviert ({ports}). Gib einem der beiden einen anderen Port und starte ihn dann.",
+      portsTakenRunning:
+        "Dieser Server läuft, startet aber nicht wieder: Ein anderer Server auf seinem Host hat seinen Port reserviert ({ports}). Gib einem der beiden vor seinem nächsten Start einen anderen Port.",
+      portReserved:
+        "Dieser Server startet nicht: Ein anderer Server auf seinem Host hat einen seiner Ports reserviert. Gib einem der beiden einen anderen Port und starte ihn dann.",
+      rconPortNoneFree:
+        "Dieser Server startet nicht: Ein anderer Server auf seinem Host hat seinen RCON-Port reserviert, und das Panel hat keinen freien Port als Ersatz gefunden. Lösche auf diesem Host einen Server oder ein Modul, das du nicht mehr brauchst, oder beende ein anderes Programm, das seine Ports nutzt, und starte den Server dann noch einmal.",
       proxyKindUnknown:
         "Dieser Server startet nicht: Das Panel kann nicht erkennen, welche Software er nutzt, und in seinem Ordner kann noch mehr als ein PROXY-Schalter früherer Loader an sein. Schalte diese Schalter im Ordner des Servers aus (der PROXY-Eintrag in seiner Paper-, Fabric- oder NeoForge-Konfiguration) oder mach ihn zu einem Server eines Typs, den das Panel kennt (Vanilla, Spigot, Paper, Purpur, Fabric, Quilt, Forge oder NeoForge, kein Pack, dessen Loader es nicht lesen kann), und starte ihn dann.",
       autopauseHardenedRunning:
@@ -1698,6 +1730,7 @@ export const de = {
       fieldImage: "Image",
       alreadyRunning: "Server läuft bereits",
       mustBeRunning: "Server muss laufen",
+      portsTakenHeldBack: "Gib ihm zuerst einen anderen Port: Ein anderer Server hat seinen Port reserviert.",
       autopauseHeldBack: "Entferne zuerst ENABLE_AUTOPAUSE: Auf seinem Host ist die Server-Härtung an.",
       streaming: "Streaming…",
       reconnecting: "Verbindung wird wiederhergestellt…",
@@ -1756,6 +1789,7 @@ export const de = {
       placeholder: "Befehl eingeben…",
       sendFailed: "Befehl konnte nicht gesendet werden",
       networkError: "Netzwerkfehler beim Senden des Befehls",
+      line: "Zeile",
       lines: "Zeilen",
       loadLogs: "Logs laden",
       loadingLogs: "Lade Logs…",
@@ -1763,6 +1797,7 @@ export const de = {
       serverMustRun: "Server muss laufen",
     },
     logs: {
+      linesOne: "{count} Zeile",
       lines: "{count} Zeilen",
       filterAll: "Alle",
       clear: "Leeren",
@@ -1804,6 +1839,10 @@ export const de = {
       version: "Version",
       javaVersion: "Java-Version",
       modLoader: "Mod-Loader",
+      packLoader: "Loader des Modpacks",
+      packLoaderUnknown: "Nicht bekannt",
+      packLoaderHint:
+        "Das Panel liest ihn aus dem Modpack. Wo das nicht ging, stelle ihn hier ein: Ein Server, der über seinen Namen erreicht wird, braucht ihn, um das PROXY-Protokoll einzurichten.",
       javaArgs: "Java Argumente",
       javaArgsPlaceholder: "-XX:+UseG1GC",
       versionPlaceholder: "latest",
@@ -2007,6 +2046,7 @@ export const de = {
       nodeRemoved: "Node {name} wurde entfernt. Sein Archiv bleibt auf jener Maschine; hier lässt sich nur der Eintrag löschen.",
       archiveChanged: "Das Backup-Archiv ist nicht das, das erstellt wurde: seine Prüfsumme weicht ab",
       notCompleted: "Das Backup wurde nicht abgeschlossen, sein Archiv kann unvollständig sein: Es wird nicht wiederhergestellt",
+      backupMoved: "Das Backup wurde gerade an einen anderen Ort verschoben. Starte die Wiederherstellung noch einmal.",
       shareRunning: "Dieses Backup wird bereits geteilt: Versuche es erneut, wenn das Teilen abgeschlossen ist",
       restoreNoRoom:
         "Auf der Festplatte des Servers ist nicht genug Platz frei, um dieses Backup wiederherzustellen. Es wurde nichts wiederhergestellt. Mach etwas Platz frei und versuch es noch einmal.",
@@ -2381,6 +2421,7 @@ export const de = {
       uploadBtn: "Hochladen",
       uploadSuccess: "Datei erfolgreich hochgeladen",
       uploadFailed: "Upload fehlgeschlagen",
+      tooLarge: "Diese Datei ist größer als {limit}, dem Maximum für diesen Upload.",
     },
     backups: {
       title: "Backups",
@@ -2486,12 +2527,25 @@ export const de = {
     GRANT_NOT_HELD: "Du kannst nur Berechtigungen vergeben, die du selbst hast.",
     HOLDS_MORE: "Hier sind Berechtigungen vergeben, die du selbst nicht hast.",
     OWN_ACCOUNT: "Du kannst dein eigenes Konto nicht aktivieren oder deaktivieren.",
-    ROLE_IN_USE: "Diese Rolle ist Benutzern zugewiesen und kann deshalb nicht umbenannt werden.",
+    ROLE_IN_USE: "Diese Rolle ist Benutzern zugewiesen und kann deshalb weder umbenannt noch gelöscht werden.",
     UNKNOWN_ROLE: "Eine Rolle mit diesem Namen gibt es nicht.",
     ACCESS_NOT_HELD: "Du kannst nur Server-Berechtigungen vergeben, die du auf diesem Server selbst hast.",
     ACCESS_HOLDS_MORE: "Dieser Benutzer hat auf diesem Server mehr Rechte als du.",
     ACCESS_OWNER_ONLY: "Nur der Projektinhaber ändert den Zugriff des Inhabers und der Projekt-Admins.",
+    WRONG_PASSWORD: "Das aktuelle Passwort stimmt nicht.",
     CHANGED_MEANWHILE: "Das wurde inzwischen geändert. Lade neu und versuch es noch einmal.",
+    LAST_SUPERADMIN: "Das ist das letzte Konto mit allen Berechtigungen. Gib sie zuerst einem anderen Konto.",
+    INVALID_PERMISSION:
+      "„{entry}“ ist keine gültige Berechtigung. Ein Name hat höchstens 256 Zeichen, ohne Zeilenumbrüche und Tabulatoren.",
+    INVALID_PERMISSIONS: "Diese Berechtigungen sind nicht lesbar. Lade neu und versuch es noch einmal.",
+    TOO_MANY_PERMISSIONS:
+      "Das sind zu viele Berechtigungen auf einmal: höchstens {limit}. Nimm stattdessen einen Platzhalter wie project.*.",
+    MEMBERS_DENIED: "Nur der Projektinhaber und die Projekt-Admins ändern die Mitglieder.",
+    MEMBER_OWNER_ONLY: "Nur der Projektinhaber ernennt, ändert und entfernt Projekt-Admins.",
+    UNKNOWN_MEMBER_ROLE: "Diese Rolle gibt es in einem Projekt nicht.",
+    ALREADY_MEMBER: "Dieser Benutzer ist schon im Projekt.",
+    NO_SUCH_ACCOUNT: "Dieses Konto gibt es nicht, oder es ist deaktiviert.",
+    NOT_A_MEMBER: "Dieser Benutzer ist nicht mehr im Projekt. Lade die Seite neu.",
   },
   common: {
     cancel: "Abbrechen",
@@ -2507,9 +2561,12 @@ export const de = {
     unknown: "Unbekannt",
     language: "Sprache",
     switchLanguage: "Sprache wechseln",
+    showPassword: "Passwort anzeigen",
     switchToLight: "Zu hellem Modus wechseln",
     switchToDark: "Zu dunklem Modus wechseln",
     back: "Zurück",
+    copy: "Kopieren",
+    copied: "Kopiert",
     yes: "Ja",
     no: "Nein",
   },
@@ -2561,6 +2618,13 @@ export const de = {
       NODE_REMOVED: "{actor} hat den Node {node} entfernt",
       NODE_CHANGED: "{actor} hat die Einstellungen des Nodes {node} geändert",
       NODE_ENROLL_REFUSED: "Ein Runner wurde als Node {node} abgewiesen",
+      NODE_ADDED_LOCAL: "{actor} hat den Node {node} auf der Maschine des Panels hinzugefügt",
+      NODE_ENROLL_REFUSED_LOCAL_PROOF:
+        "Ein Runner wurde als Node {node} abgewiesen: Er gab an, auf der Maschine des Panels zu sein, und konnte es nicht beweisen",
+      NODE_ENROLL_REFUSED_LOCAL_TAKEN:
+        "Ein Runner wurde als Node {node} abgewiesen: Auf der Maschine des Panels läuft schon ein CloudNet-Node",
+      NODE_ENROLL_REFUSED_LOCAL_PORTS:
+        "Ein Runner wurde als Node {node} abgewiesen: Port {port} auf der Maschine des Panels hat schon ein Server oder der Router",
       PANEL_MOVE_PREPARED: "{actor} hat einen Umzug des Panels vorbereitet",
       PANEL_MAINTENANCE_ENDED: "{actor} hat die Wartung des Panels beendet",
       SERVER_MOVED: "{actor} hat Server {server} von {from} nach {to} umgezogen",
@@ -2578,6 +2642,7 @@ export const de = {
       SERVER_MOVE_BACKUPS_BACK_ONE: "{actor} hat 1 Backup des Servers {server} von {from} zurück nach {to} verschoben",
       SERVER_MOVE_BACKUPS_KEPT: "{actor} hat {count} Backups des Servers {server} auf {host} gelassen",
       SERVER_MOVE_BACKUPS_KEPT_ONE: "{actor} hat 1 Backup des Servers {server} auf {host} gelassen",
+      SERVER_MOVE_BACKUPS_DISMISSED: "{actor} hat verworfen, was beim Zurückverschieben der Backups des Servers {server} von {host} übrig blieb",
       HOST_EMPTIED: "{actor} hat {from} nach {to} geleert: umgezogen {moved}, fehlgeschlagen {failed}, übersprungen {skipped}",
       ROUTING_CHANGED: "{actor} hat die Spieler-Domain der Maschine des Panels geändert",
       ROUTER_RESTARTED: "{actor} hat den Router von {host} neu gestartet",
@@ -2613,6 +2678,8 @@ export const de = {
       NETWORK_CONSOLE_COMMAND_HINT:
         "{actor} hat „{command}“ im Netzwerk {network} eingegeben; die Konsole hat mit einem Hinweis geantwortet",
       NETWORK_CONSOLE_COMMAND_REFUSED: "{actor} hat „{command}“ im Netzwerk {network} eingegeben; der Befehl wurde abgelehnt",
+      NETWORK_ROUTE_CHANGED: "{actor} hat dem Netzwerk {network} den Hostnamen {to} auf dem Router des Panels gegeben",
+      NETWORK_ROUTE_CHANGED_GONE: "{actor} hat dem Netzwerk {network} den Hostnamen {from} weggenommen",
       NETWORK_PLAYER_KICKED: "{actor} hat {player} aus dem Netzwerk {network} geworfen",
       NETWORK_PLAYER_KICKED_REFUSED: "{actor} wollte {player} aus dem Netzwerk {network} werfen; es wurde nicht ausgeführt",
       NETWORK_PLAYER_SENT: "{actor} hat {player} im Netzwerk {network} zu {server} geschickt",
@@ -2623,10 +2690,11 @@ export const de = {
       NETWORK_TEMPLATE_FILE_DELETED: "{actor} hat {path} im Template {template} des Netzwerks {network} gelöscht",
       NETWORK_TEMPLATE_FILE_DELETED_FOLDER: "{actor} hat alle Dateien in {path} ({count}) im Template {template} des Netzwerks {network} gelöscht",
       NETWORK_TEMPLATE_FOLDER_CREATED: "{actor} hat den Ordner {path} im Template {template} des Netzwerks {network} angelegt",
-      NETWORK_TEMPLATE_UNPACKED: "{actor} hat eine Zip mit {count} Dateien in das Template {template} des Netzwerks {network} entpackt",
+      NETWORK_TEMPLATE_UNPACKED: "{actor} hat {zip} in das Template {template} des Netzwerks {network} entpackt (Dateien: {count})",
+      NETWORK_TEMPLATE_COPIED: "{actor} hat das Template {template} des Netzwerks {network} von Node {node} auf {nodes} kopiert",
       NETWORK_CLOUDNET_UPDATED: "{actor} hat CloudNet im Netzwerk {network} von {from} auf {to} aktualisiert",
       NETWORK_CLOUDNET_UPDATED_STARTED: "{actor} hat begonnen, CloudNet im Netzwerk {network} von {from} auf {to} zu aktualisieren",
-      NETWORK_CLOUDNET_UPDATED_FAILED: "{actor} wollte CloudNet im Netzwerk {network} von {from} auf {to} aktualisieren: das Update ist auf Node {node} fehlgeschlagen",
+      NETWORK_CLOUDNET_UPDATED_FAILED: "{actor} wollte CloudNet im Netzwerk {network} von {from} auf {to} aktualisieren: Das Update ist auf Node {node} fehlgeschlagen",
       NETWORK_CLOUDNET_UPDATED_BY_HAND: "CloudNet im Netzwerk {network} wurde auf Node {node} von {from} auf {to} aktualisiert",
       NETWORK_DELETED: "{actor} hat das Netzwerk {network} gelöscht",
       NETWORK_SERVICE_STARTED: "{actor} hat {service} im Netzwerk {network} gestartet",
@@ -2650,7 +2718,7 @@ export const de = {
       NETWORK_SERVICE_FORCED: "{actor} hat {service} im Netzwerk {network} hart beendet",
       NETWORK_SERVICE_FORCED_REQUESTED: "{actor} wollte {service} im Netzwerk {network} hart beenden",
       NETWORK_SERVICE_FORCED_REFUSED: "{actor} konnte {service} im Netzwerk {network} nicht hart beenden: abgelehnt, nichts wurde geändert",
-      NETWORK_SERVICE_FORCED_UNKNOWN: "{actor} hat versucht, {service} im Netzwerk {network} hart zu beenden: Ausgang unbekannt, CloudNet hat es nicht gesagt",
+      NETWORK_SERVICE_FORCED_UNKNOWN: "{actor} hat versucht, {service} im Netzwerk {network} hart zu beenden: Ergebnis unbekannt, CloudNet hat es nicht gesagt",
       NETWORK_SERVICE_COMMAND: "{actor} hat „{command}“ auf {service} im Netzwerk {network} ausgeführt",
       NETWORK_SERVICE_COMMAND_REFUSED:
         "{actor} hat „{command}“ für {service} im Netzwerk {network} eingegeben; der Befehl wurde abgelehnt",
@@ -2677,20 +2745,25 @@ export const de = {
       NETWORK_NODE_REMOVED_REQUESTED: "{actor} hat begonnen, den Node {node} aus dem Netzwerk {network} zu entfernen",
       NETWORK_NODE_REMOVED_FAILED: "Der Node {node} konnte nicht aus dem Netzwerk {network} entfernt werden (gestartet von {actor})",
       NETWORK_NODE_REMOVED_CANCELLED: "{actor} hat den Node {node} doch im Netzwerk {network} behalten",
+      NETWORK_NODE_REMOVED_NOW: "{actor} hat das Warten auf die Dienste des Nodes {node} beendet, der das Netzwerk {network} verlässt",
       NETWORK_NODE_STANDALONE: "Der Node {node} des Netzwerks {network} läuft wieder für sich allein (gestartet von {actor})",
       NETWORK_NODE_STANDALONE_REQUESTED: "{actor} hat begonnen, den Node {node} des Netzwerks {network} wieder für sich allein laufen zu lassen",
       NETWORK_NODE_STANDALONE_FAILED:
         "Der Node {node} des Netzwerks {network} konnte nicht wieder für sich allein laufen (gestartet von {actor})",
       NETWORK_NODE_STANDALONE_CANCELLED: "{actor} hat abgebrochen, dass der Node {node} des Netzwerks {network} wieder für sich allein läuft",
-      NETWORK_NODE_SHUT_OUT: "Der Node {node} des Netzwerks {network} lässt {revoked} nicht mehr herein (widerrufen von {actor})",
+      NETWORK_NODE_SHUT_OUT: "Der Node {node} des Netzwerks {network} lässt {revoked} nicht mehr herein (gesperrt von {actor})",
       NETWORK_NODE_SHUT_OUT_FAILED:
-        "Der Node {node} des Netzwerks {network} lässt {revoked} vielleicht noch herein, weil er es noch nicht erfahren hat (widerrufen von {actor})",
+        "Der Node {node} des Netzwerks {network} lässt {revoked} vielleicht noch herein, weil er es noch nicht erfahren hat (gesperrt von {actor})",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "Größe unbekannt",
     /** After the label of a change to a network whose outcome is not known. */
     outcomeUnknown: "(Ergebnis unbekannt: Die Datenbank hat nicht gesagt, ob es geschehen ist)",
-    nodeOutcome: { failed: "(fehlgeschlagen)", unknown: "(Ergebnis unbekannt: Der Node hat nicht gesagt, ob es geschehen ist)" },
+    nodeOutcome: {
+      failed: "(fehlgeschlagen)",
+      unknown: "(Ergebnis unbekannt: Der Node hat nicht gesagt, ob es geschehen ist)",
+      partly: "(auf halbem Weg stehen geblieben: Ein Teil davon kann weg sein)",
+    },
     feed: {
       title: "Aktivität",
       empty: "Noch keine Aktivität",
@@ -2785,6 +2858,7 @@ export const de = {
         SERVER_MOVE_WAIT_GIVEN_UP: "Aufräumen nach Umzug aufgegeben",
         SERVER_MOVE_BACKUPS_BACK: "Backups zurückverschoben",
         SERVER_MOVE_BACKUPS_KEPT: "Backups auf dem Ziel gelassen",
+        SERVER_MOVE_BACKUPS_DISMISSED: "Reste des Zurückverschiebens verworfen",
         HOST_EMPTIED: "Host geleert",
         ROUTING_CHANGED: "Spieler-Domain geändert",
         ROUTER_RESTARTED: "Router neu gestartet",
@@ -2799,7 +2873,8 @@ export const de = {
         NETWORK_MEMBER_ADDED: "Netzwerkmitglied hinzugefügt",
         NETWORK_MEMBER_ROLE_CHANGED: "Netzwerkrolle geändert",
         NETWORK_MEMBER_REMOVED: "Netzwerkmitglied entfernt",
-        NETWORK_CONSOLE_COMMAND: "Node-Konsolenbefehl",
+        NETWORK_CONSOLE_COMMAND: "Befehl in der CloudNet-Konsole",
+        NETWORK_ROUTE_CHANGED: "Hostname des Netzwerks geändert",
         NETWORK_PLAYER_KICKED: "Spieler geworfen",
         NETWORK_PLAYER_SENT: "Spieler geschickt",
         NETWORK_TEMPLATE_CREATED: "Template angelegt",
@@ -2808,6 +2883,7 @@ export const de = {
         NETWORK_TEMPLATE_FILE_DELETED: "Template-Datei gelöscht",
         NETWORK_TEMPLATE_FOLDER_CREATED: "Template-Ordner angelegt",
         NETWORK_TEMPLATE_UNPACKED: "Zip in Template entpackt",
+        NETWORK_TEMPLATE_COPIED: "Template auf andere Nodes kopiert",
         NETWORK_CLOUDNET_UPDATED: "CloudNet aktualisiert",
         NETWORK_DELETED: "Netzwerk gelöscht",
         NETWORK_SERVICE_STARTED: "Netzwerk-Service gestartet",
@@ -2828,7 +2904,7 @@ export const de = {
         NETWORK_CLUSTER_APPLIED: "Node-Adressen neu verteilt",
         NETWORK_NODE_REMOVED: "Node aus Netzwerk entfernt",
         NETWORK_NODE_STANDALONE: "Node wieder für sich allein",
-        NETWORK_NODE_SHUT_OUT: "Widerrufener Node ausgesperrt",
+        NETWORK_NODE_SHUT_OUT: "Gesperrter Node ausgeschlossen",
       },
       nodesLog: "Nodes",
     },
@@ -2909,6 +2985,10 @@ export const de = {
     worldUnknown: "Der Ordner des Servers hat zu viele Einträge, um zu erkennen, ob er schon eine Welt hat.",
     roomUnknown: "Der freie Platz auf der Platte des Servers konnte nicht ermittelt werden. Versuche es später erneut.",
     noDiskRoom: "Auf der Platte des Panels ist nicht genug Platz für diesen Upload.",
+    nodeNoDiskRoom: "Auf der Platte des Nodes, auf dem der Server liegt, ist nicht genug Platz für diesen Upload.",
+    diskFull: "Die Platte ist voll. Mach etwas Platz frei und versuche es erneut.",
+    tryAgain: "Noch einmal versuchen",
+    discard: "Verwerfen",
     promised: "Deine laufenden Uploads sind zusammen schon so groß, wie ein Upload sein darf. Warte, bis einer fertig ist.",
     zipEntries: "Die Zip enthält mehr als 200.000 Einträge.",
     zipNames: "Die Namen der Dateien in der Zip sind zusammen zu lang.",
@@ -2968,9 +3048,9 @@ export const de = {
     insert: "Einfügen",
     insertCommand: "{command} einfügen",
     pasteOneLine: "Nur die erste der {count} eingefügten Zeilen wurde übernommen: Die Konsole nimmt einen Befehl auf einmal.",
-    accessLost: "Du hast keinen Zugriff mehr auf diese Konsole. Frage einen Admin dieses Netzwerks.",
+    accessLost: "Du hast keinen Zugriff mehr auf diese Konsole. Frag einen Admin dieses Netzwerks.",
     loginEnded: "Deine Anmeldung ist abgelaufen. Melde dich neu an und verbinde dich dann noch einmal.",
-    nodeRemoved: "Dieser Node wurde aus diesem Netzwerk entfernt oder widerrufen, deshalb ist seine Konsole beendet.",
+    nodeRemoved: "Dieser Node wurde aus diesem Netzwerk entfernt oder gesperrt, deshalb ist seine Konsole beendet.",
     replaced:
       "Diese Konsole ist in zu vielen Tabs offen, deshalb geht die Ausgabe hier nicht weiter. Verbinde dich noch einmal, um ihr in diesem zu folgen.",
     refused: "Das Panel zeigt diese Konsole nicht an ({status}).",
@@ -3017,6 +3097,102 @@ export const de = {
       network: "Das Panel hat nicht geantwortet. Der Befehl wurde vielleicht gesendet: Prüfe die Ausgabe, bevor du ihn noch einmal sendest.",
     },
   },
+  nodes: {
+    local: {
+      badge: "Auf der Maschine des Panels",
+      badgeTitle:
+        "Dieser CloudNet-Node läuft auf derselben Maschine wie das Panel, von ihm abgeschottet und mit einer Grenze für seinen Speicher.",
+      switch: "Auf der Maschine des Panels",
+      switchHint: "Für ein Panel ohne zweite Maschine. CloudNet läuft dann neben dem Panel und seinen Servern.",
+      taken: "Auf der Maschine des Panels läuft schon ein CloudNet-Node. Mehr als einen gibt es dort nicht.",
+      runIt:
+        "Führe den Befehl selbst auf der Maschine aus, auf der das Panel läuft: Das Panel installiert dort nichts von sich aus.",
+      mayUse:
+        "CloudNet bekommt einen Teil des Arbeitsspeichers und die Ports {from} bis {to} und den des Proxys. Die Installation nennt beides, bevor sie etwas ändert, und fragt nur, ob du die EULA annimmst. Für eine andere Grenze häng --memory und eine Zahl in MB an den Befehl an.",
+      cannotReach:
+        "CloudNet kommt nicht an das Panel, seine Datenbank, seine Dateien, Docker oder deine anderen Server. Die Festplatte teilen sie sich: Behalte ihren freien Platz im Blick.",
+      portHint: "Hier lauscht der Proxy für den Router des Panels, nicht für Spieler von außen.",
+      portRule: "Ein Port von 1024 bis 65535, keiner von 1410, 2812 und 51820 und keiner von {from} bis {to}.",
+      rootWarning:
+        "Die Installation läuft als root auf der Maschine des Panels und richtet CloudNet neben dem Panel ein. CloudNet führt Plugins aus: Nimm nur solche, denen du vertraust.",
+      exists:
+        "Auf der Maschine des Panels läuft schon ein CloudNet-Node. Entferne ihn zuerst oder füge diesen auf einer anderen Maschine hinzu.",
+      figures: "Proxy auf Port {proxy}, Services auf {from} bis {to}, höchstens {memory} Arbeitsspeicher",
+      leaves:
+        "CloudNet läuft auf der Maschine des Panels weiter, bis du es dort deinstallierst: Führe das Installationsskript mit --role cloudnet --uninstall aus.",
+      ports: {
+        description: "Die Ports, die {name} auf der Maschine des Panels benutzt.",
+        notOurs:
+          "Das Panel fasst die Firewall dieser Maschine nicht an. Du musst keinen dieser Ports öffnen: Spieler kommen über den Router des Panels herein. Nur wenn du diesen Node mit Nodes auf anderen Maschinen verbindest, muss eine Firewall diese hereinlassen; Verbinden nennt dir dann die Befehle.",
+        proxy: "Für den Proxy reserviert",
+        services: "Für die Services reserviert",
+        address: "Der Router erreicht den Proxy unter {address}.",
+        noAddress: "Docker hat auf dieser Maschine kein Bridge-Netz, deshalb erreicht der Router des Panels den Proxy nicht.",
+        outside:
+          "CloudNet lauscht auch auf {ports}, außerhalb seiner Ports. Einer deiner Server könnte einen davon brauchen. Lass die Ports deiner Tasks zwischen {from} und {to}.",
+      },
+      heldFor: "Netzwerk {name}",
+      route: {
+        title: "So kommen Spieler hinein",
+        intro: "Der Router des Panels gibt einen Hostnamen an den Proxy dieses Netzwerks weiter. Ein eigener Port ist zum Internet nicht offen.",
+        hostOff: "Die Maschine des Panels hat keine eigenen Server und damit keinen Router, der einen Hostnamen weitergibt. Über das Panel erreichen Spieler den Proxy dieses Netzwerks nicht.",
+        noDomain: "Die Maschine des Panels hat noch keine Spieler-Domain. Lege eine unter Admin, Nodes fest, dann kann dieses Netzwerk einen Hostnamen bekommen.",
+        none: "Dieses Netzwerk hat noch keinen Hostnamen.",
+        name: "Hostname",
+        nameHint: "Ein Name unter der Domain der Panel-Maschine. Kein Server dort darf ihn haben.",
+        proxy: "Adressen der Spieler weitergeben (PROXY-Protokoll)",
+        proxyHint:
+          "Ist das aus, kommt für den Proxy jeder Spieler vom Router: Sperren nach Adresse greifen nicht, und Velocity bremst Beitritte von einer Adresse (login-ratelimit).",
+        proxyWarning:
+          "Der Proxy muss darauf eingestellt sein, sonst kommt niemand hinein: haproxy-protocol = true in velocity.toml oder proxy_protocol: true in BungeeCords config.yml. Trag es in das Template des Proxys ein und stoppe danach den Service des Proxys.",
+        save: "Hostnamen speichern",
+        remove: "Hostnamen wegnehmen",
+        saved: "Spieler kommen jetzt über {hostname} hinein.",
+        removed: "Der Hostname ist weg. Er bleibt noch eine Weile für dieses Netzwerk reserviert.",
+        live: "Wird weitergegeben",
+        notLive: "Wird nicht weitergegeben",
+        unknown: "Noch nicht bekannt",
+        noBridge: "Docker hat auf dieser Maschine kein Bridge-Netz. Der Router erreicht den Proxy deshalb nicht.",
+        nameTwice: "Ein Server auf dieser Maschine hat denselben Namen. Er führt deshalb zu keinem von beiden.",
+        routerDown: "Der Router läuft nicht. Sieh unter Admin, Nodes nach.",
+        loadFailed: "Der Hostname des Netzwerks konnte nicht geladen werden.",
+        saveFailed: "Der Hostname konnte nicht geändert werden.",
+        retry: "Noch einmal versuchen",
+        noNode: "Dieses Netzwerk hat keinen Node auf der Maschine des Panels mehr.",
+        off: "Die Maschine des Panels hat keine eigenen Server und damit keinen Router.",
+        held: "Dieser Name wurde vor Kurzem aufgegeben. Er bleibt bis {until} für den reserviert, der ihn hatte.",
+        taken: "Ein Server auf der Maschine des Panels hat diesen Namen.",
+        setup: "Lass den Proxy für den Router lauschen",
+        setupIntro: "Gib das in die Konsole von CloudNet ein (Konsole), mit dem Namen deines Proxy-Tasks statt Proxy:",
+        setupCluster:
+          "Die Nodes dieses Netzwerks teilen sich ihre Tasks. Gib dem Proxy auf dieser Maschine deshalb einen eigenen Task, der an diesen Node gebunden ist, und gib die Befehle mit dessen Namen ein. Die Proxys auf den anderen Nodes behalten ihren.",
+        setupPort: "Der Port, auf dem der Router anklopft",
+        setupAddress: "Die Adresse, die der Router erreicht; auf dieser Maschine nicht zum Internet offen",
+        setupAfter: "Stoppe danach den Service des Proxys. Der nächste, der startet, lauscht dort.",
+      },
+      walls: {
+        kept: "Die Regeln, die CloudNet vom Panel fernhalten, stehen. Sie werden jede halbe Minute geprüft.",
+        failed:
+          "Die Regeln, die CloudNet vom Panel fernhalten, ließen sich nicht laden. Plugins könnten jetzt an das Panel und seine Datenbank. Stoppe CloudNet auf dieser Maschine (systemctl stop cloudnet) und sieh nach, warum: journalctl -u aethera-cloudnet-walls",
+        unknown:
+          "Gerade sagt niemand, ob die Regeln stehen, die CloudNet vom Panel fernhalten. Bleibt das so, obwohl der Node verbunden ist, sieh auf dieser Maschine nach: systemctl status aethera-cloudnet-walls.timer",
+        lost: "Zuletzt fehlten sie oder waren geändert und wurden neu geladen: {time}. Meist hat ein anderes Programm die Firewall geleert, etwa nft flush ruleset oder ein Neustart von nftables.service. Bis zu eine halbe Minute lang war CloudNet nicht abgeschottet.",
+      },
+      cluster: {
+        title: "{node} läuft auf der Maschine des Panels",
+        risk: "Wer einen anderen Node dieses Netzwerks übernimmt, kann dann auch auf der Maschine des Panels Code ausführen, als Benutzer von CloudNet. Verbinde nur Maschinen, denen du so vertraust wie dieser.",
+        stays:
+          "Die Abschottung von CloudNet bleibt: Solcher Code kommt nicht an das Panel, seine Datenbank, seine Dateien, Docker oder deine anderen Server. Festplatte und Internetanschluss teilt er sich mit ihnen.",
+        address: "Es ist nicht bekannt, wo die anderen Nodes {node} erreichen. Setz zuerst unter Adresse die öffentliche IP-Adresse der Maschine des Panels.",
+        firewall:
+          "Das Panel fasst die Firewall dieser Maschine nicht an. Ist dort eine an, lass die anderen Nodes auf der Maschine des Panels herein, bevor du verbindest:",
+        ufw: "Mit ufw",
+        otherFirewall:
+          "Mit einer anderen Firewall: UDP-Port 51820 von diesen Adressen und die TCP-Ports {ports} auf dem Interface aethera0. Auch die Firewall deines Anbieters muss den UDP-Port durchlassen.",
+        endpoint: "Dieser Node läuft auf der Maschine des Panels, und das Panel sieht nicht, unter welcher Adresse andere ihn erreichen. Trag die öffentliche IP-Adresse dieser Maschine ein.",
+      },
+    },
+  },
   // CloudNet (#57): the first proxy and lobby of a network, and the console's notes about who can reach what.
   networkState: {
     errors: {
@@ -3033,7 +3209,8 @@ export const de = {
   },
   networkServices: {
     title: "Services dieses Netzwerks",
-    subtitle: "Alles, was CloudNet in diesem Netzwerk laufen lässt. Öffne einen Service für seine Konsole und seine Logs.",
+    subtitle: "Alles, was CloudNet in diesem Netzwerk laufen lässt.",
+    subtitleOpen: "Öffne einen Service für seine Konsole und seine Logs.",
     loading: "CloudNet wird nach den Services gefragt…",
     none: "Keine Services",
     noneHint: "CloudNet lässt hier noch nichts laufen. Services erscheinen hier, sobald ein Spielmodus welche hat.",
@@ -3097,6 +3274,10 @@ export const de = {
       "Neu starten geht hier nicht: CloudNet löscht diesen Service, wenn er stoppt, und er wäre weg. Stoppe ihn stattdessen.",
     noRestartMin:
       "Neu starten geht hier nicht: CloudNet löscht diesen Service, wenn er stoppt. Stoppe ihn stattdessen, dann startet CloudNet wieder einen, denn es hält mindestens {min} von {mode} am Laufen.",
+    noRestartStatic:
+      "Neu starten geht hier nicht: CloudNet lässt diesen Service los, wenn er stoppt. Seine Dateien bleiben auf dem Node. Stoppe ihn und starte ihn dann wieder.",
+    noRestartStaticMin:
+      "Neu starten geht hier nicht: CloudNet lässt diesen Service los, wenn er stoppt. Seine Dateien bleiben auf dem Node. Stoppe ihn, dann startet CloudNet ihn vielleicht von selbst wieder, denn es hält mindestens {min} von {mode} am Laufen.",
     startsAnother:
       "{name} lässt sich gerade nicht starten: CloudNet gibt einem neuen Service von {mode} die kleinste freie Nummer, darum käme {other} an seiner Stelle, ohne seine Dateien. Starte zuerst {other}.",
     toList: "Zu den Services",
@@ -3120,6 +3301,7 @@ export const de = {
     nodeAway: "Der Node {node} ist nicht verbunden, darum geht mit diesem Service gerade nichts.",
     nodeSilent:
       "CloudNet auf dem Node {node} läuft nicht oder ist vom Netzwerk abgeschnitten, darum geht mit diesem Service gerade nichts. Du siehst, was zuletzt bekannt war.",
+    nodesOld: "{nodes}: nicht erreichbar. Services dort sind ausgegraut und so gezeigt, wie sie zuletzt bekannt waren.",
     notListed: "CloudNet hat diesen Service beim Stoppen losgelassen. Seine Dateien sind noch auf dem Node.",
     accessLost: "Du hast hierauf keinen Zugriff mehr. Frag einen Admin dieses Netzwerks.",
     loginEnded: "Deine Anmeldung ist abgelaufen. Melde dich neu an.",
@@ -3142,7 +3324,7 @@ export const de = {
     },
     logs: {
       label: "Letzte Zeilen von {name}",
-      hint: "CloudNet behält nur die letzten Zeilen eines Service. Das ganze Log eines statischen Service liegt in seinen Dateien.",
+      hint: "CloudNet behält nur die letzten Zeilen eines Services. Das ganze Log eines statischen Services liegt in seinen Dateien.",
       refresh: "Aktualisieren",
       none: "CloudNet hat keine Zeilen von diesem Service.",
       failed: "Die Zeilen waren nicht lesbar.",
@@ -3159,7 +3341,7 @@ export const de = {
       otherNode:
         "CloudNet startet ihn vielleicht auf einem anderen Node, ohne seine Dateien. Erlaube seinem Spielmodus nur den Node mit seinen Dateien und starte ihn dann.",
       notStarted: "CloudNet hat ihn nicht gestartet: Gerade nimmt ihn kein Node.",
-      noRestart: "CloudNet löscht diesen Service, wenn er stoppt, und kann ihn darum nicht neu starten. Stoppe ihn stattdessen.",
+      noRestart: "CloudNet behält diesen Service nicht, wenn er stoppt, und kann ihn darum nicht neu starten. Stoppe ihn stattdessen.",
       nodeOffline: "Der Node ist nicht verbunden, darum ist nichts passiert.",
       unreachable: "Der Node oder CloudNet darauf antwortet gerade nicht. Versuch es gleich noch einmal.",
       cloudnetAway: "CloudNet auf dem Node antwortet nicht.",
@@ -3170,14 +3352,15 @@ export const de = {
       commandLimit: "Zu viele Befehle in kurzer Zeit. Warte eine Minute und versuch es dann noch einmal.",
       commandLines: "Ein Befehl ist eine einfache Zeile ohne Zeilenumbrüche und unsichtbare Zeichen.",
       commandCloudnet:
-        "Das wäre ein Befehl für CloudNet selbst, nicht für diesen Service. Befehle für CloudNet gehören in den Konsolen-Tab des Netzwerks.",
+        "Das wäre ein Befehl für CloudNet selbst, nicht für diesen Service. Befehle für CloudNet gehören in den Tab CloudNet-Konsole des Netzwerks.",
     },
   },
   networkPlayers: {
     subtitle: "Wer in diesem Netzwerk online ist, über welchen Proxy und auf welchem Server.",
     refresh: "Aktualisieren",
+    loading: "Spieler werden geladen…",
     refreshFailed: "Die Liste konnte nicht aktualisiert werden. Was du siehst, kann veraltet sein.",
-    stale: "Das ist die Liste von {time}. Kicken und Schicken geht erst, wenn CloudNet wieder antwortet.",
+    stale: "Stand der Liste: {time}. Kicken und Schicken geht erst, wenn CloudNet wieder antwortet.",
     notRead: "CloudNet wurde noch nicht gelesen. Die Liste füllt sich, sobald ein Node antwortet.",
     noBridge: {
       title: "Die Spielerliste braucht das Bridge-Modul von CloudNet",
@@ -3187,7 +3370,7 @@ export const de = {
       title: "Warten auf CloudNet",
       text: "Noch ist nicht bekannt, ob das Bridge-Modul von CloudNet installiert ist. Diese Seite aktualisiert sich selbst.",
     },
-    search: "Nach Name, Proxy oder Server suchen",
+    search: "Name, Proxy oder Server suchen",
     online: "{count} online",
     cut: "Nur {count} davon werden aufgelistet und lassen sich suchen.",
     matching: "{shown} von {total} passen",
@@ -3213,13 +3396,14 @@ export const de = {
     reasonHint: "Eine einfache Zeile mit bis zu {max} Zeichen. Keine Farbcodes oder Auszeichnungen.",
     kicked: "{name} wurde gekickt.",
     unknownOutcome: "CloudNet hat nicht rechtzeitig gesagt, ob es geschehen ist. Schau, ob {name} noch in der Liste steht, bevor du es noch einmal versuchst.",
+    sendPlayer: "{name} schicken",
     sendTitle: "{name} zu einem Server schicken",
     sendDesc: "Der Spieler wird auf den gewählten Server verschoben, ohne das Netzwerk zu verlassen.",
     target: "Server",
     sent: "Der Auftrag, {name} zu {server} zu schicken, wurde gegeben.",
     errors: {
       load: "Die Spielerliste konnte nicht geladen werden.",
-      generic: "Das hat nicht geklappt. Versuche es noch einmal.",
+      generic: "Das hat nicht geklappt. Versuch es noch einmal.",
       cloudnet: "CloudNet hat es abgelehnt.",
       playerNotFound: "Dieser Spieler ist nicht mehr online.",
       noBridge: "Das Bridge-Modul von CloudNet ist nicht installiert, darum gibt es keine Spieler.",
@@ -3234,23 +3418,24 @@ export const de = {
   },
   networkTemplates: {
     changeFailed: "(endete mit einem Fehler: es kann ganz oder teilweise geschehen sein)",
+    someZip: "eine Zip",
+    morePaths: "{paths} und {count} weitere",
     subtitle: "Woraus die Services des Netzwerks bestehen. CloudNet kopiert ein Template in einen Service, wenn es ihn erstellt.",
-    node: "Node",
     noNode: "Noch kein Node",
-    noNodeHint: "Die Templates liegen auf den CloudNet-Nodes des Netzwerks. Füge zuerst einen Node hinzu.",
+    noNodeHint: "Die Templates liegen auf den CloudNet-Nodes des Netzwerks. Es braucht zuerst einen.",
     refresh: "Aktualisieren",
-    loading: "Templates werden geladen",
+    loading: "Templates werden geladen…",
     none: "Noch keine Templates",
-    noneHint: "Lege eins an, oder lass CloudNet sie anlegen, wenn du einen Task erstellst.",
+    noneHint: "Lege eins an, oder lass CloudNet sie anlegen, wenn du einen Spielmodus erstellst.",
     storage: "Speicher {name}",
     more: "Es werden nur die ersten Templates dieses Speichers angezeigt.",
     unusable: "Ein Template mit diesem Namen kann das Panel nicht öffnen.",
     open: "{name} öffnen",
     create: "Neues Template",
-    createDesc: "Ein leeres Template. Ein Task benutzt es, sobald es in seiner Template-Liste steht.",
+    createDesc: "Ein leeres Template. Ein Spielmodus benutzt es, sobald es in CloudNet in der Template-Liste seines Tasks steht.",
     storageLabel: "Speicher",
     prefix: "Präfix",
-    prefixHint: "Meist der Name des Tasks, zum Beispiel Lobby.",
+    prefixHint: "Meist der Name des Spielmodus, zum Beispiel Lobby.",
     name: "Name",
     nameHint: "Buchstaben, Ziffern, Punkte, Binde- und Unterstriche.",
     createButton: "Anlegen",
@@ -3275,20 +3460,44 @@ export const de = {
     uploadingZip: "{file} wird hochgeladen: {percent} %",
     unpackingZip: "{file} wird entpackt: {percent} %",
     cancelUpload: "Hochladen abbrechen",
-    unpacked: "{file} wurde entpackt: {count} Dateien",
+    unpacked: "{file} wurde entpackt. Dateien: {count}",
     uploadFailed: "Die Zip konnte nicht entpackt werden.",
     explain:
       "Änderungen kommen bei einem Service an, wenn CloudNet ihn erstellt: bei einem rotierenden beim nächsten Start, bei einem statischen nur beim Anlegen. Dateien hier können sich von selbst ändern, während CloudNet eine Version installiert.",
-    leftOut: "{count} Dateien haben Namen, die das Panel nicht öffnen kann. Sie stehen hier nicht.",
+    warnTrust: "Ein Plugin, das du hier ablegst, läuft wie jedes andere Plugin als Code auf dem Node, und zwar in jedem Service des Spielmodus.",
+    rolesRunCode:
+      "Admins und Manager können Plugins in Dateien und Templates ablegen, und ein Plugin läuft als Code auf den Nodes. Gib diese Rollen nur Leuten, denen du das anvertraust.",
+    /** Each node of a cluster has its own copy of the templates; CloudNet sends one to the others only when told to. */
+    copy: {
+      picker: "Templates auf Node",
+      perNode: "Jeder Node hat seine eigene Kopie der Templates im Speicher local, und ein Service entsteht aus der Kopie des Nodes, auf dem er startet. Du siehst gerade die von {node}.",
+      button: "Auf die anderen Nodes kopieren",
+      behind: "{name} wurde auf {node} geändert. Die anderen Nodes haben noch die alten Dateien.",
+      stillAway: "Nicht erreicht: {nodes}. Dort liegen vielleicht noch die alten Dateien von {name}. Kopiere es noch einmal, sobald die Verbindung wieder da ist.",
+      title: "{name} auf die anderen Nodes kopieren?",
+      desc: "CloudNet schickt das Template so, wie es jetzt auf {node} ist, an diese Nodes:",
+      others: "Die anderen Nodes",
+      offline: "{node} (offline)",
+      replaces:
+        "Ihre Kopie wird ganz ersetzt: Dateien, die es nur dort gibt, werden gelöscht, und geänderte werden überschrieben. Das lässt sich nicht rückgängig machen.",
+      awayNote: "Ein Node, der gerade weg ist, bekommt nichts, auch nicht wenn er zurückkommt. Kopiere es dann noch einmal.",
+      confirm: "Auf den anderen Nodes ersetzen",
+      sent: "{name} ist unterwegs zu {nodes}. Ein großes Template braucht einen Moment.",
+      notReached: "nicht erreicht: {nodes}",
+      deleteOnlyHere: "Nur die Kopie auf {node} wird gelöscht. Die anderen Nodes behalten ihre, und Services dort benutzen sie weiter.",
+    },
+    leftOut: "Dateien, deren Namen das Panel nicht öffnen kann: {count}. Sie stehen hier nicht.",
     folderDeleteAsk:
       "Alle Dateien in {path} werden einzeln gelöscht. Die leeren Ordner bleiben: CloudNet kann keinen entfernen oder umbenennen. Dateien hinter einem Link auf einen anderen Ordner gehen mit.",
     folderDeleted: "Die Dateien im Ordner wurden gelöscht",
+    folderDropHint: "Oder packe alles in eine Zip und nimm „Zip entpacken“.",
     /** The one large transfer of a node, while it runs. */
     transfer: {
       upload: "Gerade wird eine Datei in {template} abgelegt.",
       unpack: "Gerade wird eine Zip in {template} entpackt.",
       download: "Gerade wird eine Datei aus {template} geholt.",
       pack: "CloudNet packt gerade {template} als Zip.",
+      push: "{template} wird gerade an die anderen Nodes geschickt.",
       writing: "Ein Service, der jetzt startet, bekommt vielleicht nur einen Teil davon.",
       slow: "Bis das fertig ist, antwortet CloudNet auf diesem Node auf alles andere später, auch in der Konsole.",
     },
@@ -3313,6 +3522,14 @@ export const de = {
       treeTooLarge: "Das Template hat zu viele Dateien, um sie hier aufzulisten. Lade es stattdessen als Zip herunter.",
       folderTooLarge: "Der Ordner hat zu viele Dateien, um sie auf einmal zu löschen. Lösche seine Unterordner einzeln.",
       transferBusy: "Auf diesem Node läuft gerade eine andere große Übertragung. Versuch es noch einmal, wenn sie fertig ist.",
+      otherNodeBusy: "Auf einem der anderen Nodes läuft gerade eine große Übertragung. Versuch es noch einmal, wenn sie fertig ist.",
+      noOtherNode: "Gerade ist kein anderer Node mit diesem verbunden, also wurde nichts kopiert. Welche verbunden sind, steht im Tab Nodes.",
+      storageShared: "Alle Nodes benutzen diesen Speicher gemeinsam, also gibt es nichts zu kopieren.",
+      revokedNotShutOut:
+        "Es wurde nichts kopiert: Dieser Node lässt vielleicht noch einen gesperrten Node herein, und die Kopie ginge auch dorthin. Der Tab Nodes nennt ihn. Versuch es noch einmal, sobald er dort nicht mehr genannt wird.",
+      strangeNode:
+        "Es wurde nichts kopiert: CloudNet auf diesem Node ist vielleicht mit einem Node verbunden, der kein aktiver Node dieses Netzwerks ist, und die Kopie ginge auch dorthin. Gib in der Konsole dieses Nodes cluster nodes ein, um zu sehen, welche Nodes er kennt, und nimm diesen mit cluster remove und seinem Namen heraus.",
+      peersUnknown: "Es wurde nichts kopiert: CloudNet hat nicht gesagt, mit welchen Nodes es verbunden ist. Versuch es noch einmal.",
       busy: "Der Node ist beschäftigt. Versuch es gleich noch einmal.",
       packFailed: "CloudNet hat das Template nicht rechtzeitig gepackt: Es hat dafür 30 Sekunden. Lade die großen Dateien einzeln herunter.",
       noDiskRoom: "Auf der Festplatte des Nodes ist nicht genug Platz frei.",
@@ -3331,7 +3548,7 @@ export const de = {
       tooLarge: "Die Zip oder ihr entpackter Inhalt ist größer als 2 GiB.",
       fileTooLarge: "Eine Datei in der Zip ist größer als 1 GiB.",
       bomb: "Die Zip wird entpackt viel größer, als ihre Größe vermuten lässt. Es wurde nichts entpackt.",
-      cutOff: "{written} von {of} Dateien wurden geschrieben, dann brach es ab: {why}",
+      cutOff: "Geschriebene Dateien: {written} von {of}. Dann brach es ab: {why}",
     },
     // Was der Dateimanager für jede Quelle sagt, die nicht der Ordner eines Docker-Servers ist.
     manager: {
@@ -3348,6 +3565,8 @@ export const de = {
       makeFailed: "Das konnte nicht angelegt werden.",
       notText: "Diese Datei ist kein reiner Text und wird hier nicht geöffnet. Lade sie stattdessen herunter.",
       searchOpened: "Gesucht wird nur in Ordnern, die du geöffnet hast.",
+      folderDropped: "{name} ist ein Ordner, und ein Ordner lässt sich nicht als Ganzes hochladen. Öffne ihn und zieh die Dateien darin hierher.",
+      foldersDropped: "{count} davon sind Ordner, und ein Ordner lässt sich nicht als Ganzes hochladen. Öffne sie und zieh die Dateien darin hierher.",
       clearSearch: "Suche leeren",
       emptyFolder: "Leer",
       showMore: "Mehr anzeigen (noch {count})",
@@ -3357,6 +3576,9 @@ export const de = {
         "Jemand hat {path} gespeichert, nachdem du sie geöffnet hast. Deine Fassung wurde deshalb nicht gespeichert. Lade die andere Fassung und verliere deine Änderungen, oder überschreibe sie mit deiner.",
       changedLoad: "Andere Fassung laden",
       changedOverwrite: "Mit meiner überschreiben",
+      leaveTitle: "Änderungen verwerfen?",
+      leaveText: "{path} hat Änderungen, die nicht gespeichert sind. Öffnest du eine andere Datei, gehen sie verloren.",
+      leaveButton: "Verwerfen",
     },
   },
   networkFirstSteps: {
@@ -3385,6 +3607,13 @@ export const de = {
         "Hält eine Lobby am Laufen. CloudNet startet sie, sobald die Downloads fertig sind; das kann ein paar Minuten dauern.",
       proxyStart:
         "Hält einen Proxy am Laufen. Der Befehl service list zeigt, wann beide laufen; dann können Spieler über die Adresse des Nodes beitreten.",
+    },
+    // On the panel's own machine (#64), in place of the step or note of that name.
+    local: {
+      proxyAddress: "Macht den Proxy für den Router des Panels erreichbar. Auf dieser Maschine ist diese Adresse nicht zum Internet offen. Nur ein Proxy darf sie haben.",
+      proxyStart:
+        "Hält einen Proxy am Laufen. Der Befehl service list zeigt, wann beide laufen. Gib dem Netzwerk dann im Tab Nodes einen Hostnamen: Darüber treten Spieler bei, durch den Router des Panels.",
+      port: "Der Port, auf dem der Router des Panels den Proxy sucht. Hast du bei der Installation des Nodes einen anderen gewählt, setz den ein.",
     },
     otherPort:
       "Nur wenn du bei der Installation des Nodes einen anderen Port als 25565 für Spieler gewählt hast: Setz ihn anstelle von <port> ein.",
@@ -3428,13 +3657,13 @@ export const de = {
       refused: "Das Panel zeigt den Zustand dieses Netzwerks nicht an ({status}).",
     },
     noNode: "Dieses Netzwerk hat noch keinen Node",
-    noNodeHint: "Seine Server laufen auf einem Node. Füge im Tab Nodes einen hinzu, oder schließe die Installation dessen ab, der dort wartet.",
+    noNodeHint: "Seine Server laufen auf einem Node. Im Tab Nodes fügt man einen hinzu, und dort steht auch, wenn einer noch auf seine Installation wartet.",
     openNodes: "Zu den Nodes",
     nothingRead: "Noch ist nichts bekannt",
     nothingReadHint: "Das Diagramm erscheint hier, sobald CloudNet zum ersten Mal geantwortet hat.",
     empty: "Noch keine Spielmodi",
-    emptyHint: "CloudNet läuft, hat aber noch keinen Task. Lege einen in der CloudNet-Konsole an, dann erscheint er hier.",
-    emptyHintAsk: "CloudNet läuft, hat aber noch keinen Task. Ein Admin dieses Netzwerks kann einen in der CloudNet-Konsole anlegen.",
+    emptyHint: "CloudNet läuft, hat aber noch keinen Spielmodus. Lege einen in der CloudNet-Konsole an (dort heißt er Task), dann erscheint er hier.",
+    emptyHintAsk: "CloudNet läuft, hat aber noch keinen Spielmodus. Ein Admin dieses Netzwerks kann einen in der CloudNet-Konsole anlegen.",
     openConsole: "Zur CloudNet-Konsole",
     panelAway: "Das Panel antwortet nicht. Diese Seite versucht es weiter.",
     partUnread: "Ein Teil des Netzwerks ließ sich gerade nicht lesen und wird so gezeigt, wie er vorher war.",
@@ -3463,6 +3692,7 @@ export const de = {
       running: "Läuft",
       waiting: "Wartet auf Spieler",
       inRound: "Runde läuft",
+      stopping: "Stoppt…",
       stopped: "Gestoppt",
     },
     static: "statisch",
@@ -3584,6 +3814,8 @@ export const de = {
       tooLarge: "Das ist zu groß.",
       noDiskRoom: "Auf der Festplatte des Nodes ist nicht genug Platz frei.",
       backupBusy: "Gerade wird ein Backup dieses Services wiederhergestellt. Bis das fertig ist, lassen sich seine Dateien nicht ändern.",
+      notAllRemoved:
+        "Der Ordner ließ sich nicht ganz löschen. Das Löschen blieb auf halbem Weg stehen: Ein Teil von dem, was darin war, kann weg sein. Vielleicht gehört etwas darin einem anderen Benutzer des Nodes, oder der laufende Server schreibt hinein.",
       refused: "Der Node hat das nicht angenommen oder ist beschäftigt. Versuch es gleich noch einmal.",
       forbidden: "Du darfst die Dateien der Services in diesem Netzwerk nicht mehr ändern.",
       maintenance: "Das Panel ist in Wartung: Gerade lässt sich nichts ändern.",
@@ -3593,13 +3825,14 @@ export const de = {
     title: "Backups",
     subtitle: "Backups der statischen Services des Netzwerks. Sie liegen auf dem Node des Services, wo weder CloudNet noch ein Plugin an sie herankommt.",
     subtitleService: "Backups dieses Services. Sie liegen auf seinem Node, wo weder CloudNet noch ein Plugin an sie herankommt.",
-    leftOut: "Nicht im Backup: die eigenen Dateien von CloudNet, libraries, versions, Caches und Links. Der Server legt sie neu an.",
+    leftOut:
+      "Nicht im Backup: Links, die eigenen Dateien von CloudNet und bei einem Paper-Server libraries, versions und cache, die er neu holt. Bei anderen Servern sind diese Ordner dabei.",
     create: "Backup erstellen",
     creating: "Wird gestartet",
     chooseService: "Service",
     noStatic: "Dieses Netzwerk hat keinen statischen Service. Rotierende behalten keine Dateien, es gibt also nichts zu sichern.",
     started: "Das Backup von {name} wurde gestartet",
-    loading: "Backups werden geladen",
+    loading: "Backups werden geladen…",
     none: "Noch keine Backups",
     noneHint: "Ein Backup geht auch, während der Server läuft: Er speichert vorher die Welt und schreibt nichts, bis seine Dateien gelesen sind.",
     more: "Es werden nur die neuesten {count} Backups gezeigt.",
@@ -3608,6 +3841,12 @@ export const de = {
     loginEnded: "Deine Anmeldung ist abgelaufen. Melde dich neu an.",
     accessLost: "Du darfst die Backups dieses Netzwerks nicht mehr sehen.",
     nodeProblem: "{node} kann nicht sagen, welche Backups er hat: {why}",
+    elsewhere:
+      "{name} ist jetzt auf {node}, es gibt aber Backups davon auf: {others}. Du kannst sie herunterladen, aber nicht auf {node} wiederherstellen.",
+    elsewhereFiles:
+      "Das sind die Dateien auf {node}, wo {name} jetzt ist. Backups davon gibt es auf: {others}. Sehen die Dateien hier neu aus, stecken die alten in diesen Backups.",
+    leaving: "Backups statischer Services auf diesem Node: {count}. Ist er entfernt, kann das Panel sie weder wiederherstellen noch herunterladen. Lade vorher herunter, was du noch brauchst.",
+    leave: "Auf jener Maschine lassen. Ihre Einträge bleiben in den Backups des Netzwerks und lassen sich dort nur noch löschen.",
     by: "von {user}",
     state: {
       creating: "Wird erstellt",
@@ -3621,7 +3860,9 @@ export const de = {
       stopped: "Erstellt, während der Service gestoppt war.",
       none: "Erstellt, während er lief. Er ist kein Server mit Welten zum Speichern.",
     },
+    skippedOne: "Ein Link oder eine besondere Datei ist nicht darin.",
     skipped: "{count} Links oder besondere Dateien sind nicht darin.",
+    cut: "Dateien, die sich beim Lesen geändert haben: {count}. Sie sind darin, aber ihr Ende fehlt.",
     missing: "Dieses Backup liegt nicht mehr auf seinem Node.",
     restored: {
       running: "Wird gerade zurückgespielt. Der Service ist dafür gestoppt.",
@@ -3629,6 +3870,8 @@ export const de = {
       doneStopped: "Zuletzt wiederhergestellt: {when}. Der Service läuft gerade nicht.",
       failed: "Wiederherstellen fehlgeschlagen, {when}: {why}",
       unknown: "Wie das Wiederherstellen von {when} ausging, hat niemand gesehen. Sieh dir den Service an, bevor du es noch einmal versuchst.",
+      leftStart: "Die Dateien sind an ihrem Platz, aber CloudNet hat den Service nicht wieder gestartet. Starte ihn selbst.",
+      leftMaintenance: "{mode} wurde dafür in Wartung gesetzt, und CloudNet hat die Wartung nicht wieder beendet. Ein Admin des Netzwerks kann es im Tab CloudNet-Konsole: tasks task {mode} set maintenance false",
     },
     download: "Backup von {name} vom {when} herunterladen",
     restore: "Backup von {name} vom {when} wiederherstellen",
@@ -3639,9 +3882,10 @@ export const de = {
       restoreTitle: "{name} wiederherstellen?",
       restoreText:
         "Die Dateien von {name} werden durch die vom {when} ersetzt. Alles, was seitdem geändert oder gebaut wurde, ist weg. Brauchst du es vielleicht noch, erstelle vorher ein Backup.",
+      restoreUnconfirmed: "Bei diesem Backup hat der Server nicht bestätigt, dass er die Welt gespeichert hat. Die letzten Minuten davor können fehlen.",
       restoreStop: "Der Service wird dafür gestoppt und danach wieder gestartet, wenn er jetzt läuft. Spieler darauf werden verschoben oder getrennt.",
       restoreMaintenance:
-        "CloudNet hält mindestens {min} Services von {mode} am Laufen. Damit es nicht mittendrin einen startet, ist {mode} so lange in Wartung: Normale Spieler kommen dann auf keinen seiner Services.",
+        "CloudNet hält mindestens {min} von {mode} am Laufen. Damit es nicht mittendrin einen startet, ist {mode} so lange in Wartung: Normale Spieler kommen dann auf keinen seiner Services.",
       restoreSafe: "Geht es schief, bleiben die Dateien, wie sie jetzt sind.",
       restoreButton: "Wiederherstellen",
       deleteTitle: "Dieses Backup löschen?",
@@ -3652,7 +3896,7 @@ export const de = {
     },
     rule: {
       title: "Was behalten wird",
-      text: "Gilt für einen Service jedes Mal, wenn ein Backup von ihm erstellt wurde. Das gerade erstellte bleibt immer, ebenso eins, das gerade wiederhergestellt oder heruntergeladen wird.",
+      text: "Gilt für einen Service jedes Mal, wenn ein Backup von ihm erstellt wurde, und nur für seine Backups auf demselben Node. Das gerade erstellte bleibt immer, ebenso eins, das gerade wiederhergestellt oder heruntergeladen wird. Hat der Server nicht bestätigt, dass er die Welt gespeichert hat, bleibt auch das letzte Backup, bei dem er es bestätigt hat.",
       keep: "Backups je Service",
       keepHint: "Die neuesten. Leer: alle.",
       days: "Tage",
@@ -3660,17 +3904,21 @@ export const de = {
       save: "Speichern",
       savedText: "Gespeichert. Es gilt nach dem nächsten Backup.",
       all: "Alle Backups bleiben, bis du sie löschst.",
-      keepOnly: "Die neuesten {keep} Backups jedes Services bleiben.",
+      keepOnly: "Von jedem Service bleiben die neuesten Backups, höchstens {keep}.",
+      daysOnlyOne: "Backups bleiben einen Tag.",
       daysOnly: "Backups bleiben {days} Tage.",
-      both: "Die neuesten {keep} Backups jedes Services bleiben, höchstens {days} Tage.",
+      bothOne: "Von jedem Service bleiben die neuesten Backups, höchstens {keep}, und höchstens einen Tag.",
+      both: "Von jedem Service bleiben die neuesten Backups, höchstens {keep}, und höchstens {days} Tage.",
       invalid: "Gib eine ganze Zahl von 1 bis {max} ein oder lass das Feld leer.",
     },
     errors: {
       generic: "Das hat nicht geklappt. Versuch es noch einmal.",
       load: "Die Backups konnten nicht geladen werden.",
+      nodeAway: "Er ist gerade nicht verbunden.",
       busy: "Der Node arbeitet schon an einem Backup dieses Services oder an so vielen, wie er auf einmal schafft. Versuch es noch einmal, wenn das fertig ist.",
       nodeUpdating: "Auf diesem Node wird gerade CloudNet oder der Runner aktualisiert. Versuch es noch einmal, wenn das fertig ist.",
       inUse: "Dieses Backup wird gerade erstellt, wiederhergestellt oder heruntergeladen.",
+      filesChanging: "Gerade wurde eine Datei dieses Services geändert. Versuch es noch einmal, wenn das fertig ist.",
       notStopped: "Der Service hat nicht rechtzeitig gestoppt.",
       noDiskRoom: "Auf der Festplatte des Nodes ist nicht genug Platz frei. Lösche dort alte Backups oder andere Dateien.",
       tooLarge: "Der Ordner des Services enthält mehr, als in ein Backup passt.",
@@ -3711,7 +3959,7 @@ export const de = {
     outdated: "Hat alte Adressen",
     address: "{address} im Cluster",
     revoked:
-      "Diese Nodes wurden widerrufen: {nodes}. Die anderen Nodes des Netzwerks lassen sie nicht mehr herein, außer hier ist einer genannt. Entferne sie, um sie aus der Liste zu nehmen.",
+      "Diese Nodes wurden gesperrt: {nodes}. Die anderen Nodes des Netzwerks lassen sie nicht mehr herein, außer hier ist einer genannt. Entferne sie, um sie aus der Liste zu nehmen.",
     stillIn: {
       away: "{node} war nicht da und lässt {revoked} vielleicht noch herein. Er erfährt es, sobald er zurück ist.",
       note: "Die anderen Nodes des Netzwerks lassen diese Maschine ab dann nicht mehr herein. Dabei startet nichts neu. Hatte jemand anderes die Maschine in der Hand, sieh dir Tasks, Gruppen und Templates auf den anderen Nodes an: Was dort eingetragen wurde, bleibt und läuft weiter.",
@@ -3726,7 +3974,7 @@ export const de = {
       waiting:
         "{node} läuft bisher für sich allein. Verbinde ihn, damit Services des Netzwerks auf ihm laufen können und der Proxy sie erreicht. Dabei startet CloudNet neu, such dir also einen ruhigen Moment aus.",
       templates:
-        "Templates und die Dateien statischer Services liegen auf jeder Maschine für sich: CloudNet kopiert sie nicht auf die anderen Nodes. Ein Task braucht seine Templates auf jedem Node, auf dem er läuft. In der Konsole des Nodes, der sie hat, kopiert dieser Befehl eines auf die anderen, und zwar über das, was sie unter diesem Namen haben:",
+        "Templates und die Dateien statischer Services liegen auf jeder Maschine für sich: CloudNet kopiert sie nicht auf die anderen Nodes. Ein Task braucht seine Templates auf jedem Node, auf dem er läuft. „Auf die anderen Nodes kopieren“ im Tab Templates schickt eines dorthin, und zwar über das, was sie unter diesem Namen haben. In der Konsole des Nodes, der es hat, macht dieser Befehl dasselbe:",
       templatesExample: "cluster push templates local:Lobby/default",
       reconnect:
         "Nodes finden sich, wenn CloudNet startet. Einer, der eine Weile getrennt war, bleibt allein, bis du ihn wieder verbindest. Tasks, die du gelöscht hast, während ein Node weg war, können mit ihm zurückkommen: Sieh dann bei den Tasks nach und lösch sie noch einmal.",
@@ -3803,7 +4051,7 @@ export const de = {
       copied: "Kopiert",
     },
     split:
-      "Der Cluster ist auseinandergefallen: {keep} und {restart} laufen beide, aber ohne einander. Jede Seite hält sich für den Head und lässt vielleicht dieselben Services laufen. Von selbst heilt das nicht. Verbinde {restart} wieder: CloudNet startet dort neu, und die Services darauf stoppen.",
+      "Der Cluster ist auseinandergefallen: {keep} und {restart} laufen beide, aber ohne einander. Jede Seite hält sich für den ganzen Cluster und lässt vielleicht dieselben Services laufen. Von selbst heilt das nicht. Verbinde {restart} wieder: CloudNet startet dort neu, und die Services darauf stoppen.",
     leftover: {
       hint: "Diese Tasks gibt es nur auf {node}: {tasks}. Sie wurden auf den anderen Nodes gelöscht, während er weg war. Lösch sie in der Konsole von {node}, sonst können sie auf allen Nodes zurückkommen, wenn er neu startet:",
       example: "tasks delete OldTask",
@@ -3819,7 +4067,7 @@ export const de = {
     reach: {
       loopback:
         "Diese Server lauschen auf 127.0.0.1, deshalb erreicht sie ein Proxy auf einem anderen Node nicht: {services}. Starte sie neu. Bleibt es dabei, ist in ihrem Task eine eigene Adresse eingetragen.",
-      port: "Der Port dieser Server gehört nicht zu denen, die sich die Nodes gegenseitig öffnen, deshalb erreicht sie ein Proxy auf einem anderen Node nicht: {services}. Setz den Startport ihres Tasks auf 44955 oder höher.",
+      port: "Der Port dieser Server gehört nicht zu denen, die sich die Nodes gegenseitig öffnen, deshalb erreicht sie ein Proxy auf einem anderen Node nicht: {services}. Setz den Startport ihres Tasks auf 44955 oder höher. Auf der Maschine des Panels muss es einer der Ports sein, die für die Services des Nodes reserviert sind.",
       open: "Diese Server lauschen auf einer Adresse außerhalb des Clusters: {services}. Wer einen davon am Proxy vorbei erreicht, kann dort unter jedem Namen spielen. Nimm die Adresse aus ihrem Task und öffne ihre Ports nicht.",
     },
     connect: {
@@ -3845,6 +4093,7 @@ export const de = {
       hostHint: "Eine IPv4- oder IPv6-Adresse, kein Name.",
       port: "UDP-Port",
       portHint: "51820, außer dein Router leitet einen anderen weiter. Zwei Nodes hinter einem Router brauchen je einen eigenen Port.",
+      portRule: "Ein Port von 1 bis 65535.",
       seen: "Die Adresse nehmen, die das Panel sieht",
       save: "Speichern",
       saved: "Adresse gespeichert",
@@ -3878,7 +4127,6 @@ export const de = {
       busy: "Die Nodes dieses Netzwerks werden gerade schon geändert. Warte, bis das fertig ist.",
       restartUnconfirmed: "Dabei startet CloudNet neu, und das wurde nicht bestätigt.",
       isFirst: "Die anderen Nodes sind mit diesem verbunden. Verbinde einen der anderen.",
-      localNode: "Einer der Nodes ist auf der Maschine des Panels. Dort richtet das Panel keinen Cluster ein.",
       nodeOffline: "Ein Node, der dafür gebraucht wird, ist nicht mit dem Panel verbunden.",
       noEndpoint: "Es ist nicht bekannt, wo ein Node erreicht wird. Setz es unter Adresse.",
       badEndpoint:
@@ -3889,7 +4137,7 @@ export const de = {
       noRange: "Es ist kein privater Adressbereich mehr übrig, den keine der Maschinen nutzt. Die Netze und Routen der hier genannten Maschinen sind im Weg.",
       rangeUsed: "Die hier genannte Maschine nutzt den privaten Adressbereich des Netzwerks schon oder hat eine Route dorthin. Dort wurde nichts geändert.",
       noHandshake:
-        "Die Nodes erreichen sich nicht über WireGuard. Prüf ihre Adressen und ob die Firewall deines Anbieters den UDP-Port 51820 durchlässt. Kein CloudNet wurde neu gestartet.",
+        "Die Nodes erreichen sich nicht über WireGuard. Prüf ihre Adressen und ob die Firewall deines Anbieters den UDP-Port 51820 durchlässt. Auf der Maschine des Panels muss ihn auch deine eigene Firewall hereinlassen: Verbinden nennt dir die Befehle. Kein CloudNet wurde neu gestartet.",
       firstNotBack:
         "CloudNet auf dem ersten Node kam mit der neuen Adresse nicht zurück. Es wurde wieder so eingerichtet wie vorher. Mehr sagen die Konsole des Nodes und sein Log.",
       notBack: "CloudNet auf dem Node kam mit der neuen Adresse nicht zurück. Die anderen Nodes laufen weiter. Mehr sagt das Log des Nodes.",
@@ -3912,7 +4160,7 @@ export const de = {
     },
     uninstall: {
       show: "Deinstallationsbefehl",
-      title: "{name} von der Maschine nehmen",
+      title: "CloudNet auf {name} deinstallieren",
       desc: "CloudNet und der Runner bleiben auf der Maschine, bis du sie dort deinstallierst. Führe dort einen dieser Befehle als root aus.",
       keep: "CloudNet und den Runner entfernen; die Daten von CloudNet und die Backups bleiben, nur für root lesbar",
       purge: "Dasselbe, und auch die Daten von CloudNet und die Backups löschen",
@@ -3974,9 +4222,10 @@ export const de = {
     remove: {
       title: "Netzwerk löschen",
       desc: "Löscht das Netzwerk mit seinen Mitgliedern aus dem Panel. Was auf den Maschinen liegt, bleibt dort, bis du es deinstallierst.",
-      ownerOnly: "Nur der Besitzer des Netzwerks kann es löschen.",
+      ownerOnly: "Nur der Eigentümer des Netzwerks kann es löschen.",
       loadFailed: "Was dem Löschen des Netzwerks im Weg steht, konnte nicht geladen werden.",
-      inTheWay: "Diese Nodes sind noch im Netzwerk. Widerrufe sie zuerst im Tab „Nodes“:",
+      inTheWay: "Diese Nodes sind noch im Netzwerk. Sperre sie zuerst im Tab Nodes:",
+      inTheWayAsk: "Diese Nodes sind noch im Netzwerk. Bitte jemanden mit der Node-Berechtigung, sie zuerst zu sperren:",
       active: "angemeldet",
       pending: "wartet auf seine Installation",
       toNodes: "Zu den Nodes",
@@ -4010,8 +4259,8 @@ export const de = {
       updateByHand: "Dieser Runner ist zu alt, um sich selbst zu aktualisieren. Führe den Installationsbefehl mit --update auf dem Node aus.",
       runnerTooNew: "Der Runner auf diesem Node ist neuer als dieses Panel. Aktualisiere zuerst das Panel.",
       runnerCurrent: "Der Runner auf diesem Node ist schon aktuell.",
-      ownerOnly: "Nur der Besitzer des Netzwerks kann es löschen.",
-      networkHasNodes: "In diesem Netzwerk sind noch Nodes. Widerrufe sie zuerst.",
+      ownerOnly: "Nur der Eigentümer des Netzwerks kann es löschen.",
+      networkHasNodes: "In diesem Netzwerk sind noch Nodes. Sperre sie zuerst.",
       confirmName: "Das ist nicht der Name des Netzwerks.",
     },
   },

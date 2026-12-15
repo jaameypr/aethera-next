@@ -40,7 +40,15 @@ export function NodeRemoveDialog({
   node,
   onClose,
 }: {
-  node: { id: string; name: string; role?: "servers" | "cloudnet"; state?: string; online?: boolean } | null;
+  node: {
+    id: string;
+    name: string;
+    role?: "servers" | "cloudnet";
+    state?: string;
+    online?: boolean;
+    /** It runs on the panel's own machine (#64). */
+    local?: object | null;
+  } | null;
   onClose: (changed: boolean) => void;
 }) {
   const { t } = useLocale();
@@ -137,7 +145,8 @@ export function NodeRemoveDialog({
               </p>
             )}
             {failed && <p className="text-sm text-destructive">{t("admin.nodes.errors.load")}</p>}
-            {node?.role === "cloudnet" && node.state !== "pending" && (
+            {node?.local && <p className="text-sm text-muted-foreground">{t("nodes.local.leaves")}</p>}
+            {node?.role === "cloudnet" && !node.local && node.state !== "pending" && (
               <CloudnetResidue node={node} onClosingChange={setClosingPorts} />
             )}
             {holds && (
@@ -145,10 +154,12 @@ export function NodeRemoveDialog({
                 <p className="flex items-start gap-2 text-foreground">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
                   <span>
-                    {t("admin.nodes.removal.left", {
-                      servers: String(left?.servers ?? 0),
-                      backups: String(left?.backups ?? 0),
-                    })}
+                    {node?.role === "cloudnet"
+                      ? t("networkBackups.leaving", { count: left?.backups ?? 0 })
+                      : t("admin.nodes.removal.left", {
+                          servers: String(left?.servers ?? 0),
+                          backups: String(left?.backups ?? 0),
+                        })}
                   </span>
                 </p>
                 <div className="flex items-start gap-2">
@@ -158,7 +169,7 @@ export function NodeRemoveDialog({
                     onCheckedChange={(v) => setLeaveData(v === true)}
                   />
                   <Label htmlFor="node-remove-leave-data" className="text-sm font-normal leading-snug">
-                    {t("admin.nodes.removal.leaveData")}
+                    {t(node?.role === "cloudnet" ? "networkBackups.leave" : "admin.nodes.removal.leaveData")}
                   </Label>
                 </div>
               </div>

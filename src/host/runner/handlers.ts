@@ -13,6 +13,7 @@ import type {
   Host,
   LogEntry,
   LogLine,
+  PortCheckOptions,
   StreamHandle,
 } from "../types";
 import { takeAnnouncement } from "./announce";
@@ -96,6 +97,8 @@ function stream(value: unknown): string {
   return value;
 }
 
+const SERVER_ID = /^[a-f0-9]{24}$/;
+
 const TRANSFER_ID = /^[A-Za-z0-9_-]{22}$/;
 
 function transfer(value: unknown): string {
@@ -137,30 +140,6 @@ function atMost(source: ReadableStream<Uint8Array>, limit: number): ReadableStre
       return reader.cancel(reason);
     },
   });
-}
-
-/** All of a stream, at most `max` bytes. */
-async function whole(source: ReadableStream<Uint8Array>, max: number): Promise<Uint8Array> {
-  const parts: Uint8Array[] = [];
-  let total = 0;
-  const reader = source.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > max) {
-      await reader.cancel().catch(() => {});
-      throw new HostError("TOO_LARGE", "More than may be taken at once");
-    }
-    parts.push(value);
-  }
-  const out = new Uint8Array(total);
-  let at = 0;
-  for (const part of parts) {
-    out.set(part, at);
-    at += part.byteLength;
-  }
-  return out;
 }
 
 /**
@@ -401,10 +380,11 @@ export function createHandlers(ctx: {
     },
 
     "ports.check": async (a) => {
-      const o = args(a, ["port"], ["ignoreContainerId", "quick"]);
-      const options: { ignoreContainerId?: string; quick?: boolean } = {};
+      const o = args(a, ["port"], ["ignoreContainerId", "quick", "protocol"]);
+      const options: PortCheckOptions = {};
       if (o.ignoreContainerId !== undefined) options.ignoreContainerId = o.ignoreContainerId as string;
       if (o.quick !== undefined) options.quick = o.quick as boolean;
+      if (o.protocol !== undefined) options.protocol = o.protocol as PortCheckOptions["protocol"];
       return host.ports.check(o.port as number, options);
     },
 
@@ -508,6 +488,11 @@ export function createHandlers(ctx: {
       args(a, []);
       return ctx.jobs?.list() ?? { restores: [], creates: [] };
     },
+    "backups.progress": async (a) => {
+      const { serverId } = args(a, ["serverId"]);
+      if (typeof serverId !== "string" || !SERVER_ID.test(serverId)) refuse("Not a server id");
+      return ctx.jobs?.restoreProgress(serverId) ?? null;
+    },
     "backups.runJob": async (a) => {
       const o = args(a, ["job", "stream"]);
       const id = stream(o.stream);
@@ -594,10 +579,10 @@ export function createHandlers(ctx: {
       const id = transfer(o.transfer);
       // What it is to be, before anything of it arrives; and no more than the panel takes.
       checkAddonUpload(o.kind, o.filename);
-      const bytes = await receiving(id, { maxBytes: ADDON_MAX_BYTES, ...size(o.size) }, (stream) =>
-        whole(stream, ADDON_MAX_BYTES),
+      // Written to a new file and put in place once all of it arrived whole.
+      return receiving(id, { maxBytes: ADDON_MAX_BYTES, ...size(o.size) }, (stream) =>
+        host.addons.uploadStream(o.server as never, o.kind as never, o.filename as string, stream),
       );
-      return host.addons.upload(o.server as never, o.kind as never, o.filename as string, bytes);
     },
     "addons.remove": async (a) => {
       const o = args(a, ["server", "kind", "filename"]);

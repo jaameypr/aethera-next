@@ -271,6 +271,33 @@ describe("the CloudNet runner's orders", () => {
     ]);
   });
 
+  it("on the panel's own machine open and close nothing, and never ask the helper to", async () => {
+    config = { ...config, proxyPort: 44950, local: { servicePorts: [44955, 45954], memoryMaxMb: 4096, proxyAddress: null } };
+    const { helper } = fakeHelper({ ok: true, ports: LIST });
+    const { h } = await handlers({ helper });
+    for (const port of [25570, 1410, 44950]) {
+      for (const order of ["cloudnet.openPort", "cloudnet.closePort"] as const) {
+        const refused = await h[order]!({ port, proto: "tcp" }).catch((e: unknown) => e);
+        expect(answerError(refused).code, `${order} ${port}`).toBe("FIREWALL_NOT_OURS");
+      }
+    }
+    expect(helper).not.toHaveBeenCalled();
+    const list = ORDER_RESULTS["cloudnet.ports"](await h["cloudnet.ports"]!({})) as PortList;
+    expect(list.local).toMatchObject({ proxyPort: 44950, servicePorts: [44955, 45954], proxyAddress: null });
+    // The helper's own refusal keeps its code too.
+    const { h: other } = await handlers({ helper: fakeHelper({ ok: false, code: "FIREWALL_NOT_OURS", message: "no" }).helper });
+    const err = await other["cloudnet.ports"]!({}).catch((e: unknown) => e);
+    expect(answerError(err)).toEqual({ code: "FIREWALL_NOT_OURS", message: "no" });
+  });
+
+  it("name the rules around CloudNet with the machine's metrics, on the panel's own machine alone", async () => {
+    config = { ...config, cloudnetDir: os.tmpdir() };
+    const asked = async () => ORDER_RESULTS["cloudnet.hostMetrics"](await (await handlers({})).h["cloudnet.hostMetrics"]!({}));
+    expect(await asked()).not.toHaveProperty("walls");
+    config = { ...config, proxyPort: 44950, local: { servicePorts: [44955, 45954], memoryMaxMb: 4096, proxyAddress: null } };
+    expect(await asked()).toMatchObject({ walls: { state: "unknown", lostAt: null } });
+  });
+
   it("restart CloudNet through the helper", async () => {
     const { helper, asked } = fakeHelper({ ok: true, state: "restarting" });
     const { h } = await handlers({ helper });

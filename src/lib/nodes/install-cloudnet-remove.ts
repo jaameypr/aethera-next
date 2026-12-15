@@ -199,6 +199,9 @@ cn_ufw_back() {
 cn_remove_more() {
   cn_more_left=
   cn_wireguard_off
+  # Next to the panel: the rights on its folders, the rules and the drop-ins.
+  # After the cluster's interface: nothing comes in on it without those rules.
+  [ -z "$cn_is_local" ] || cl_undo
 }
 
 # The cluster's WireGuard: its interface, and the route that keeps its range
@@ -223,7 +226,7 @@ cn_keep() {
     cn_not_kept="$cn_not_kept $1"
   # A folder of that name too, which CloudNet's user may have made.
   rm -rf "$1/$CN_KEPT_NOTE"
-  (set -C && printf '%s\\n' "The CloudNet node of Aethera on this machine was removed on $(date -u +%Y-%m-%dT%H:%M:%SZ)." \\
+  (umask 077 && set -C && printf '%s\\n' "The CloudNet node of Aethera on this machine was removed on $(date -u +%Y-%m-%dT%H:%M:%SZ)." \\
     "This folder was kept: $2" "Only root can read it. Delete it when you do not need it any more: rm -rf $1" > "$1/$CN_KEPT_NOTE") 2>/dev/null ||
     cn_not_kept="$cn_not_kept $1/$CN_KEPT_NOTE"
 }
@@ -232,7 +235,9 @@ cn_uninstall() {
   [ "$(id -u)" = 0 ] || fail "Run this as root (sudo)."
   cn_is_local=
   if cn_marked_local; then cn_is_local=1; fi
-  if [ -z "$cn_is_local" ] && command -v docker >/dev/null 2>&1 && panel_machine 2>/dev/null; then
+  # Data an uninstall kept here says that a node was next to the panel.
+  if [ -z "$cn_is_local" ] && ! cn_is_kept "$CN_DIR" && ! cn_is_kept "$CN_BACKUPS" &&
+    command -v docker >/dev/null 2>&1 && panel_machine 2>/dev/null; then
     fail "This is the panel's machine, and no CloudNet install marked it as a node. Nothing was removed."
   fi
   for cn_path in "$CN_ETC" "$CN_STATE" "$CN_HELPER_STATE" "\${CN_HELPER_STATE%/*}" "$CN_DIR" "$CN_BACKUPS"; do
@@ -320,6 +325,8 @@ cn_remove() {
     rm -f "$UNIT_DIR/$cn_unit_name" "$UNIT_DIR/multi-user.target.wants/$cn_unit_name" "$UNIT_DIR/sockets.target.wants/$cn_unit_name"
     rm -rf "$UNIT_DIR/$cn_unit_name.d"
   done
+  # systemd leaves a socket it stopped listening on.
+  rm -f "$CN_HELPER_SOCKET" "$CN_FILES_SOCKET"
   systemctl daemon-reload >/dev/null 2>&1
   systemctl reset-failed $CN_UNITS >/dev/null 2>&1
 
@@ -354,7 +361,11 @@ cn_remove() {
   [ -z "$cn_left" ] ||
     fail "Not everything could be removed: $cn_left. Run this again, or remove it by hand, with $CN_ETC last."
   rm -rf "$CN_ETC"
-  say "What apt installed stays (Java, ufw and the rest), and Adoptium's apt source."
+  if [ -n "$cn_is_local" ]; then
+    say "What apt installed stays (Java and the rest), and Adoptium's apt source. The panel and its containers are as they were."
+  else
+    say "What apt installed stays (Java, ufw and the rest), and Adoptium's apt source."
+  fi
   cn_data_here
   if [ -n "$PURGE" ]; then
     say "Done: the CloudNet node and its data are removed from this machine."

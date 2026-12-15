@@ -82,7 +82,7 @@ export function takesCommands(service: Pick<SaidService, "phase" | "startedAt">)
   return service.phase !== "stopped" && service.startedAt !== null;
 }
 
-/** The last lines of a service's console, oldest first, as it wrote them (CloudNet keeps 65 by default, and drops their colours). */
+/** The last lines of a service's console, oldest first, as it wrote them (CloudNet keeps SERVICE_LOG_LINES, set at the install, and drops their colours). */
 export async function serviceLogLines(nodeId: string, uniqueId: string): Promise<string[]> {
   return linesOf(await ask(nodeId, get(servicePath(uniqueId, "logLines")))).slice(-CONSOLE_LINES_MAX);
 }

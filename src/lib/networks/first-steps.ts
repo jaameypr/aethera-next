@@ -1,4 +1,5 @@
 import { PUBLIC_ADDRESS_NAME } from "@/host/protocol/cloudnet";
+import { LOCAL_PROXY_PORT_DEFAULT } from "@/host/rules/local-node";
 
 /**
  * The console commands that make a network's first proxy and first lobby, in
@@ -55,3 +56,11 @@ export type FirstStep = (typeof FIRST_STEPS)[number]["steps"][number]["id"];
 
 /** For a node whose proxy port is not Minecraft's own (the install's --proxy-port): Velocity and BungeeCord start at 25565. */
 export const PROXY_PORT_COMMAND = "tasks task Proxy set startPort <port>";
+
+/** Where the only node is on the panel's own machine (#64): the port the panel's router looks for the proxy at, unless the install was given another. */
+export const LOCAL_PROXY_PORT_COMMAND = `tasks task Proxy set startPort ${LOCAL_PROXY_PORT_DEFAULT}`;
+
+/** Whether a network runs on the panel's own machine alone: with another node, players come in through the proxy there. */
+export function onlyOnPanelMachine(nodes: readonly { local: boolean }[]): boolean {
+  return nodes.length > 0 && nodes.every((node) => node.local);
+}

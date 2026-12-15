@@ -19,6 +19,7 @@ import {
 } from "@/components/ui/dialog";
 import { Card, CardContent } from "@/components/ui/card";
 import { PermissionListEditor } from "./permission-list-editor";
+import { OwnLossWarning, rolesByName } from "./own-loss-warning";
 import { ImportLimitCard, ImportTotalLine, type ImportsView } from "./import-limit-card";
 import {
   createUserAction,
@@ -42,6 +43,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 import type { AdminUserResponse, AdminRoleResponse, PermissionEntry } from "@/lib/api/types";
 import { accessRefusalText, isAccessRefusal } from "@/lib/access-refusals";
+import { heldWith } from "@/lib/grant-rules";
 
 /** First two initials from a username, e.g. "john.doe" -> "JD". */
 function initialsOf(name: string): string {
@@ -61,9 +63,9 @@ interface AdminUsersPanelProps {
   /**
    * What the server lets the user do here (see adminOffer): their own id
    * (no enabling or disabling it), the users they may change, the roles they
-   * may give. Everything, if absent.
+   * may give, and whether they alone hold everything. Everything, if absent.
    */
-  offer?: { selfId: string; users: string[]; givableRoles: string[] };
+  offer?: { selfId: string; users: string[]; givableRoles: string[]; onlySuperadmin?: boolean };
 }
 
 export function AdminUsersPanel({ initialUsers, roles, imports, offer }: AdminUsersPanelProps) {
@@ -512,6 +514,13 @@ export function AdminUsersPanel({ initialUsers, roles, imports, offer }: AdminUs
               permissions={editPermissions}
               onChange={setEditPermissions}
             />
+            {editUser && isSelf(editUser) && (
+              <OwnLossWarning
+                before={heldWith(editUser.permissions, editUser.roles, rolesByName(roles))}
+                after={heldWith(editPermissions, editRoles, rolesByName(roles))}
+                onlySuperadmin={offer?.onlySuperadmin ?? false}
+              />
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditUser(null)}>

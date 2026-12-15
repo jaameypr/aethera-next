@@ -17,6 +17,7 @@ import {
 import { EmptyState } from "@/components/ui/empty-state";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { CloudnetResidue } from "@/components/admin/cloudnet-residue";
+import { LocalNodeBadge } from "@/components/admin/local-node-badge";
 import { NodePortsDialog } from "@/components/admin/node-ports-dialog";
 import { RunnerBadge, RunnerNote, RunnerUpdateButton, type RunnerNode, type RunnerSupportView } from "@/components/admin/node-runner";
 import { useLocale } from "@/context/locale-context";
@@ -25,6 +26,7 @@ import { cn } from "@/lib/utils";
 import { AddNetworkNodeDialog } from "./add-network-node-dialog";
 import { networkErrorText } from "./error-text";
 import { SetupProblemText } from "./install-command";
+import { LocalNodeCard } from "./local-node-card";
 import { ConnectNodeDialog, NodeEndpointDialog, RemoveNodeDialog, StandaloneDialog } from "./network-cluster-dialogs";
 import { NetworkCloudnetCard, type CloudnetView } from "./network-cloudnet-card";
 import { NetworkClusterStatus } from "./network-cluster-status";
@@ -38,6 +40,8 @@ interface NetworkNodeView {
   state: "pending" | "active" | "revoked" | "removed";
   online: boolean;
   cloudnetVersion: string | null;
+  /** It runs on the panel's own machine (#64). */
+  local?: boolean;
 }
 
 interface RunnerView {
@@ -51,6 +55,8 @@ interface NodesAnswer {
   nodes: NetworkNodeView[];
   canManage: boolean;
   setup: CloudnetSetupView;
+  /** Whether a CloudNet node may still be added on the panel's own machine; only for who may add one. */
+  localPlace?: "free" | "taken";
   /** The network's CloudNet version, and its update. */
   cloudnet?: CloudnetView;
   /** What each active node's runner needs, by node id, and how one is updated by hand; null for who may not manage nodes. */
@@ -85,7 +91,7 @@ function runnerNode(node: NetworkNodeView, runner: RunnerView | undefined): Runn
  * else those controls are not drawn. The server decides on every call all
  * the same.
  */
-export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
+export function NetworkNodesPanel({ networkKey, canUseTemplates = false }: { networkKey: string; canUseTemplates?: boolean }) {
   const { t } = useLocale();
   const router = useRouter();
   // The loader must not change with the router object, or it would load again at every render.
@@ -233,11 +239,19 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
         </p>
       )}
 
+      {!data && !failed && (
+        <p role="status" className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden />
+          {t("networks.nodes.loading")}
+        </p>
+      )}
+
       {cluster.view && (
         <NetworkClusterStatus
           networkKey={networkKey}
           view={cluster.view}
           canManage={canManage}
+          canUseTemplates={canUseTemplates}
           onChanged={clusterChanged}
           onStandalone={(node) => setClusterDialog({ kind: "standalone", id: node.id })}
         />
@@ -270,7 +284,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
         {data?.nodes.map((node) => {
           const place = cluster.view?.nodes.find((one) => one.id === node.id);
           return (
-          <Card key={node.id} data-testid="network-node-row" className={cn(node.state === "revoked" && "opacity-60")}>
+          <Card key={node.id} data-testid="network-node-row" className={cn(node.state === "revoked" && "border-dashed bg-muted/50 grayscale")}>
             <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-2 p-4">
               <div
                 className={cn(
@@ -296,7 +310,8 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                   ) : (
                     <StatusBadge variant="disabled">{t("networks.nodes.offline")}</StatusBadge>
                   )}
-                  {place && node.state !== "pending" && (several || place.link !== "alone") && (
+                  {node.local && <LocalNodeBadge />}
+                  {place && node.state !== "pending" && (place.link !== "alone" || (several && node.state === "active")) && (
                     <StatusBadge hideDot variant={place.link === "connected" ? "enabled" : place.link === "apart" ? "stopped" : "default"}>
                       {t(`networkCluster.link.${place.link}`)}
                     </StatusBadge>
@@ -325,7 +340,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                   <p className="text-sm text-muted-foreground">{t("networkCluster.address", { address: place.address })}</p>
                 )}
               </div>
-              <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+              <div className="flex w-full flex-wrap items-center justify-end gap-1 sm:ml-auto sm:w-auto">
                 {canManage && place?.canConnect && (
                   <Button
                     variant="outline"
@@ -434,12 +449,17 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
         })}
       </div>
 
+      {data?.nodes.some((node) => node.local && node.state === "active") && (
+        <LocalNodeCard networkKey={networkKey} clustered={cluster.view?.clustered === true} />
+      )}
+
       {canManage && (
         <>
           <AddNetworkNodeDialog
             networkKey={networkKey}
             open={adding !== null}
             fixedName={adding?.fixedName}
+            localPlace={data?.localPlace}
             onAdded={() => void load(true)}
             onClose={(changed) => {
               setAdding(null);
@@ -488,8 +508,9 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                 </DialogTitle>
                 <DialogDescription>{t("networks.nodes.revokeDesc")}</DialogDescription>
               </DialogHeader>
+              {revoking?.local && <p className="text-sm text-muted-foreground">{t("nodes.local.leaves")}</p>}
               {revoking && several && <p className="text-sm text-muted-foreground">{t("networkCluster.stillIn.note")}</p>}
-              {revoking && (
+              {revoking && !revoking.local && (
                 <CloudnetResidue node={revoking} portsUrl={`/api/networks/${networkKey}/nodes/${revoking.id}/ports`} />
               )}
               {armed && (

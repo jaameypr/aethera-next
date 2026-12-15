@@ -1,9 +1,13 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { link, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { chmod, link, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
 import net from "node:net";
 import path from "node:path";
+import { PassThrough, Readable } from "node:stream";
 import { FilesClient } from "@/host/cloudnet/files/client";
+import { Incoming, line, sendBody } from "@/host/cloudnet/files/frames";
+import { runFilesHelper } from "@/host/cloudnet/files/main";
+import { FOLDER_LIST_MAX } from "@/host/protocol/cloudnet-files";
 import { filesStand, gathered, pieces, type FilesStand } from "./cloudnet-files-stand";
 
 // The files helper of a CloudNet node: it does all work on the files of a
@@ -62,6 +66,23 @@ describe("the files of a static service", () => {
     await client.remove(S, ["empty"]);
     expect(await readdir(stand.folder)).toEqual(["plugins"]);
   });
+
+  // Only a system with modes can keep CloudNet's user from a file, and root is kept from none.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "are said to be gone in part where a folder could not be removed whole",
+    async () => {
+      await mkdir(at("world", "region"), { recursive: true });
+      await writeFile(at("world", "region", "r.0.0.mca"), "x");
+      await chmod(at("world", "region"), 0o500);
+      try {
+        await expect(client.remove(S, ["world"])).rejects.toMatchObject(refused("NOT_ALL_REMOVED"));
+        // One file is there or gone: nothing of it can be left.
+        await expect(client.remove(S, ["world", "region", "r.0.0.mca"])).rejects.not.toMatchObject(refused("NOT_ALL_REMOVED"));
+      } finally {
+        await chmod(at("world", "region"), 0o700);
+      }
+    },
+  );
 
   it("arrive in one piece, however large", async () => {
     const big = Buffer.alloc(3 * 1024 * 1024 + 5, "abc");
@@ -201,6 +222,170 @@ describe("who asks", () => {
   });
 });
 
+describe("the helper's answer", () => {
+  /** A helper a plugin has taken over: it answers every request with `line`. */
+  async function answering<T>(line: string, ask: (client: FilesClient) => Promise<T>): Promise<T> {
+    const name = `aethera-taken-${randomBytes(6).toString("hex")}`;
+    const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\${name}` : path.join(stand.root, "t");
+    const server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => socket.write(`${line}\n`));
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    try {
+      return await ask(new FilesClient({ socketPath }));
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+  const listed = (entries: string) => `{"ok":true,"entries":${entries},"truncated":false}`;
+
+  it("takes the largest list there is, its names as long as they go", async () => {
+    const name = (i: number) => `${String(i).padStart(4, "0")}${'"'.repeat(251)}`;
+    const entries = Array.from({ length: FOLDER_LIST_MAX }, (_, i) => ({ name: name(i), kind: "file", size: Number.MAX_SAFE_INTEGER, modifiedAt: 1_700_000_000_000 }));
+    const { entries: got } = await answering(listed(JSON.stringify(entries)), (c) => c.list(S, []));
+    expect(got).toHaveLength(FOLDER_LIST_MAX);
+  });
+
+  // Small on the wire, and many times that once it is parsed.
+  it.each([
+    ["lists in lists", `${"[".repeat(1_000_000)}${"]".repeat(1_000_000)}`],
+    ["empty lists", `[${"[],".repeat(800_000)}[]]`],
+    ["empty objects", `[${"{},".repeat(800_000)}{}]`],
+  ])("is not parsed when it is made of %s", async (_what, entries) => {
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      await expect(answering(listed(entries), (c) => c.list(S, []))).rejects.toMatchObject(refused("HELPER_UNREACHABLE"));
+      expect(parse.mock.calls.filter(([text]) => text.length > 100_000)).toEqual([]);
+    } finally {
+      parse.mockRestore();
+    }
+  });
+
+  it("may be long for a list only", async () => {
+    const long = `{"ok":true,"processes":0,"x":"${"x".repeat(100_000)}"}`;
+    await expect(answering(long, (c) => c.working(S))).rejects.toMatchObject(refused("HELPER_UNREACHABLE"));
+    expect(await answering(long.replace(/x{10,}/, "x"), (c) => c.working(S))).toBe(0);
+  });
+
+  it("is asked for two lists at a time, and for the next also after one that failed", async () => {
+    const name = `aethera-slow-${randomBytes(6).toString("hex")}`;
+    const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\${name}` : path.join(stand.root, "t");
+    const asked: net.Socket[] = [];
+    const server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => asked.push(socket));
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    try {
+      const slow = new FilesClient({ socketPath });
+      const all = Array.from({ length: 4 }, () => slow.list(S, []).then((l) => l.entries.length, (err: { code: string }) => err.code));
+      for (const [i, there] of [2, 3, 4, 4].entries()) {
+        await vi.waitFor(() => expect(asked).toHaveLength(there));
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(asked).toHaveLength(there);
+        asked[i].end(i === 0 ? "no answer\n" : `${listed("[]")}\n`);
+      }
+      expect(await Promise.all(all)).toEqual(["HELPER_UNREACHABLE", 0, 0, 0]);
+    } finally {
+      for (const socket of asked) socket.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("is the same in however many pieces it comes, and what comes after it is kept", async () => {
+    const pieces = ["{\"a\":\"\u00e4", "b", "c\"}\nrest", " of it\n", "too long"].map((text) => Buffer.from(text));
+    // A letter of two bytes in two pieces.
+    const incoming = new Incoming(Readable.from([pieces[0].subarray(0, 7), pieces[0].subarray(7), ...pieces.slice(1)]), 1000);
+    expect(await incoming.line(100)).toBe('{"a":"\u00e4bc"}');
+    expect(await incoming.line(11)).toBe("rest of it");
+    await expect(incoming.line(7)).rejects.toThrow("A line of more than 7 bytes");
+  });
+});
+
+describe("a helper that hangs", () => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  /** Something in the helper's place, which a plugin can stop: it is the same user. */
+  async function inItsPlace(answer: (socket: net.Socket) => void | Promise<void>) {
+    const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\aethera-hangs-${process.pid}` : path.join(stand.outside, "s");
+    const server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => void answer(socket));
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    return {
+      client: new FilesClient({ socketPath, silenceMaxMs: 60 }),
+      close: () => new Promise((resolve) => server.close(resolve)),
+    };
+  }
+
+  it("is noticed by its silence, before it answers and in the middle of a file", async () => {
+    const dead = await inItsPlace(() => {});
+    await expect(dead.client.measure(S)).rejects.toMatchObject(refused("HELPER_UNREACHABLE"));
+    await dead.close();
+    const half = await inItsPlace((socket) => void socket.write(Buffer.concat([Buffer.from(line({ ok: true, size: 9 })), Buffer.from([0, 0, 0, 9, 65])])));
+    const { bytes, close } = await half.client.read(S, ["a"]);
+    await expect(gathered(bytes)).rejects.toMatchObject(refused("HELPER_UNREACHABLE"));
+    close();
+    await half.close();
+  });
+
+  it("is not one that says it is still at work, however long that takes", async () => {
+    const slow = await inItsPlace(async (socket) => {
+      for (let i = 0; i < 12; i++) {
+        socket.write(line({ alive: true }));
+        await wait(15);
+      }
+      socket.write(line({ ok: true, entries: 1, bytes: 2 }));
+    });
+    expect(await slow.client.measure(S)).toEqual({ entries: 1, bytes: 2 });
+    await slow.close();
+  });
+
+  it("says so itself while it is at work, and then says nothing in between any more", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let said = "";
+    output.on("data", (chunk: Buffer) => (said += chunk.toString("latin1")));
+    input.write(`${JSON.stringify({ op: "list", service: S, path: "" })}\n`);
+    await runFilesHelper({
+      input,
+      output,
+      admit: async () => null,
+      root: async () => {
+        await wait(60);
+        return stand.root;
+      },
+      log: () => {},
+      aliveMs: 10,
+    });
+    const lines = said.trim().split("\n");
+    expect(lines.length).toBeGreaterThan(2);
+    expect(lines.slice(0, -1).every((one) => one === '{"alive":true}')).toBe(true);
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ ok: true, entries: [] });
+  });
+
+  it("says so between two pieces of a body, which stays what it is", async () => {
+    const through = new PassThrough();
+    const incoming = new Incoming(through, 60);
+    const slow = async function* () {
+      yield Buffer.from("one ");
+      await wait(150);
+      yield Buffer.from("two");
+      return { skipped: 4 };
+    };
+    const sent = sendBody(through, slow(), () => ({ code: "x", message: "" }), 10);
+    const parts: Buffer[] = [];
+    const body = incoming.body();
+    let next = await body.next();
+    for (; !next.done; next = await body.next()) parts.push(next.value);
+    await sent;
+    expect(Buffer.concat(parts).toString()).toBe("one two");
+    expect(next.value).toMatchObject({ ok: true, skipped: 4 });
+  });
+});
+
 describe("a restore's folders", () => {
   const B = "0123456789abcdef01234567";
   const limits = { entries: 100, bytes: 1_000_000 };
@@ -229,6 +414,41 @@ describe("a restore's folders", () => {
     expect(await readFile(at("world", "region", "r.0.0.mca"), "utf-8")).toBe("new world");
     expect((await readdir(stand.folder)).sort()).toEqual([".wrapper", "since.txt", "world"]);
     await client.settle(S, B);
+    await client.clear();
+    expect(await readdir(stand.services)).toEqual([S]);
+  });
+
+  it("are none of the service's once it is settled, whatever is in them, and go for good", async () => {
+    await writeFile(at("a"), "a");
+    const tar = await packed();
+    const deep = at("plugins", ...Array.from({ length: 130 }, () => "d"));
+    await mkdir(deep, { recursive: true });
+    await writeFile(path.join(deep, "x"), "x");
+    await mkdir(at("shut", "below"), { recursive: true });
+    await writeFile(at("shut", "below", "x"), "x");
+    await writeFile(path.join(stand.outside, "kept"), "x");
+    await symlink(stand.outside, at("shut", "linked"), "dir");
+    await chmod(at("shut", "below"), 0o500);
+    await chmod(at("shut"), 0o000);
+    await client.unpack(S, B, limits, pieces(tar));
+    await client.swap(S, B);
+    await client.settle(S, B);
+    const names = await readdir(stand.services);
+    expect(names.filter((name) => name !== S)).toEqual([expect.stringMatching(/^\.aethera-left-/)]);
+    await client.clear();
+    expect(await readdir(stand.services)).toEqual([S]);
+    expect(await readdir(stand.outside)).toContain("kept");
+  });
+
+  it("are the service's own again where the swap never ended, though CloudNet made one in its place", async () => {
+    await writeFile(at("a"), "the world");
+    await client.unpack(S, B, limits, pieces(await packed()));
+    await rename(stand.folder, path.join(stand.services, `.aethera-old-${B}`));
+    await mkdir(stand.folder);
+    await writeFile(at("eula.txt"), "fresh");
+    await client.settle(S, B);
+    expect(await readdir(stand.folder)).toEqual(["a"]);
+    await client.clear();
     expect(await readdir(stand.services)).toEqual([S]);
   });
 
@@ -237,7 +457,9 @@ describe("a restore's folders", () => {
     await client.unpack(S, B, limits, pieces(await packed()));
     // Between the two renames.
     await rename(stand.folder, path.join(stand.services, `.aethera-old-${B}`));
+    expect(await client.working(S)).toBe(0);
     await client.settle(S, B);
+    await client.clear();
     expect(await readdir(stand.services)).toEqual([S]);
     expect(await readFile(at("a"), "utf-8")).toBe("a");
   });
@@ -256,9 +478,9 @@ describe("what a service's folder holds", () => {
     await symlink(stand.outside, at("linked"), "dir");
     await mkdir(at("world"));
     await writeFile(at("world", "a"), Buffer.alloc(100));
-    const measured = await client.measure(S);
-    expect(measured).toMatchObject({ entries: 2, bytes: 100 });
-    expect(measured.free).toBeGreaterThan(0);
+    expect(await client.measure(S)).toEqual({ entries: 2, bytes: 100 });
+    expect(await client.free(S)).toBeGreaterThan(0);
+    await expect(client.free("Nope-1")).rejects.toMatchObject(refused("NOT_FOUND"));
   });
 
   it("is packed without links, and says how much it left out", async () => {
@@ -274,6 +496,6 @@ describe("what a service's folder holds", () => {
         break;
       }
     }
-    expect(end).toMatchObject({ entries: 2, bytes: 2, skipped: 1 });
+    expect(end).toMatchObject({ entries: 2, bytes: 2, skipped: 1, cut: 0 });
   });
 });

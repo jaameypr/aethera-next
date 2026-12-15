@@ -19,6 +19,8 @@ import {
   type BackupPlace,
 } from "@/lib/hosts";
 import { HostError } from "@/host/errors";
+import { RESTORE_NO_ROOM_TEXT } from "@/host/rules/restore-room";
+import { NO_DISK_ROOM, NODE_NO_DISK_ROOM } from "@/host/rules/room-figures";
 import { assertArchiveUnchanged, checksumOf, copyForRestore } from "@/lib/services/backup-copy";
 import { isSha256Hex } from "@/lib/utils/backup-checksum";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
@@ -52,6 +54,11 @@ function messageOf(err: unknown): string {
 /** Whether a failure is the host's not being reachable (a node that is away). */
 function unreachable(err: unknown): boolean {
   return err instanceof HostError && err.code === "HOST_UNREACHABLE";
+}
+
+/** Whether a host refused something for want of room on its disk. */
+function noRoom(err: unknown): boolean {
+  return err instanceof HostError && (err.reason === NO_DISK_ROOM || err.reason === NODE_NO_DISK_ROOM);
 }
 
 const NODE_AWAY_COPYING =
@@ -232,6 +239,10 @@ async function runJobOnce(
       leftToNode = restoreSent;
       if (restoreSent) failure = NODE_AWAY_RESTORING;
       else if (workerPayload.from) failure = NODE_AWAY_COPYING;
+    } else if (type === "backup:restore" && !restoreSent && noRoom(err)) {
+      // The copy beside the server did not fit: to the user the same as a
+      // restore that does not, in the words the pages know.
+      failure = RESTORE_NO_ROOM_TEXT;
     }
     console.error(`[backup-runner] Job ${jobId} failed:`, failure);
     if (type === "backup:create" && !(await removePartialArchive(workerPayload)) && onNode) {
@@ -430,19 +441,20 @@ function sizeOf(value: unknown): number {
 }
 
 async function recordFailure(jobId: string, type: AsyncJobType, message: string): Promise<void> {
-  await AsyncJobModel.findOneAndUpdate(
-    { _id: jobId, status: { $in: ["pending", "running"] } },
-    { status: "error", message, error: message },
-  );
-
   // The backup a create job was making will not be finished by anyone: it
-  // must not keep the server's one slot for a running backup.
+  // must not keep the server's one slot for a running backup. Before the job:
+  // a page that follows it reads the backups once it has ended.
   if (type === "backup:create") {
     await BackupModel.updateOne(
       { jobId, status: { $in: ["pending", "in_progress"] } },
       { status: "failed", errorMessage: message },
     );
   }
+
+  await AsyncJobModel.findOneAndUpdate(
+    { _id: jobId, status: { $in: ["pending", "running"] } },
+    { status: "error", message, error: message },
+  );
 }
 
 /**

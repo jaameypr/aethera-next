@@ -22,6 +22,8 @@ type Proto = "tcp" | "udp";
 export interface PortListView {
   opened: { port: number; proto: Proto }[];
   fixed: { port: number; proto: Proto; reason: "ssh" | "proxy" }[];
+  /** The node on the panel's own machine: nothing is opened or closed there from the panel. */
+  local?: { proxyPort: number; servicePorts: [number, number]; proxyAddress: string | null; outside: number[] };
 }
 
 /** Ports the panel does not open on a CloudNet node: CloudNet's own and WireGuard's (and all below 1024). */
@@ -38,6 +40,7 @@ const ERROR_CODES = new Set([
   "HOST_UNREACHABLE",
   "WRONG_ROLE",
   "OPEN_OUTSIDE_PANEL",
+  "FIREWALL_NOT_OURS",
   "BUSY",
 ]);
 
@@ -62,6 +65,43 @@ export function portFailureText(body: Failure, t: TFunction, fallback: string): 
   if (body.outcome === "unknown") return t("admin.nodes.ports.errors.unknown");
   if (body.code && ERROR_CODES.has(body.code)) return t(`admin.nodes.ports.errors.${body.code}`);
   return body.error || fallback;
+}
+
+/** What CloudNet uses on the panel's own machine, whose firewall the panel leaves to its owner. */
+function LocalPorts({ local }: { local: NonNullable<PortListView["local"]> }) {
+  const { t } = useLocale();
+  const [from, to] = local.servicePorts;
+  const rows = [
+    [String(local.proxyPort), t("nodes.local.ports.proxy")],
+    [`${from}–${to}`, t("nodes.local.ports.services")],
+  ];
+  return (
+    <div className="space-y-3 text-sm">
+      <p>{t("nodes.local.ports.notOurs")}</p>
+      <ul className="divide-y divide-border rounded-md border border-border" aria-label={t("admin.nodes.ports.title")}>
+        {rows.map(([ports, text]) => (
+          <li key={ports} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2">
+            <span className="font-mono">{ports}</span>
+            <span className="text-muted-foreground">{text}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="text-muted-foreground">
+        {local.proxyAddress
+          ? t("nodes.local.ports.address", { address: `${local.proxyAddress}:${local.proxyPort}` })
+          : t("nodes.local.ports.noAddress")}
+      </p>
+      {local.outside.length > 0 && (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-foreground"
+        >
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
+          <span>{t("nodes.local.ports.outside", { ports: local.outside.join(", "), from, to })}</span>
+        </div>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -184,7 +224,9 @@ export function NodePortsDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{t("admin.nodes.ports.title")}</DialogTitle>
-          <DialogDescription>{t("admin.nodes.ports.description", { name: node?.name ?? "" })}</DialogDescription>
+          <DialogDescription>
+            {t(list?.local ? "nodes.local.ports.description" : "admin.nodes.ports.description", { name: node?.name ?? "" })}
+          </DialogDescription>
         </DialogHeader>
 
         {loading && !list && (
@@ -194,7 +236,8 @@ export function NodePortsDialog({
           </p>
         )}
 
-        {list && (
+        {list?.local && <LocalPorts local={list.local} />}
+        {list && !list.local && (
           <ul className="divide-y divide-border rounded-md border border-border text-sm" aria-label={t("admin.nodes.ports.title")}>
             {list.fixed.map((p) => (
               <li key={`f-${p.port}/${p.proto}`} className="flex items-center gap-3 px-3 py-2">
@@ -238,43 +281,45 @@ export function NodePortsDialog({
           </ul>
         )}
 
-        <form
-          className="flex flex-wrap items-end gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (busy === null) open();
-          }}
-        >
-          <div className="space-y-1.5">
-            <Label htmlFor="node-port">{t("admin.nodes.ports.port")}</Label>
-            <Input
-              id="node-port"
-              inputMode="numeric"
-              autoComplete="off"
-              className="w-32"
-              value={port}
-              maxLength={5}
-              placeholder="25570"
-              onChange={(e) => setPort(e.target.value)}
-            />
-          </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="node-port-proto">{t("admin.nodes.ports.proto")}</Label>
-            <select
-              id="node-port-proto"
-              className="h-10 rounded-md border border-input bg-card px-3 text-sm focus-visible:border-ring focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/25"
-              value={proto}
-              onChange={(e) => setProto(e.target.value === "udp" ? "udp" : "tcp")}
-            >
-              <option value="tcp">TCP</option>
-              <option value="udp">UDP</option>
-            </select>
-          </div>
-          <Button type="submit" disabled={busy !== null || !port.trim()}>
-            {busy?.startsWith("POST") ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Plus className="mr-1 h-4 w-4" />}
-            {t("admin.nodes.ports.add")}
-          </Button>
-        </form>
+        {!list?.local && (
+          <form
+            className="flex flex-wrap items-end gap-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (busy === null) open();
+            }}
+          >
+            <div className="space-y-1.5">
+              <Label htmlFor="node-port">{t("admin.nodes.ports.port")}</Label>
+              <Input
+                id="node-port"
+                inputMode="numeric"
+                autoComplete="off"
+                className="w-32"
+                value={port}
+                maxLength={5}
+                placeholder="25570"
+                onChange={(e) => setPort(e.target.value)}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="node-port-proto">{t("admin.nodes.ports.proto")}</Label>
+              <select
+                id="node-port-proto"
+                className="block h-10 rounded-md border border-input bg-card px-3 text-sm focus-visible:border-ring focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/25"
+                value={proto}
+                onChange={(e) => setProto(e.target.value === "udp" ? "udp" : "tcp")}
+              >
+                <option value="tcp">TCP</option>
+                <option value="udp">UDP</option>
+              </select>
+            </div>
+            <Button type="submit" disabled={busy !== null || !port.trim()}>
+              {busy?.startsWith("POST") ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Plus className="mr-1 h-4 w-4" />}
+              {t("admin.nodes.ports.add")}
+            </Button>
+          </form>
+        )}
         {checked && problem && <p className="text-sm text-destructive">{problem}</p>}
 
         {error && (

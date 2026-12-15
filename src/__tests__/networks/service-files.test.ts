@@ -243,6 +243,12 @@ describe("the files", () => {
     expect(await log()).toEqual([["NETWORK_FILE_DELETED", expect.objectContaining({ path: "world", result: "unknown" }), net.users.manager]]);
   });
 
+  it("a folder that could not be deleted whole is said to be gone in part, and its entry stays", async () => {
+    fake.now.fail = { on: "files.remove", error: new HostError("NOT_ALL_REMOVED", "The folder could not be removed whole") };
+    expect(await code(await call("files", "DELETE", { query: { path: "world" } }))).toEqual([409, "NOT_ALL_REMOVED"]);
+    expect(await log()).toEqual([["NETWORK_FILE_DELETED", expect.objectContaining({ path: "world", result: "partly" }), net.users.manager]]);
+  });
+
   it("a node that is away is told before anything is written down", async () => {
     fake.away = true;
     for (const [route, method, over] of EVERY.slice(1, 4)) {

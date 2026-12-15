@@ -13,6 +13,7 @@ import {
   type OrderEnvelope,
   type OrderType,
 } from "@/host/protocol/messages";
+import type { HostErrorDetail } from "@/host/errors";
 import { connectDB } from "@/lib/db/connection";
 import { NodeModel } from "@/lib/db/models/node";
 import { getPanelIdentity, reserveOrderIds } from "./identity";
@@ -107,6 +108,8 @@ export class OrderError extends Error {
     readonly code: string,
     /** For a failure the runner reported: its own message, as it gave it. */
     readonly detail?: string,
+    /** For one it refused: what the refusal names besides, from a runner that knows it. */
+    readonly refusal: HostErrorDetail = {},
   ) {
     super(message);
     this.name = "OrderError";
@@ -181,6 +184,8 @@ export function sendOrder(
         nodeId,
         generation: panel.generation,
         issuedAt: Date.now(),
+        // A runner that knows it says what a refusal names besides its code.
+        detail: true,
       };
       const sealFor = (session: string) => signOrder(panel.privateKey, { ...order, session });
       const timer = setTimeout(() => {
@@ -294,13 +299,8 @@ export function answerOrder(nodeId: string, answer: Answer): AnswerOutcome {
   clearTimeout(pending.timer);
 
   if (!answer.ok) {
-    pending.reject(
-      new OrderError(
-        `The node could not carry out the order: ${answer.error!.message}`,
-        answer.error!.code,
-        answer.error!.message,
-      ),
-    );
+    const { code, message, ...refusal } = answer.error!;
+    pending.reject(new OrderError(`The node could not carry out the order: ${message}`, code, message, refusal));
     return "taken";
   }
   try {

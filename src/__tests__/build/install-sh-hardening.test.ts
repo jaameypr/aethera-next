@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, statSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
@@ -436,6 +436,33 @@ describe.skipIf(!shell)("install.sh and server hardening", () => {
       expect(status, out).toBe(0);
       expect(definitions()).toEqual(["AETHERA_SERVER_HARDENING=false"]);
       expect(out).toMatch(/Server hardening turned off/);
+    });
+  });
+
+  describe("the .env's mode (it holds the panel's secrets)", () => {
+    const mode = () => statSync(path.join(target, ".env")).mode & 0o777;
+    // Whoever runs the installer has a wide umask: the .env is still the owner's alone.
+    const run022 = (args: string[] = []) => {
+      const res = spawnSync(where("setsid"), ["-w", "sh", "-c", 'umask 022; exec bash "$0" "$@"', SCRIPT, ...args], {
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: dir, STUB_DIR: dir, STUB_REPO: REPO, AETHERA_DIR: target, AETHERA_RAW_BASE: "https://files.test" } as unknown as NodeJS.ProcessEnv,
+        timeout: 60_000,
+      });
+      return { status: res.status, out: `${res.stdout}${res.stderr}` };
+    };
+
+    it("is 0600 when a new installation creates it, and after every key the installer sets", () => {
+      const { status, out } = run022();
+      expect(status, out).toBe(0);
+      expect(mode()).toBe(0o600);
+    });
+
+    it("is made 0600 on the next run when an older installer left it open, and stays so after keys are added", () => {
+      mkdirSync(target, { recursive: true });
+      writeFileSync(path.join(target, ".env"), "MONGO_USER=aethera\nMONGO_PASS=0123\nJWT_SECRET=abc\nAETHERA_TAG=old\n");
+      chmodSync(path.join(target, ".env"), 0o644);
+      const { status, out } = run022();
+      expect(status, out).toBe(0);
+      expect(mode()).toBe(0o600);
     });
   });
 });

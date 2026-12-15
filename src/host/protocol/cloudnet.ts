@@ -343,8 +343,8 @@ export function templateFileProblem(path: unknown): string | null {
 export const TEMPLATE_UPLOAD_MAX_BYTES = 1024 * 1024 * 1024;
 /** A file of a template, or a template as a zip: the most that is fetched. */
 export const TEMPLATE_DOWNLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024;
-/** The list of all files of a template, as CloudNet's JSON: about 70 000 of them. */
-export const TEMPLATE_LIST_MAX_BYTES = 16 * 1024 * 1024;
+/** The list of all files of a template, as CloudNet's JSON: what the largest the panel shows takes (FILE_TREE_MAX_ENTRIES). */
+export const TEMPLATE_LIST_MAX_BYTES = 10 * 1024 * 1024;
 
 const TEMPLATE = "\\/api\\/v3\\/template\\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}\\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}\\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}";
 /** The endpoint `rest` of any template, and nothing below it. */
@@ -422,7 +422,8 @@ const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
  * hold more than the panel's pages need:
  * passwords in environment variables and Java options, players' addresses.
  * module-rest has no narrower ones, so the runner takes that out before they
- * leave the node (leftOutOf).
+ * leave the node (leftOutOf), and what plugins say that the panel does not
+ * read (KEPT_PROPERTIES).
  *
  * What a template holds is code the node runs: changing it is
  * network.templates. Its files themselves go as bytes, by orders of their
@@ -436,10 +437,13 @@ const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
  * defence in depth, not a boundary, as this console is code execution as
  * `cloudnet` (isRestCommand says what it does not see).
  *
- * The three pairs of #59 that change something have their rules there too,
- * for their query as well: the lifecycle is one of SERVICE_TARGETS, a command
- * one line that serviceCommandProblem finds nothing wrong with, and a new
- * service nothing but the name of its task.
+ * The three pairs of #59 that change something have their rules there too:
+ * the lifecycle is one of SERVICE_TARGETS, a command one line that
+ * serviceCommandProblem finds nothing wrong with, and a new service nothing
+ * but the name of its task.
+ *
+ * A pair that changes something takes no query but the one its rule names
+ * (QUERY_RULES); without a rule, none.
  *
  * Never allowed, whatever a later feature wants (module-rest 0.5.1):
  *   - auth*, user*, module/cloudnet-rest*: CloudNet's tokens and REST users;
@@ -507,7 +511,15 @@ const LEFT_OUT: ReadonlyArray<readonly [RelayMethod, RegExp, ReadonlySet<string>
     new Set(["address", "listener", "xBoxId", "lastNetworkPlayerProxyInfo", "onlineProperties"]),
   ],
 ];
-/** Bytes of CloudNet's answer the runner reads before it takes fields out; what is left is RELAY_BODY_MAX at most. */
+/**
+ * In these answers, all that goes on of an object named `properties`: what a
+ * plugin has its service or a player say, in any size and shape. These are
+ * the names the panel reads, and they go on as single values only.
+ */
+export const KEPT_PROPERTIES: ReadonlySet<string> = new Set([
+  "isJavaProxy", "isPeProxy", "Online", "State", "Motd", "Extra", "Online-Count", "Max-Players",
+]);
+/** Bytes of CloudNet's answer the runner goes through to take fields out; what is left is RELAY_BODY_MAX at most. */
 export const RELAY_WHOLE_MAX = 16 * 1_048_576;
 
 /** The fields the runner takes out of the answer to this call; null: it goes as it is. */
@@ -516,13 +528,12 @@ export function leftOutOf(method: string, path: string): ReadonlySet<string> | n
 }
 
 /**
- * What the body of a pair must be, by method and path, and its query where
- * that says what is done: each rule throws a ProtocolError for any other
- * (for no body at all too). Kept apart from
+ * What the body of a pair must be, by method and path: each rule throws a
+ * ProtocolError for any other (for no body at all too). Kept apart from
  * RELAY_ALLOWED and written out in full, so that a pair added later gets no
  * rule, and no exception from one, by accident.
  */
-const BODY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (body: unknown, query: Record<string, string>) => void]> = [
+const BODY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (body: unknown) => void]> = [
   [
     "POST",
     /^\/api\/v3\/cluster\/[^/]+\/command$/,
@@ -531,30 +542,21 @@ const BODY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (body: unknown, q
       if (problem) fail(problem);
     },
   ],
-  [
-    "PATCH",
-    /^\/api\/v3\/service\/[^/]+\/lifecycle$/,
-    (body, query) => {
-      if (!SERVICE_TARGETS.includes(object(query, ["target"]).target as string)) fail("Not a target for a service's lifecycle");
-      if (body !== undefined) fail("A change of a lifecycle has no body");
-    },
-  ],
+  ["PATCH", /^\/api\/v3\/service\/[^/]+\/lifecycle$/, noBody],
   [
     "POST",
     /^\/api\/v3\/service\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\/command$/,
-    (body, query) => {
+    (body) => {
       const problem = serviceCommandProblem(object(body, ["command"]).command);
       if (problem) fail(problem);
-      object(query, []);
     },
   ],
   [
     "POST",
     /^\/api\/v3\/service\/create\/taskName$/,
-    (body, query) => {
+    (body) => {
       const { taskName } = object(body, ["taskName"]);
       if (typeof taskName !== "string" || !TASK_NAME.test(taskName)) fail("Not the name of a task");
-      if (object(query, ["start"]).start !== "true") fail("A service is made to be started");
     },
   ],
   [
@@ -596,13 +598,25 @@ function pathQuery(query: Record<string, string>): void {
   if (problem) fail(problem);
 }
 
+/** A query of one `name`, with one of `values`. */
+function oneOf(name: string, values: readonly string[]): (query: Record<string, string>) => void {
+  return (query) => {
+    queryOf(query, [name]);
+    if (!values.includes(query[name])) fail(`Not a value for ${name}`);
+  };
+}
+
 /**
  * What the query of a pair must be, as BODY_RULES for a body. CloudNet
- * resolves a path in it as it stands, so each is checked here.
+ * resolves a path in it as it stands, so each is checked here. A pair that
+ * changes something and has no rule here takes no query at all; a GET without
+ * one takes any.
  */
 const QUERY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (query: Record<string, string>) => void]> = [
-  ["POST", ofTemplate("create"), (q) => queryOf(q, [])],
-  ["DELETE", ofTemplate(), (q) => queryOf(q, [])],
+  ["PATCH", /^\/api\/v3\/cluster\/[^/]+\/drain$/, oneOf("draining", ["true", "false"])],
+  ["PATCH", /^\/api\/v3\/service\/[^/]+\/lifecycle$/, oneOf("target", SERVICE_TARGETS)],
+  // A service is made to be started.
+  ["POST", /^\/api\/v3\/service\/create\/taskName$/, oneOf("start", ["true"])],
   ["GET", ofTemplate("exists"), (q) => queryOf(q, [])],
   ["POST", ofTemplate("directory/create"), pathQuery],
   ["GET", ofTemplate("file/exists"), pathQuery],
@@ -693,11 +707,11 @@ export function parseRestCall(v: unknown, o: RelayCheckOptions = {}): RestCall {
     call.body = c.body;
   }
   for (const [method, pattern, check] of BODY_RULES) {
-    if (method === call.method && pattern.test(call.path)) check(call.body, call.query);
+    if (method === call.method && pattern.test(call.path)) check(call.body);
   }
-  for (const [method, pattern, check] of QUERY_RULES) {
-    if (method === call.method && pattern.test(call.path)) check(call.query);
-  }
+  const rules = QUERY_RULES.filter(([method, pattern]) => method === call.method && pattern.test(call.path));
+  for (const [, , check] of rules) check(call.query);
+  if (rules.length === 0 && call.method !== "GET") queryOf(call.query, []);
   return call;
 }
 
@@ -815,10 +829,36 @@ export interface HostMetrics {
   /** The file system CloudNet's folder is on. */
   disk: { total: number; free: number };
   uptimeSeconds: number;
+  /** Only on the panel's own machine (#64): the memory CloudNet has, and the most it may have. */
+  ceiling?: { maxBytes: number; usedBytes: number };
+  /** Only there too: the rules that keep CloudNet away from the panel. */
+  walls?: WallsState;
+}
+
+/**
+ * The rules around CloudNet on the panel's machine, which are loaded again
+ * every half minute. kept: so it was a moment ago. failed: they could not be
+ * loaded. unknown: nothing looked after them lately.
+ */
+export interface WallsState {
+  state: "kept" | "failed" | "unknown";
+  /** When they were last found gone or changed, in Unix seconds; null for never. */
+  lostAt: number | null;
+}
+
+function parseWalls(value: unknown): { walls: WallsState } {
+  const { state, lostAt } = object(value, ["state", "lostAt"]);
+  if (state !== "kept" && state !== "failed" && state !== "unknown") fail("Not a state of the rules around CloudNet");
+  return { walls: { state, lostAt: lostAt === null ? null : amount(lostAt, "a time") } };
+}
+
+function parseCeiling(value: unknown): { ceiling: NonNullable<HostMetrics["ceiling"]> } {
+  const o = object(value, ["maxBytes", "usedBytes"]);
+  return { ceiling: { maxBytes: amount(o.maxBytes, "a memory size"), usedBytes: amount(o.usedBytes, "a memory size") } };
 }
 
 export function parseHostMetrics(value: unknown): HostMetrics {
-  const o = object(value, ["cores", "load", "memory", "disk", "uptimeSeconds"]);
+  const o = object(value, ["cores", "load", "memory", "disk", "uptimeSeconds"], ["ceiling", "walls"]);
   const cores = whole(o.cores, 1, 4096, "a number of cores");
   const loads = list(o.load, 3, "load averages");
   if (loads.length !== 3) fail("Not three load averages");
@@ -829,7 +869,15 @@ export function parseHostMetrics(value: unknown): HostMetrics {
   const d = object(o.disk, ["total", "free"]);
   const disk = { total: amount(d.total, "a disk size"), free: amount(d.free, "a disk size") };
   if (disk.free > disk.total) fail("More free than there is");
-  return { cores, load, memory, disk, uptimeSeconds: amount(o.uptimeSeconds, "an uptime") };
+  return {
+    cores,
+    load,
+    memory,
+    disk,
+    uptimeSeconds: amount(o.uptimeSeconds, "an uptime"),
+    ...(o.ceiling !== undefined ? parseCeiling(o.ceiling) : {}),
+    ...(o.walls !== undefined ? parseWalls(o.walls) : {}),
+  };
 }
 
 /** What `cloudnet.restart` answers: the helper restarts CloudNet; it is not waited for. */
@@ -862,10 +910,39 @@ export function parsePortSpec(value: unknown): PortSpec {
 export interface PortList {
   opened: PortSpec[];
   fixed: (PortSpec & { reason: "ssh" | "proxy" })[];
+  /** Only on the panel's own machine (#64), where nothing is opened or closed from the panel. */
+  local?: LocalPortUse;
+}
+
+/** What CloudNet uses of the panel's machine: the ports kept for it, and those it listens on besides. */
+export interface LocalPortUse {
+  proxyPort: number;
+  servicePorts: [from: number, to: number];
+  /** The address the panel's router reaches a proxy at (Docker's bridge); null where Docker has none. */
+  proxyAddress: string | null;
+  /** Tcp ports, sorted, OUTSIDE_PORTS_MAX at most. */
+  outside: number[];
+}
+
+/** Ports outside CloudNet's a list names at most. */
+export const OUTSIDE_PORTS_MAX = 64;
+const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+function parseLocalPortUse(value: unknown): LocalPortUse {
+  const o = object(value, ["proxyPort", "servicePorts", "proxyAddress", "outside"]);
+  const range = list(o.servicePorts, 2, "ports of a range").map((one) => whole(one, 1, 65535, "a port"));
+  if (range.length !== 2 || range[0] > range[1]) fail("Not a range of ports");
+  if (o.proxyAddress !== null && (typeof o.proxyAddress !== "string" || !IPV4.test(o.proxyAddress))) fail("Not an address");
+  return {
+    proxyPort: whole(o.proxyPort, 1, 65535, "a port"),
+    servicePorts: [range[0], range[1]],
+    proxyAddress: o.proxyAddress as string | null,
+    outside: list(o.outside, OUTSIDE_PORTS_MAX, "ports").map((one) => whole(one, 1, 65535, "a port")),
+  };
 }
 
 export function parsePortList(value: unknown): PortList {
-  const o = object(value, ["opened", "fixed"]);
+  const o = object(value, ["opened", "fixed"], ["local"]);
   const opened = list(o.opened, OPEN_PORTS_MAX, "opened ports").map(parsePortSpec);
   const fixed = list(o.fixed, FIXED_PORTS_MAX, "fixed ports").map((one): PortList["fixed"][number] => {
     const f = object(one, ["port", "proto", "reason"]);
@@ -873,5 +950,5 @@ export function parsePortList(value: unknown): PortList {
     if (reason !== "ssh" && reason !== "proxy") fail("Not why a port is fixed");
     return { ...parsePortSpec({ port: f.port, proto: f.proto }), reason };
   });
-  return { opened, fixed };
+  return { opened, fixed, ...(o.local !== undefined ? { local: parseLocalPortUse(o.local) } : {}) };
 }

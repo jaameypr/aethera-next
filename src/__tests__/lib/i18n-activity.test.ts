@@ -41,6 +41,7 @@ describe("the network actions (#57)", () => {
     "NETWORK_MEMBER_ROLE_CHANGED",
     "NETWORK_MEMBER_REMOVED",
     "NETWORK_CONSOLE_COMMAND",
+    "NETWORK_ROUTE_CHANGED",
   ] as const;
   const ran = { networkName: "Hub", command: "<b>tasks list</b>", outcome: "requested" };
 
@@ -94,6 +95,19 @@ describe("the network actions (#57)", () => {
     expect(label).toContain("say {actor}");
   });
 
+  it("says which hostname a network got, and which one it lost (#64)", () => {
+    for (const dict of [en, de]) {
+      const t = buildT(dict);
+      const set = formatActivityLabel(t, "NETWORK_ROUTE_CHANGED", "ada", { networkName: "Hub", from: "old", to: "lobby" });
+      expect(set).toContain("lobby");
+      expect(set).not.toContain("null");
+      const gone = formatActivityLabel(t, "NETWORK_ROUTE_CHANGED", "ada", { networkName: "Hub", from: "lobby", to: null });
+      expect(gone).toContain("lobby");
+      expect(gone).not.toContain("null");
+      expect(gone).not.toBe(formatActivityLabel(t, "NETWORK_ROUTE_CHANGED", "ada", { networkName: "Hub", from: null, to: "lobby" }));
+    }
+  });
+
   it("names the member and the network of a member change", () => {
     const t = buildT(en);
     const details = { networkName: "Hub", member: "bob", role: "viewer", from: "viewer", to: "manager" };
@@ -102,6 +116,8 @@ describe("the network actions (#57)", () => {
       expect(label).toContain("bob");
       expect(label).toContain("Hub");
     }
+    expect(formatActivityLabel(t, "NETWORK_MEMBER_ROLE_CHANGED", "ada", details)).toContain("to Viewer");
+    expect(formatActivityLabel(buildT(de), "NETWORK_MEMBER_ROLE_CHANGED", "ada", details)).toContain("auf Betrachter geändert");
   });
 
   it("says when it is not known whether a change was made, for every change to a network", () => {
@@ -198,6 +214,10 @@ describe("the changes of a network's cluster (#63)", () => {
           if (action !== "NETWORK_CLUSTER_APPLIED") expect(label).toContain("vm-b");
         }
       }
+      // Who ended the wait of a removal somebody else may have started.
+      const hurried = formatActivityLabel(t, "NETWORK_NODE_REMOVED", "ben", { ...details, result: "now" });
+      expect(hurried).toMatch(/ben.*vm-b.*Hub/);
+      expect(hurried).not.toBe(formatActivityLabel(t, "NETWORK_NODE_REMOVED", "ben", details));
       const shutOut = [undefined, "failed"].map((result) =>
         formatActivityLabel(t, "NETWORK_NODE_SHUT_OUT", "ada", { ...details, revokedName: "vm-x", ...(result ? { result } : {}) }),
       );

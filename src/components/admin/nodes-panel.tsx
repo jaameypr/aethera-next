@@ -36,8 +36,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { HardeningBadge } from "./hardening-badge";
+import { LocalNodeBadge } from "./local-node-badge";
 import { PageHeader } from "@/components/layout/page-header";
 import { useLocale } from "@/context/locale-context";
+import { formatBytes } from "@/lib/formatters";
 import { cn, copyToClipboard } from "@/lib/utils";
 import type { TFunction } from "@/lib/i18n/index";
 import type { FirewallState } from "@/host/types";
@@ -115,6 +117,8 @@ export interface NodeView {
   cloudnetVersion?: string | null;
   /** Whether it hardens its servers' containers, as its runner said last; null: its runner did not say. */
   serverHardening?: boolean | null;
+  /** The CloudNet node on the panel's own machine (#64): its ports and its memory there. */
+  local?: { proxyPort: number; servicePorts: [number, number]; memoryMaxMb: number } | null;
 }
 
 /** Whether a node runs CloudNet (no servers of the panel, no router, no runner image). */
@@ -566,7 +570,7 @@ export function NodesPanel({
         title={t("admin.nodes.title")}
         description={t("admin.nodes.subtitle")}
         actions={
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {nodes.some(canUpdateFromHere) && (
               <Button variant="outline" size="sm" onClick={() => void updateAll()} disabled={updatingAll}>
                 {updatingAll ? (
@@ -610,11 +614,11 @@ export function NodesPanel({
 
       <div className="space-y-2">
         <Card data-testid="node-row" className="animate-fade-in">
-          <CardContent className="flex items-center gap-4 p-4">
+          <CardContent className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2 p-4">
             <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-brand-muted text-brand ring-2 ring-brand/40">
               <Server className="h-5 w-5" />
             </div>
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-1 basis-60">
               <div className="flex flex-wrap items-center gap-2">
                 <p className="font-medium">{t("admin.nodes.localName")}</p>
                 {local.switchedOff ? (
@@ -664,9 +668,9 @@ export function NodesPanel({
             key={node.id}
             data-testid="node-row"
             interactive
-            className={cn("animate-fade-in", node.state === "revoked" && "opacity-60")}
+            className={cn("animate-fade-in", node.state === "revoked" && "border-dashed bg-muted/50 grayscale")}
           >
-            <CardContent className="flex items-center gap-4 p-4">
+            <CardContent className="flex flex-wrap items-center justify-end gap-x-4 gap-y-2 p-4">
               <div
                 className={cn(
                   "flex h-10 w-10 shrink-0 items-center justify-center rounded-full ring-2",
@@ -677,18 +681,19 @@ export function NodesPanel({
               >
                 <ServerCog className="h-5 w-5" />
               </div>
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 basis-60">
                 <div className="flex flex-wrap items-center gap-2">
-                  <p className="font-medium">{node.name}</p>
+                  <p className="min-w-0 font-medium wrap-anywhere">{node.name}</p>
                   <StatusBadge variant="default" hideDot>
                     {isCloudnet(node) ? t("admin.nodes.role.cloudnet") : t("admin.nodes.role.servers")}
                   </StatusBadge>
+                  {node.local && <LocalNodeBadge />}
                   {stateBadge(node, t)}
                   <RunnerBadge node={node} t={t} />
                   {node.state === "active" && !isCloudnet(node) && (
                     <HardeningBadge hardens={node.serverHardening} runnerNeedsUpdate={needsUpdate(node)} />
                   )}
-                  {node.hostname && <span className="font-mono text-xs text-muted-foreground">{node.hostname}</span>}
+                  {node.hostname && <span className="min-w-0 break-all font-mono text-xs text-muted-foreground">{node.hostname}</span>}
                 </div>
                 {node.runnerVersion && (
                   <p className="text-sm text-muted-foreground">
@@ -696,10 +701,20 @@ export function NodesPanel({
                   </p>
                 )}
                 {isCloudnet(node) && (node.cloudnetVersion || node.network) && (
-                  <p className="text-sm text-muted-foreground">
+                  <p className="text-sm text-muted-foreground wrap-anywhere">
                     {node.cloudnetVersion && t("admin.nodes.cloudnet.version", { version: node.cloudnetVersion })}
                     {node.cloudnetVersion && node.network && " · "}
                     {node.network && t("admin.nodes.cloudnet.network", { name: node.network.name })}
+                  </p>
+                )}
+                {node.local && (
+                  <p className="text-xs text-muted-foreground">
+                    {t("nodes.local.figures", {
+                      proxy: node.local.proxyPort,
+                      from: node.local.servicePorts[0],
+                      to: node.local.servicePorts[1],
+                      memory: formatBytes(node.local.memoryMaxMb * 1024 * 1024, 1),
+                    })}
                   </p>
                 )}
                 {node.keyFingerprint && (
@@ -895,7 +910,9 @@ export function NodesPanel({
               {t("admin.nodes.revokeServers", { count: String(revoking?.serverCount ?? 0) })}
             </p>
           )}
-          {revoking && isCloudnet(revoking) ? (
+          {revoking?.local ? (
+            <p className="text-sm text-muted-foreground">{t("nodes.local.leaves")}</p>
+          ) : revoking && isCloudnet(revoking) ? (
             // A pending node may never have had CloudNet installed: nothing is left to say there.
             revoking.state !== "pending" && <CloudnetResidue node={revoking} onClosingChange={setClosingPorts} />
           ) : (

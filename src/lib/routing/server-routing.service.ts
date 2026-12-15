@@ -7,13 +7,15 @@ import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { ServerMoveModel, type IServerMove } from "@/lib/db/models/server-move";
 import { RouteHoldModel } from "@/lib/db/models/route-hold";
 import { HttpError, RouteNameHeldError, RouteQuotaError, badRequest, notFound } from "@/lib/api/errors";
+import { networkLogKey } from "@/lib/constants/nodes";
 import { LOCAL_HOST_ID, onHost } from "@/lib/hosts";
+import { localNodeRoute } from "@/lib/nodes/local-node";
 import { normaliseRouteName, ROUTER_PORT, ROUTES_MAX } from "@/host/rules/routing";
 import { assertPortsFree } from "@/lib/services/port-check.service";
 import {
   isPortKeyTaken,
   keyedAs,
-  keysOn,
+  keysForChange,
   ownPorts,
   portTakenRefusal,
   serverChanged,
@@ -78,9 +80,11 @@ function mayBringBack(key: string, name?: string) {
  * Whether no other server of the host has the name, and none on its way to the
  * host takes it. It sees every server the host's wish takes (routes-sync
  * wishFor: on the host, by its name), whatever its routeKey says, and the
- * names moves under way keep for their servers (mayBringBack). Nor is it held
+ * names moves under way keep for their servers (mayBringBack). On the panel's
+ * machine the name of its CloudNet network is taken too (#64). Nor is it held
  * for another project than `projectKey` (routeNameHold); with no project
- * given, any hold counts.
+ * given, any hold counts. A network stands here under its log's key
+ * (networkLogKey), which no project can have.
  */
 export async function isRouteNameFree(
   host: string | null | undefined,
@@ -88,19 +92,24 @@ export async function isRouteNameFree(
   exceptServerId?: string,
   projectKey?: string,
 ): Promise<boolean> {
-  if (!(await isRouteNameUnused(host, name, exceptServerId))) return false;
+  if (!(await isRouteNameUnused(host, name, exceptServerId, projectKey))) return false;
   const hold = await routeNameHold(host, name);
   return !hold || (projectKey !== undefined && hold.projectKey === projectKey);
 }
 
-/** isRouteNameFree without the holds: no server has the name, nor a move keeps it. */
+/** isRouteNameFree without the holds: no server and no network has the name, nor a move keeps it. */
 async function isRouteNameUnused(
   host: string | null | undefined,
   name: string,
   exceptServerId?: string,
+  projectKey?: string,
 ): Promise<boolean> {
   await connectDB();
   const key = hostKey(host);
+  if (key === LOCAL_HOST_ID) {
+    const route = await localNodeRoute();
+    if (route?.name === name && projectKey !== networkLogKey(route.networkId)) return false;
+  }
   const other = await ServerModel.exists({
     ...(exceptServerId ? { _id: { $ne: exceptServerId } } : {}),
     $or: [
@@ -187,7 +196,7 @@ export async function assertRouteNameFree(
   exceptServerId?: string,
   projectKey?: string,
 ): Promise<void> {
-  if (!(await isRouteNameUnused(host, name, exceptServerId))) {
+  if (!(await isRouteNameUnused(host, name, exceptServerId, projectKey))) {
     throw new HttpError(409, "Another server of this host has that name", ROUTE_NAME_TAKEN);
   }
   const hold = await routeNameHold(host, name);
@@ -379,6 +388,7 @@ type Stored = Pick<
   | "host"
   | "port"
   | "rconPort"
+  | "portKeys"
   | "status"
   | "route"
   | "move"
@@ -475,7 +485,7 @@ export async function setServerRouting(serverId: string, body: unknown, actorId:
       await assertRouteRoom(host);
       await assertRouteQuota(host, server.projectKey, name);
       // Its game port is no longer its own: only its other ports stay reserved.
-      const reserved = keysOn(host, ownPorts({ ...server, port: ROUTER_PORT, route: { name } }));
+      const reserved = await keysForChange(server, ownPorts({ ...server, port: ROUTER_PORT, route: { name } }));
       const done = await updateOne(serverId, { ...SWITCHABLE, ...keyedAs(server), ...onHost(host) }, {
         $set: { route: { name }, routeKey: routeKeyOf(host, name), port: ROUTER_PORT, portKeys: reserved },
         $inc: { configRevision: 1 },
@@ -500,7 +510,7 @@ export async function setServerRouting(serverId: string, body: unknown, actorId:
       await holdRouteName(host, server.route.name, server.projectKey);
       // The game port is reserved in the same write that gives it: another
       // process that gave it to another server meanwhile has it.
-      const reserved = keysOn(host, ownPorts({ ...server, port, route: null }));
+      const reserved = await keysForChange(server, ownPorts({ ...server, port, route: null }));
       const done = await updateOne(serverId, { ...SWITCHABLE, ...keyedAs(server), ...onHost(host) }, {
         $set: { port, portKeys: reserved },
         $unset: { route: 1, routeKey: 1 },

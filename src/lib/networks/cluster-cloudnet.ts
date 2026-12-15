@@ -100,6 +100,24 @@ export function silentSince(before: LastWords, now: readonly SeenNode[]): SeenNo
   return now.filter((one) => one.ready && !one.self && one.snapshotAt === before.get(one.cloudnetId));
 }
 
+/**
+ * The name of every node the CloudNet on `nodeId` may be connected to, its
+ * own included: for what must reach no stranger. So nothing is passed over
+ * here. One whose name is none is "", and only one that is UNAVAILABLE is
+ * not there: CloudNet calls one DISCONNECTED for a time, and its line may
+ * still be open.
+ */
+export async function maybeConnectedTo(nodeId: string): Promise<string[]> {
+  const list = obj(await ask(nodeId, "/api/v3/cluster")).nodes;
+  if (!Array.isArray(list)) throw new CloudnetAnswerError("CloudNet answered without any nodes");
+  return list.flatMap((one) => {
+    const { node, state } = obj(one);
+    if (state === "UNAVAILABLE") return [];
+    const id = obj(node).uniqueId;
+    return [typeof id === "string" && CLOUDNET_NODE_ID.test(id) ? id : ""];
+  });
+}
+
 /** How long each look at the others' last words waits, and how many there are after the first. An object, so a test can make it short. */
 export const LIVE = { waitMs: 1_000, looks: 8 };
 
@@ -219,7 +237,9 @@ export function newHomeCommands(task: string, home: string, gone: readonly strin
 }
 
 /** Whether the network's other nodes are let at a port by the rules of a node's install. */
-const isLetIn = (port: number) => port >= SERVICE_PORTS[0] && port <= SERVICE_PORTS[1] && port !== WIREGUARD_PORT;
+const isLetIn = (port: number, [from, to] = SERVICE_PORTS) => port >= from && port <= to && port !== WIREGUARD_PORT;
+/** By CloudNet's name of a node: its own range, where that is not SERVICE_PORTS (the one on the panel's machine). */
+type Ranges = ReadonlyMap<string, readonly [from: number, to: number]>;
 
 /**
  * The services that run where they should not, of an answer to GET
@@ -228,7 +248,7 @@ const isLetIn = (port: number) => port >= SERVICE_PORTS[0] && port <= SERVICE_PO
  * for 127.0.0.1 without a word, so what counts is where a service listens,
  * not what its task says.
  */
-export function reachOf(answer: unknown, members: ReadonlyMap<string, string>): ServiceReach[] {
+export function reachOf(answer: unknown, members: ReadonlyMap<string, string>, ranges: Ranges = new Map()): ServiceReach[] {
   const list = obj(answer).services;
   if (!Array.isArray(list)) return [];
   return list.slice(0, SERVICES_MAX).flatMap((one): ServiceReach[] => {
@@ -241,10 +261,10 @@ export function reachOf(answer: unknown, members: ReadonlyMap<string, string>): 
     const name = { service: service.name };
     if (/^(127\.|::1$|localhost$)/.test(at.host)) return [{ ...name, problem: "loopback" }];
     if (at.host !== own) return [{ ...name, problem: "open" }];
-    return typeof at.port === "number" && !isLetIn(at.port) ? [{ ...name, problem: "port" }] : [];
+    return typeof at.port === "number" && !isLetIn(at.port, ranges.get(service.cloudnetNode)) ? [{ ...name, problem: "port" }] : [];
   });
 }
 
-export async function serviceReach(nodeId: string, members: ReadonlyMap<string, string>): Promise<ServiceReach[]> {
-  return reachOf(await ask(nodeId, "/api/v3/service"), members);
+export async function serviceReach(nodeId: string, members: ReadonlyMap<string, string>, ranges?: Ranges): Promise<ServiceReach[]> {
+  return reachOf(await ask(nodeId, "/api/v3/service"), members, ranges);
 }

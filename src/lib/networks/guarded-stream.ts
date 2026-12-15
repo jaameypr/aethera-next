@@ -3,7 +3,7 @@ import "server-only";
 import type { NextRequest } from "next/server";
 import { HttpError } from "@/lib/api/errors";
 import { sseResponse, type SseChannel } from "@/lib/api/sse";
-import { verifyAccessToken } from "@/lib/auth/jwt";
+import type { Session } from "@/lib/auth/guards";
 import { CONSOLE_RECHECK_MS } from "./console-feed";
 import { holdConsoleStream } from "./console-streams";
 
@@ -24,7 +24,8 @@ import { holdConsoleStream } from "./console-streams";
  *                             ("login", "unchecked") it connects again
  */
 export interface GuardedStream {
-  userId: string;
+  /** Whose stream it is, with the end of the login it was opened with. */
+  session: Session;
   /** What is watched: a user has so many streams of it at most, and so many in its network. */
   of: string;
   networkId: string;
@@ -36,14 +37,10 @@ export interface GuardedStream {
 /** What a timer can wait, at most. */
 const TIMER_MAX_MS = 2 ** 31 - 1;
 
-/** How long the login this request came with still lasts, in ms; 0 if that is not known. */
-async function loginLeft(token: string | undefined): Promise<number> {
-  const { exp } = (token && (await verifyAccessToken(token).catch(() => null))) || {};
-  return exp === undefined ? 0 : Math.max(0, exp * 1000 - Date.now());
-}
-
 export async function guardedStream(req: NextRequest, stream: GuardedStream): Promise<Response> {
-  const left = await loginLeft(req.cookies.get("access_token")?.value);
+  const { userId, expiresAt } = stream.session;
+  // Not known: none.
+  const left = Math.max(0, (expiresAt ?? 0) - Date.now());
 
   return sseResponse(req.signal, (channel) => {
     const end = (reason: string) => {
@@ -73,7 +70,7 @@ export async function guardedStream(req: NextRequest, stream: GuardedStream): Pr
     const login = setTimeout(() => end("login"), Math.min(left, TIMER_MAX_MS));
     channel.onClose(() => clearTimeout(login));
 
-    channel.onClose(holdConsoleStream(stream.userId, stream.networkId, stream.of, () => end("replaced")));
+    channel.onClose(holdConsoleStream(userId, stream.networkId, stream.of, () => end("replaced")));
 
     stream.start(channel);
   });

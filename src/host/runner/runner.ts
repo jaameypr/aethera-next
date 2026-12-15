@@ -59,6 +59,7 @@ export async function runRunner(options: {
     timing: options.timing,
     log: options.log,
     onSession: options.onSession,
+    takeOff: "remove this runner (docker rm -f aethera-runner; docker volume rm aethera-runner)",
     orders: async (setup) => {
       servers = await serversPart(options, setup, t);
       return servers.handler;

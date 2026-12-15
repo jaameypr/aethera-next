@@ -17,8 +17,8 @@ import {
   routeHostname,
   routeNetworkName,
 } from "../rules/routing";
-import type { RoutingState, RoutingWish } from "../types";
-import type { RoutingDocker } from "./docker";
+import type { CloudnetRoute, RoutingState, RoutingWish } from "../types";
+import { isBridgeAddress, type RoutingDocker } from "./docker";
 
 export interface RoutesFile {
   mappings: Record<string, { backend: string; "proxy-protocol": boolean }>;
@@ -40,12 +40,19 @@ const LONGEST_ROUTE =
     },
   }).length - 2;
 
+/** The longest route to CloudNet's proxy on this machine, in bytes. */
+const LONGEST_CLOUDNET_ROUTE =
+  JSON.stringify({
+    [routeHostname("a".repeat(ROUTE_NAME_MAX), "a".repeat(DOMAIN_MAX))]: { backend: "192.168.100.100:65535", "proxy-protocol": false },
+  }).length - 2;
+
 /**
- * The routes file at its largest: ROUTES_MAX of the longest route. So a file
+ * The routes file at its largest: ROUTES_MAX of the longest route, and the
+ * one to CloudNet's proxy. So a file
  * built for a wish the guard takes never fails for its size: a refused file
  * is not written, and a stale one would stay live.
  */
-export const ROUTES_FILE_MAX_BYTES = NO_ROUTES.length + ROUTES_MAX * LONGEST_ROUTE + (ROUTES_MAX - 1);
+export const ROUTES_FILE_MAX_BYTES = NO_ROUTES.length + ROUTES_MAX * (LONGEST_ROUTE + 1) + LONGEST_CLOUDNET_ROUTE;
 
 /** What the router (user 65532) needs to read routes/routes.json, whatever the umask. */
 const FOLDER_MODE = 0o755;
@@ -71,6 +78,31 @@ function isBackend(text: unknown): boolean {
   return port >= 1 && port <= 65535;
 }
 
+/** The ports CloudNet's proxy can be on: none below 1024, as its install takes none. */
+const CLOUDNET_PORT_MIN = 1024;
+
+/** A route to CloudNet's proxy as the panel may ask for it. */
+export function isCloudnetRoute(value: unknown): value is CloudnetRoute {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const route = value as Record<string, unknown>;
+  return (
+    Object.keys(route).sort().join(",") === "name,port,proxyProtocol" &&
+    typeof route.name === "string" &&
+    ROUTE_NAME.test(route.name) &&
+    Number.isInteger(route.port) &&
+    (route.port as number) >= CLOUDNET_PORT_MIN &&
+    (route.port as number) <= 65535 &&
+    typeof route.proxyProtocol === "boolean"
+  );
+}
+
+/** Whether the text is the machine's own address on Docker's bridge, with a port CloudNet's proxy can be on. */
+function isBridgeBackend(text: unknown, bridge: string | null): boolean {
+  if (bridge === null || !isBridgeAddress(bridge) || typeof text !== "string" || !text.startsWith(`${bridge}:`)) return false;
+  const port = text.slice(bridge.length + 1);
+  return /^[1-9]\d{3,4}$/.test(port) && Number(port) >= CLOUDNET_PORT_MIN && Number(port) <= 65535;
+}
+
 /** SERVER_PORT of a container's environment: 25565 when absent, null when it is no port. */
 function serverPort(env: string[]): number | null {
   const entry = env.find((line) => line.startsWith("SERVER_PORT="));
@@ -86,17 +118,21 @@ function serverPort(env: string[]): number | null {
  * say: a route whose server does not pass every check is left out, with the
  * reason, and the others are written. A name the wish holds twice is routed
  * to neither server: no entry is ever written over another, and the order of
- * the wish never decides who has a hostname.
+ * the wish never decides who has a hostname. CloudNet's proxy comes last, at
+ * `bridge`, the machine's address on Docker's bridge: no other address is
+ * ever a backend.
  */
 export async function buildRoutes(
   docker: RoutingDocker,
   wish: RoutingWish & { domain: string },
+  bridge: string | null = null,
 ): Promise<{ file: RoutesFile; routes: RoutingState["routes"] }> {
   const file: RoutesFile = { mappings: {} };
   const routes: RoutingState["routes"] = [];
   const networks = await docker.listNetworks();
   const claims = new Map<string, number>();
   for (const route of wish.routes) claims.set(route.name, (claims.get(route.name) ?? 0) + 1);
+  if (wish.cloudnet) claims.set(wish.cloudnet.name, (claims.get(wish.cloudnet.name) ?? 0) + 1);
   for (const route of wish.routes) {
     const leave = (reason: NonNullable<RoutingState["routes"][number]["reason"]>) => {
       routes.push({ name: route.name, live: false, reason });
@@ -150,11 +186,23 @@ export async function buildRoutes(
     };
     routes.push({ name: route.name, live: true });
   }
+  if (wish.cloudnet) {
+    const { name, port, proxyProtocol } = wish.cloudnet;
+    if (claims.get(name) !== 1) routes.push({ name, live: false, reason: "name-twice" });
+    else if (bridge === null) routes.push({ name, live: false, reason: "no-bridge" });
+    else {
+      file.mappings[routeHostname(name, wish.domain)] = { backend: `${bridge}:${port}`, "proxy-protocol": proxyProtocol };
+      routes.push({ name, live: true });
+    }
+  }
   return { file, routes };
 }
 
-/** Null when the text is a routes file the router may read; else why not. */
-export function checkRoutesFile(text: string, domain: string): string | null {
+/**
+ * Null when the text is a routes file the router may read; else why not. With
+ * `bridge`, one route may go to that address: CloudNet's proxy on this machine.
+ */
+export function checkRoutesFile(text: string, domain: string, bridge: string | null = null): string | null {
   if (Buffer.byteLength(text, "utf-8") > ROUTES_FILE_MAX_BYTES) return "The routes file is too large";
   let parsed: unknown;
   try {
@@ -168,7 +216,9 @@ export function checkRoutesFile(text: string, domain: string): string | null {
   const mappings = (parsed as { mappings: unknown }).mappings;
   if (typeof mappings !== "object" || mappings === null || Array.isArray(mappings)) return "The mappings are not an object";
   const entries = Object.entries(mappings as Record<string, unknown>);
-  if (entries.length > ROUTES_MAX) return `More than ${ROUTES_MAX} routes`;
+  const toBridge = entries.filter(([, value]) => isBridgeBackend((value as { backend?: unknown } | null)?.backend, bridge)).length;
+  if (toBridge > 1) return "More than one route to this machine";
+  if (entries.length - toBridge > ROUTES_MAX) return `More than ${ROUTES_MAX} routes`;
   const suffix = `.${domain}`;
   for (const [host, value] of entries) {
     if (!host.endsWith(suffix) || !ROUTE_NAME.test(host.slice(0, -suffix.length))) {
@@ -179,7 +229,7 @@ export function checkRoutesFile(text: string, domain: string): string | null {
     const fields = Object.keys(route).sort().join(",");
     if (fields !== "backend,proxy-protocol") return `${host} has other fields than backend and proxy-protocol`;
     if (typeof route["proxy-protocol"] !== "boolean") return `${host}: proxy-protocol is not a boolean`;
-    if (!isBackend(route.backend)) return `${host}: the backend is not a server's container and a port`;
+    if (!isBackend(route.backend) && !isBridgeBackend(route.backend, bridge)) return `${host}: the backend is not a server's container and a port`;
   }
   return null;
 }

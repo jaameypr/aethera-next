@@ -63,6 +63,16 @@ describe("the router line", () => {
     expect(screen.queryByText(/the node is offline/)).toBeNull();
   });
 
+  it("says that another host has the router, not that an update is ready", () => {
+    const { unmount } = render(show(view({ current: false, detail: "The router on this machine belongs to another Aethera host (abc)" })));
+    expect(screen.getByText(/Another Aethera host that shares this machine's Docker has the router\./)).toBeTruthy();
+    expect(screen.queryByText("A router update is ready.")).toBeNull();
+    expect(screen.getByText(/belongs to another Aethera host \(abc\)/).closest("details")).not.toBeNull();
+    unmount();
+    render(show(view({ current: false })));
+    expect(screen.getByText("A router update is ready.")).toBeTruthy();
+  });
+
   it("names 'another program' for a busy port, and folds Docker's own words out", () => {
     render(show(view({ router: "waiting-port", detail: "driver failed programming external connectivity: Bind for 0.0.0.0:25565 failed" })));
     expect(screen.getByText("Router waits: port 25565 is in use (another program).")).toBeTruthy();

@@ -250,14 +250,40 @@ describe("enrolling", () => {
       expect(sent).toHaveLength(1);
       if (said === undefined) expect(Object.keys(sent[0]), String(role)).not.toContain("role");
       else expect(sent[0].role).toBe(said);
+      // What a runner sent before there was a node on the panel's machine, field by field.
+      expect(Object.keys(sent[0])).toEqual([
+        "token",
+        "publicKey",
+        "proof",
+        "runnerVersion",
+        ...(said === undefined ? [] : ["role"]),
+      ]);
     }
+  });
+
+  it("sends the claim of the panel's own machine only as a CloudNet runner, and never a broken one", async () => {
+    const token = "a".repeat(43);
+    const local = { nonce: "A".repeat(43), proxyPort: 44950, servicePorts: [44955, 45954] as const, memoryMaxMb: 2048 };
+    const send = async (role: NodeRole, claim: typeof local) => {
+      const sent: Record<string, unknown>[] = [];
+      const stateDir = await mkdtemp(path.join(dir, "enroll-"));
+      await enroll({ panelUrl: "https://panel.test", token, stateDir, fetch: panelThatEnrolls(sent), role, local: claim }).catch(
+        (err: unknown) => sent.push({ failed: String(err) }),
+      );
+      return sent;
+    };
+    expect((await send("cloudnet", local))[0].local).toEqual(local);
+    expect((await send("servers", local))[0]).not.toHaveProperty("local");
+    const broken = await send("cloudnet", { ...local, proxyPort: 45000 });
+    expect(broken).toHaveLength(1);
+    expect(broken[0].failed).toContain("outside the services' ports");
   });
 });
 
 describe("the channel", () => {
   it("refuses to run when the runner is not enrolled, before it sets anything up", async () => {
     const orders = vi.fn();
-    await expect(runChannel({ stateDir: dir, orders, log: () => {} })).rejects.toThrow(/not enrolled/);
+    await expect(runChannel({ stateDir: dir, orders, takeOff: "take it off", log: () => {} })).rejects.toThrow(/not enrolled/);
     expect(orders).not.toHaveBeenCalled();
   });
 
@@ -284,6 +310,7 @@ describe("the channel", () => {
       throw new TypeError("fetch failed");
     };
     await runChannel({
+      takeOff: "take it off",
       stateDir: dir,
       fetch: panelFetch,
       signal: stop.signal,

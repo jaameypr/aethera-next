@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Download, Layers, Loader2, Plus, RefreshCw, Trash2, X } from "lucide-react";
+import { Copy, Download, Layers, Loader2, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import type { FollowedJob } from "@/components/backups/follow-job";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -12,9 +12,10 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Skeleton } from "@/components/ui/skeleton";
 import { useLocale } from "@/context/locale-context";
 import { cn } from "@/lib/utils";
-import { uploadPercent, uploadTo } from "@/lib/utils/server-upload";
+import { offerToGoOn } from "@/components/servers/upload-again";
+import { discardStopped, uploadPercent, uploadTo } from "@/lib/utils/server-upload";
 import { UploadError } from "@/lib/utils/upload-chunked";
-import { CreateTemplateDialog, DeleteTemplateDialog } from "./template-dialogs";
+import { CopyTemplateDialog, CreateTemplateDialog, DeleteTemplateDialog } from "./template-dialogs";
 import { templateErrorText, templateUploadText } from "./template-error-text";
 import { codeOf, templateDownload, templateUploadPlace, templateUrl, type TemplateAt } from "./template-file-source";
 import { OpenedTemplate, shortName, TemplateNameText } from "./template-files";
@@ -30,7 +31,7 @@ interface StorageView {
   more: boolean;
 }
 interface TransferView {
-  kind: "upload" | "unpack" | "download" | "pack";
+  kind: "upload" | "unpack" | "download" | "pack" | "push";
   template: string;
 }
 interface ZipUpload {
@@ -40,13 +41,24 @@ interface ZipUpload {
   unpacking: boolean;
 }
 
+/** A template that was changed here while the other nodes have their own. */
+interface Behind {
+  at: TemplateAt;
+  /** The nodes a copy did not reach; null before there was one. */
+  away: string[] | null;
+}
+
+/** The storage each node has its own of; any other is one place for all nodes. */
+const LOCAL_STORAGE = "local";
+
 /** How often (ms) the page asks whether the node has a large transfer; the panel answers that itself. */
 const TRANSFER_EVERY_MS = 4_000;
 
 /**
  * The Templates tab (#60): the templates of one of the network's nodes, and
  * the files of the one that is opened. CloudNet keeps them, so each node is
- * asked for its own.
+ * asked for its own. It copies none to the other nodes by itself: the page
+ * says so after a change, and has it done when somebody asks for it.
  *
  * Every name here is CloudNet's or a user's and is only ever a text child.
  */
@@ -66,6 +78,8 @@ export function NetworkTemplates({ networkKey, nodes }: { networkKey: string; no
   const zipEnd = useRef<AbortController | null>(null);
   /** Counts up to have the opened template's files read anew. */
   const [reads, setReads] = useState(0);
+  const [behind, setBehind] = useState<Behind[]>([]);
+  const [copying, setCopying] = useState<TemplateAt | null>(null);
   // Only the newest question counts: an answer of another node, or an older one, is not shown.
   const asked = useRef(0);
   const nodeShown = useRef(nodeId);
@@ -105,6 +119,19 @@ export function NetworkTemplates({ networkKey, nodes }: { networkKey: string; no
     return () => clearInterval(timer);
   }, [lookAtTransfer, nodeId]);
 
+  const several = nodes.length > 1;
+  const nodeName = (id: string) => nodes.find((n) => n.id === id)?.name ?? "";
+  /** Writes down that the other nodes' copy is not this one; none of it while there are no others. */
+  const markBehind = useCallback(
+    (changed: TemplateAt, away: string[] | null = null) => {
+      const rest = (all: Behind[]) => all.filter((one) => templateUrl(one.at) !== templateUrl(changed));
+      if (several && changed.storage === LOCAL_STORAGE) setBehind((all) => [...rest(all), { at: changed, away }]);
+    },
+    [several],
+  );
+  const onChanged = useCallback((changed: TemplateAt) => markBehind(changed), [markBehind]);
+  const settle = (done: TemplateAt) => setBehind((all) => all.filter((one) => templateUrl(one.at) !== templateUrl(done)));
+
   const at = (storage: string, one: { prefix: string; name: string }): TemplateAt => ({
     networkKey,
     nodeId,
@@ -130,15 +157,19 @@ export function NetworkTemplates({ networkKey, nodes }: { networkKey: string; no
     }
   }
 
-  async function unpackZip(to: TemplateAt, file: File) {
+  /** Uploads a zip and has it unpacked; with `goOn`, goes on with the upload of it that stopped at a full disk. */
+  async function unpackZip(to: TemplateAt, file: File, goOn?: string) {
+    let uploadId = "";
     const end = new AbortController();
     zipEnd.current = end;
     setZip({ file: file.name, percent: 0, unpacking: false });
     const update = (change: Partial<ZipUpload>) => setZip((now) => now && { ...now, ...change });
     let result: FollowedJob["result"];
     try {
-      const job = await uploadTo(templateUploadPlace(to), file, "template-zip", {}, {
+      const job = await uploadTo(templateUploadPlace(to), file, "template-zip", { name: file.name }, {
         signal: end.signal,
+        goOn,
+        onStarted: (started) => (uploadId = started),
         onProgress: (p) => update({ percent: p.percent }),
         onJobAccepted: () => {
           update({ unpacking: true, percent: 0 });
@@ -151,12 +182,17 @@ export function NetworkTemplates({ networkKey, nodes }: { networkKey: string; no
       });
       const count = typeof job.result?.files === "number" ? job.result.files : 0;
       toast.success(t("networkTemplates.unpacked", { file: file.name, count }));
+      onChanged(to);
     } catch (err) {
       if (!(err instanceof UploadError && err.kind === "cancelled")) {
         const why = templateUploadText(err, t, t("networkTemplates.uploadFailed"));
         const { written, of } = result ?? {};
+        if (typeof written === "number" && written > 0) onChanged(to);
         toast.error(
           typeof written === "number" && typeof of === "number" ? t("networkTemplates.zip.cutOff", { written, of, why }) : why,
+          err instanceof UploadError && err.kept
+            ? offerToGoOn(t, `upload-${uploadId}`, () => void unpackZip(to, file, uploadId), () => void discardStopped(uploadId))
+            : undefined,
         );
       }
     } finally {
@@ -181,10 +217,13 @@ export function NetworkTemplates({ networkKey, nodes }: { networkKey: string; no
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
-        <p className="max-w-2xl text-sm text-muted-foreground">{t("networkTemplates.subtitle")}</p>
-        {nodes.length > 1 && (
+        <div className="max-w-2xl space-y-1 text-sm text-muted-foreground">
+          <p>{t("networkTemplates.subtitle")}</p>
+          {several && <p className="break-words">{t("networkTemplates.copy.perNode", { node: nodeName(nodeId) })}</p>}
+        </div>
+        {several && (
           <div className="w-full sm:w-56">
-            <Label htmlFor="template-node">{t("networkTemplates.node")}</Label>
+            <Label htmlFor="template-node">{t("networkTemplates.copy.picker")}</Label>
             <Select
               value={nodeId}
               onValueChange={(id) => {
@@ -222,6 +261,26 @@ export function NetworkTemplates({ networkKey, nodes }: { networkKey: string; no
         )}
       </div>
 
+      <div role="status" className="space-y-2 empty:hidden">
+        {behind.map((one) => (
+          <div
+            key={templateUrl(one.at)}
+            data-testid="template-behind"
+            className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning-muted px-4 py-3 text-sm"
+          >
+            <p className="min-w-0 flex-1 basis-64 break-words">
+              {one.away
+                ? t("networkTemplates.copy.stillAway", { name: shortName(one.at), nodes: one.away.join(", ") })
+                : t("networkTemplates.copy.behind", { name: shortName(one.at), node: nodeName(one.at.nodeId) })}
+            </p>
+            <Button variant="outline" size="sm" onClick={() => setCopying(one.at)}>
+              <Copy className="mr-2 h-4 w-4" />
+              {t("networkTemplates.copy.button")}
+            </Button>
+          </div>
+        ))}
+      </div>
+
       {zip && <ZipProgress zip={zip} onCancel={() => zipEnd.current?.abort()} />}
 
       {opened ? (
@@ -235,6 +294,8 @@ export function NetworkTemplates({ networkKey, nodes }: { networkKey: string; no
           onRefresh={() => setReads((n) => n + 1)}
           onDownloadZip={() => void downloadZip(opened)}
           onUnpackZip={(file) => void unpackZip(opened, file)}
+          onChanged={onChanged}
+          onCopy={several && opened.storage === LOCAL_STORAGE ? () => setCopying(opened) : undefined}
         />
       ) : (
         <>
@@ -293,7 +354,7 @@ export function NetworkTemplates({ networkKey, nodes }: { networkKey: string; no
                           onDelete={() => setDeleting(at(storage.name, one))}
                         />
                       ) : (
-                        <div key={i} data-testid="template-row" className="flex min-w-0 flex-col px-4 py-3 opacity-60">
+                        <div key={i} data-testid="template-row" className="flex min-w-0 flex-col px-4 py-3 text-muted-foreground">
                           <TemplateNameText {...one} />
                           <span className="text-xs text-muted-foreground">{t("networkTemplates.unusable")}</span>
                         </div>
@@ -315,6 +376,7 @@ export function NetworkTemplates({ networkKey, nodes }: { networkKey: string; no
           onClose={() => setCreating(false)}
           onCreated={(made) => {
             setCreating(false);
+            onChanged(made);
             setOpened(made);
             void load();
           }}
@@ -323,10 +385,32 @@ export function NetworkTemplates({ networkKey, nodes }: { networkKey: string; no
       {deleting && (
         <DeleteTemplateDialog
           at={deleting}
+          onlyOn={several && deleting.storage === LOCAL_STORAGE ? nodeName(deleting.nodeId) : null}
           onClose={() => setDeleting(null)}
           onDeleted={() => {
             setDeleting(null);
+            settle(deleting);
             void load();
+          }}
+        />
+      )}
+      {copying && (
+        <CopyTemplateDialog
+          at={copying}
+          from={nodeName(copying.nodeId)}
+          others={nodes.filter((n) => n.id !== copying.nodeId)}
+          onClose={() => setCopying(null)}
+          onCopied={({ nodes: reached, away }) => {
+            setCopying(null);
+            toast.success(t("networkTemplates.copy.sent", { name: shortName(copying), nodes: reached.join(", ") }));
+            // What was changed on those nodes is replaced, so there is nothing left to copy from them.
+            setBehind((all) =>
+              all.filter(
+                ({ at: one }) =>
+                  templateUrl({ ...one, nodeId: copying.nodeId }) !== templateUrl(copying) || away.includes(nodeName(one.nodeId)),
+              ),
+            );
+            if (away.length > 0) markBehind(copying, away);
           }}
         />
       )}
@@ -396,7 +480,7 @@ function ZipProgress({ zip, onCancel }: { zip: ZipUpload; onCancel: () => void }
         <span className="min-w-0 truncate" title={zip.file}>
           {t(zip.unpacking ? "networkTemplates.unpackingZip" : "networkTemplates.uploadingZip", {
             file: zip.file,
-            percent: zip.percent,
+            percent,
           })}
         </span>
         {!zip.unpacking && (

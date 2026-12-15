@@ -27,11 +27,35 @@ if ! docker compose version &>/dev/null; then
   exit 1
 fi
 
+# CloudNet runs plugins from the internet. Beside a panel that is safe only
+# with the walls of a node that was installed there for it (its role names it
+# "local"). Any other CloudNet of this machine's could reach the panel and its
+# database.
+open_cloudnet_here() {
+  local role=/etc/aethera-runner/role unit=/etc/systemd/system/cloudnet.service
+  if [ -e "$role" ] && grep -qx local "$role"; then return 1; fi
+  { [ -e "$role" ] && grep -qx cloudnet "$role"; } || [ -e "$unit" ]
+}
+case "${1:-up}" in
+  up|start|restart|rebuild)
+    if open_cloudnet_here; then
+      if docker container inspect aethera-app >/dev/null 2>&1; then
+        warn "⚠  CloudNet runs on this machine, and nothing keeps it away from the panel and its database."
+      else
+        echo "❌  CloudNet runs on this machine, and nothing would keep it away from the panel and its database."
+        echo "    Put the panel on another machine, or remove CloudNet first and add it again from the panel. Nothing was changed."
+        exit 1
+      fi
+    fi
+    ;;
+esac
+
 # ── .env setup ───────────────────────────────
 
 if [ ! -f .env ]; then
   warn ".env not found — copying from .env.example"
-  cp .env.example .env
+  (umask 077; cp .env.example .env)
+  chmod 600 .env
 
   # Generate a random JWT secret
   JWT_SECRET=$(openssl rand -hex 32 2>/dev/null || head -c 64 /dev/urandom | xxd -p | tr -d '\n' | head -c 64)
@@ -50,6 +74,9 @@ if [ ! -f .env ]; then
   info "Server hardening is on (AETHERA_SERVER_HARDENING=true in .env)"
   warn "Review .env and set ADMIN_PASSWORD before first run!"
 fi
+
+# An .env an older version left readable by others is closed.
+chmod 600 .env
 
 # Migrate: ensure MONGO_PASS exists in older .env files
 if ! grep -q "^MONGO_PASS=" .env 2>/dev/null; then

@@ -1,5 +1,6 @@
 import { HostError } from "../errors";
 import {
+  ROUTER_BRIDGE,
   ROUTER_NAME,
   ROUTER_NET,
   projectSubnet,
@@ -64,7 +65,7 @@ export async function ensureRouterNetwork(docker: RoutingDocker): Promise<void> 
     if (existing.labels[TYPE_LABEL] !== "router-net") throw notOurs(ROUTER_NET, "apply the routing again");
     return;
   }
-  await docker.createNetwork({ name: ROUTER_NET, labels: { [TYPE_LABEL]: "router-net" } });
+  await docker.createNetwork({ name: ROUTER_NET, labels: { [TYPE_LABEL]: "router-net" }, bridge: ROUTER_BRIDGE });
 }
 
 /** Reuses the project's network, or makes it from the lowest /24 of the range that no network uses. */

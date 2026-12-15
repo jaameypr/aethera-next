@@ -5,7 +5,7 @@ import type { Readable, Writable } from "node:stream";
 import { writeWhole } from "../local/write-whole";
 import { fingerprint, publicKeyOf } from "../protocol/keys";
 import { CLOUDNET_CURRENT, type CloudnetUpdateResult, type PlacedFile } from "../protocol/cloudnet-releases";
-import { PROTOCOL } from "../protocol/messages";
+import { parseLocalClaim, PROTOCOL, type LocalClaim } from "../protocol/messages";
 import { releaseArch, RELEASE_PUBLIC_KEY_PEM } from "../protocol/release";
 import { pointRunner } from "../runner/address";
 import { runChannel, type Timing } from "../runner/channel";
@@ -27,11 +27,13 @@ import { makeReady, raiseStopTime, swapBack, swapIn } from "./helper/cloudnet-fi
 import { runCloudnetUpdate } from "./helper/cloudnet-update";
 import { readWork, stageCloudnetUpdate } from "./helper/cloudnet-work";
 import { ClusterKeeper } from "./helper/cluster";
+import { linkProblem } from "./helper/links";
+import { withLocalFirewall } from "./helper/local-firewall";
 import { runHelper } from "./helper/main";
 import { peerProblem } from "./helper/peer";
 import { HELPER_STATE_DIR, PORTS_FILE } from "./helper/ports";
 import { HELPER_RUNTIME_MAX_MS, type HelperRequest } from "./helper/request";
-import { cloudnetUpdateSystem, realSystem, startCloudnetUpdateUnit } from "./helper/system";
+import { cloudnetUpdateSystem, realSystem, startCloudnetUpdateUnit, syncDisk } from "./helper/system";
 import { LAST_UPDATE_FILE, OWN_EXE, readLastUpdate, RUNNER_BIN, runUpdate, updateFolder } from "./helper/update";
 import { realWireguardSystem } from "./helper/wireguard-system";
 import { localRest } from "./local-rest";
@@ -43,7 +45,8 @@ import { clearUpdate, fetchUpdate, releaseBase } from "./update";
  * user aethera-runner (and, for `helper`, as root on the helper's socket).
  *
  *   version                      print {"version","protocol","role":"cloudnet"}
- *   enroll --panel <https url>   enroll with the token in AETHERA_INSTALL_TOKEN, as a CloudNet node
+ *   enroll --panel <https url>   enroll with the token in AETHERA_INSTALL_TOKEN, as a CloudNet node (with
+ *                                AETHERA_LOCAL_NODE, a JSON LocalClaim: as the one on the panel's machine)
  *   run                          keep the connection to the panel and carry out its CloudNet orders
  *   point <url>                  the panel's new address, to try at the next connection attempt
  *   helper <instance>            the root helper (systemd's `helper %i`): one request on stdin, one answer on stdout
@@ -121,19 +124,24 @@ export function helperOptions(
         publicKeyPem: RELEASE_PUBLIC_KEY_PEM,
         arch: releaseArch(process.arch),
         system,
+        machine: async () => ((await loadCloudnetConfig(CLOUDNET_CONFIG_PATH)).local ? linkProblem() : null),
         sessionMarker: path.join(DEFAULT_STATE_DIR, SESSION_OK_FILE),
         resultDir: HELPER_STATE_DIR,
         signal: io.signal,
         log,
       }),
-    updateCloudnet: (r) =>
-      stageCloudnetUpdate({
+    updateCloudnet: async (r) => {
+      // CloudNet starts again at its end, with the rules of the panel's machine around it.
+      const problem = (await loadCloudnetConfig(CLOUDNET_CONFIG_PATH)).local ? await linkProblem() : null;
+      if (problem) throw new Error(problem);
+      return stageCloudnetUpdate({
         ...r,
         helperDir: HELPER_STATE_DIR,
         installed: installedCloudnet,
         source: () => updateFolder(path.join(DEFAULT_STATE_DIR, CLOUDNET_FOLDER)),
         startUnit: startCloudnetUpdateUnit,
-      }),
+      });
+    },
     cloudnetUpdating: async () => (await readWork(HELPER_STATE_DIR)) !== null,
     cluster: clusterKeeper(),
     log,
@@ -175,7 +183,7 @@ async function cloudnetFiles(args: string[]): Promise<void> {
     const { no, leftOut } = await makeReady({ dir, id, staged, files: JSON.parse(files) as PlacedFile[] });
     console.log(JSON.stringify({ no, leftOut: leftOut.slice(0, 20) }));
   } else if (what === "swap" && args.length === 5) {
-    await swapIn({ dir, id, staged, files: JSON.parse(files) as PlacedFile[] });
+    await swapIn({ dir, id, staged, files: JSON.parse(files) as PlacedFile[], sync: syncDisk });
   } else {
     throw new Error("Not one of cloudnet-files' uses");
   }
@@ -196,11 +204,11 @@ async function updateCloudnetByHand(version: string, anyway: boolean): Promise<C
   });
 }
 
-/** A cluster's part of the helper, at its fixed place. */
+/** A cluster's part of the helper, at its fixed place. On the panel's own machine the rules of its peers are not ufw's. */
 function clusterKeeper(): ClusterKeeper {
   return new ClusterKeeper({
     dir: HELPER_STATE_DIR,
-    system: realWireguardSystem(),
+    system: withLocalFirewall(realWireguardSystem(), HELPER_STATE_DIR, async () => !!(await loadCloudnetConfig(CLOUDNET_CONFIG_PATH)).local),
     restartCloudnet: () => realSystem().restartCloudnet(),
   });
 }
@@ -254,6 +262,23 @@ export function limitHelper(exit: (code: number) => void): {
   };
 }
 
+/** AETHERA_LOCAL_NODE, set by the install on the panel's own machine (--force-local); none elsewhere. */
+export function localClaimFrom(raw: string | undefined): LocalClaim | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    // Its text holds the proof's nonce: never in a message.
+    throw new Error("AETHERA_LOCAL_NODE is not JSON");
+  }
+  try {
+    return parseLocalClaim(value);
+  } catch (err) {
+    throw new Error(`AETHERA_LOCAL_NODE is not a claim: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 function option(args: string[], name: string): string | undefined {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
@@ -287,6 +312,7 @@ export async function runCloudnet(options: {
     signal: options.signal,
     timing: options.timing,
     log: options.log,
+    takeOff: "remove the node from it (the install script with --role cloudnet --uninstall)",
     // After the state and key are loaded: a runner that is not enrolled says so first.
     orders: async (setup) => {
       // Its systemd unit runs it as aethera-runner.
@@ -378,7 +404,8 @@ export async function main(args: string[]): Promise<number> {
     const token = process.env.AETHERA_INSTALL_TOKEN ?? "";
     if (!panelUrl) throw new Error("enroll needs --panel <https address of the panel>");
     if (!token) throw new Error("enroll needs the install token in AETHERA_INSTALL_TOKEN");
-    const state = await enroll({ panelUrl, token, stateDir: stateDir(), hostname: os.hostname(), role: "cloudnet" });
+    const local = localClaimFrom(process.env.AETHERA_LOCAL_NODE);
+    const state = await enroll({ panelUrl, token, stateDir: stateDir(), hostname: os.hostname(), role: "cloudnet", local });
     console.log(`[aethera] Enrolled as node "${state.nodeName}" with the panel at ${state.panelUrl}.`);
     const key = await loadKey(stateDir());
     if (key) console.log(`[aethera] Key fingerprint: ${fingerprint(publicKeyOf(key))}`);

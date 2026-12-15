@@ -331,8 +331,6 @@ describe("the servers-only runner routes", () => {
       [routes.events, junk, {}],
       [routes.report, junk, {}],
       [routes.stream, junk, {}],
-      [routes.bulkPut, { method: "PUT", ...junk }, { transfer: "t", index: "0" }],
-      [routes.bulkGet, { method: "GET" }, { transfer: "t", index: "0" }],
     ] as const) {
       const res = await call(handler, cn.id, token, init, params);
       expect(res.status).toBe(403);
@@ -340,6 +338,45 @@ describe("the servers-only runner routes", () => {
     }
     // The routes every runner calls stay open to it.
     expect((await call(routes.heartbeat, cn.id, token, { body: "{}" })).status).toBe(200);
+  });
+
+  it("are not those of a transfer's pieces: a CloudNet runner gets and sends those of its own node, and no other's", async () => {
+    const mine = await node("cloudnet", "mine");
+    const other = await node("cloudnet", "other");
+    const { openDownload, openUpload, forgetBulk } = await import("@/lib/nodes/bulk");
+    const { b64url, sha256 } = await import("@/host/protocol/codec");
+    const { PIECE_HASH_HEADER } = await import("@/host/protocol/messages");
+    const bytes = new TextEncoder().encode("motd=hello");
+    const taken: string[] = [];
+    const up = { pieces: 1, onPiece: async (_: number, piece: Uint8Array) => void taken.push(new TextDecoder().decode(piece)) };
+    const down = { pieces: 1, piece: async () => bytes };
+    const { token } = sessions.openSession(mine.id, mine.key.publicKey, "n".repeat(43));
+    const put = (transfer: string) =>
+      call(
+        routes.bulkPut,
+        mine.id,
+        token,
+        {
+          method: "PUT",
+          body: bytes,
+          headers: { "content-length": String(bytes.byteLength), [PIECE_HASH_HEADER]: b64url(sha256(bytes)) },
+        },
+        { transfer, index: "0" },
+      );
+    const get = (transfer: string) => call(routes.bulkGet, mine.id, token, { method: "GET" }, { transfer, index: "0" });
+    try {
+      expect((await put(openUpload(mine.id, up))).status).toBe(200);
+      expect(taken).toEqual(["motd=hello"]);
+      const got = await get(openDownload(mine.id, down));
+      expect(got.status).toBe(200);
+      expect(await got.text()).toBe("motd=hello");
+
+      expect((await put(openUpload(other.id, up))).status).toBe(404);
+      expect((await get(openDownload(other.id, down))).status).toBe(404);
+      expect(taken).toHaveLength(1);
+    } finally {
+      forgetBulk();
+    }
   });
 
   it("let a servers runner from before roles through", async () => {
@@ -377,6 +414,24 @@ describe("a CloudNet node's settings and its removal", () => {
     const doc = await NodeModel.findById(cn.id).lean();
     expect(doc?.address).toBeUndefined();
     expect(doc?.playersDomain).toBeUndefined();
+  });
+
+  it("asks before the backups of its static services are left on it, and settles what it was at", async () => {
+    const { NetworkBackupModel } = await import("@/lib/db/models/network-backup");
+    const cn = await node("cloudnet");
+    const record = { network: new mongoose.Types.ObjectId(), service: "Survival-1", node: cn.id, createdBy: admin };
+    const restore = { state: "running", at: new Date(), by: admin };
+    const [kept, making] = await NetworkBackupModel.create([{ ...record, state: "ready", restore }, { ...record, state: "creating" }]);
+    expect(await nodes.leftOnNode(cn.id)).toMatchObject({ servers: 0, backups: 1 });
+    await expect(nodes.removeNode(cn.id, admin.toString(), { leaveData: false })).rejects.toMatchObject({ code: "NODE_NOT_EMPTY" });
+    const states = async () => [(await NetworkBackupModel.findById(kept._id))?.restore?.state, (await NetworkBackupModel.findById(making._id))?.state];
+    expect(await states()).toEqual(["running", "creating"]);
+    await nodes.revokeNode(cn.id, admin.toString());
+    expect(await states()).toEqual(["unknown", "failed"]);
+    // One revoked before this was done at a revoke.
+    await NetworkBackupModel.updateOne({ _id: making._id }, { $set: { state: "creating" } });
+    expect(await nodes.removeNode(cn.id, admin.toString(), { leaveData: true })).toMatchObject({ backups: 1 });
+    expect(await states()).toEqual(["unknown", "failed"]);
   });
 
   it("gives a CloudNet node its own uninstall commands, not the servers ones", async () => {
@@ -436,6 +491,7 @@ describe("a node's answer with a CloudNet code", () => {
       "NOT_OPENED",
       "TOO_MANY_PORTS",
       "OPEN_OUTSIDE_PANEL",
+      "FIREWALL_NOT_OURS",
       "HELPER_UNREACHABLE",
       "CLOUDNET_UNREACHABLE",
       "REST_AUTH_FAILED",
@@ -465,6 +521,7 @@ describe("the new codes as HTTP statuses (M5)", () => {
       "NOT_OPENED",
       "TOO_MANY_PORTS",
       "OPEN_OUTSIDE_PANEL",
+      "FIREWALL_NOT_OURS",
       "HELPER_UNREACHABLE",
       "CLOUDNET_UNREACHABLE",
       "REST_AUTH_FAILED",

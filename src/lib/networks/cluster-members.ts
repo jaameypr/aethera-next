@@ -6,6 +6,7 @@ import { isHostError, type HostErrorCode } from "@/host/errors";
 import type { ClusterConfigSpec, ClusterStatus } from "@/host/protocol/cluster";
 import { publicErrorMessage } from "@/lib/api/errors";
 import { NetworkModel } from "@/lib/db/models/network";
+import { CLOUDNET_STOP_SECONDS } from "@/lib/nodes/install-cloudnet";
 import { nodeClusterStatus, setNodeClusterConfig, setNodeWireguard } from "@/lib/nodes/cloudnet.service";
 import { cloudnetRun, clusterSeenBy, forgetNodeAt, registerNode } from "./cluster-cloudnet";
 import { ClusterProblem, setNodeCluster, stillActive, wireguardFor, type ClusterNode } from "./cluster-nodes";
@@ -18,8 +19,8 @@ export const CLUSTER_WAITS = {
   pollMs: 2_500,
   /** Two nodes whose keepalives go out every 25 s. */
   handshakeMs: 60_000,
-  /** CloudNet ends its services one after the other (90 s at most), and starts again. */
-  backMs: 4 * 60_000,
+  /** CloudNet's launcher gives it 30 s to end, its unit gives its services CLOUDNET_STOP_SECONDS more, and then it starts again. */
+  backMs: (30 + CLOUDNET_STOP_SECONDS + 120) * 1000,
   wholeMs: 90_000,
   stopMs: 2 * 60_000,
 };

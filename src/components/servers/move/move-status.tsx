@@ -506,7 +506,7 @@ function ReasonLines({ reason }: { reason: Reason | null }) {
 /** What a given-up confirmation left on a host: an admin removes it there by hand. */
 function GivenUp({ givenUp }: { givenUp: NonNullable<MoveView["givenUp"]> }) {
   const { t } = useLocale();
-  const listed = givenUp.folder != null || givenUp.archives.length > 0;
+  const listed = givenUp.folder != null || givenUp.archiveCount > 0;
   return (
     <Banner tone="warning" icon={<TriangleAlert className="h-4 w-4" aria-hidden />}>
       <p className="font-medium text-foreground">{t("servers.move.givenUpTitle")}</p>
@@ -526,6 +526,13 @@ function GivenUp({ givenUp }: { givenUp: NonNullable<MoveView["givenUp"]> }) {
                 <code className="break-all font-mono text-foreground">{name}</code>
               </li>
             ))}
+            {/* Their names only for who may see the server's backups. */}
+            {givenUp.archives.length === 0 && givenUp.archiveCount > 0 && (
+              <li className="flex flex-wrap items-baseline gap-x-1.5">
+                <span className="text-muted-foreground">{t("servers.move.givenUpArchive")}</span>
+                <span className="text-foreground">{backupCount(givenUp.archiveCount, t)}</span>
+              </li>
+            )}
           </ul>
         </>
       )}

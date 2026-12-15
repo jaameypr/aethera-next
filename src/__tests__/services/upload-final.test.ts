@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { HostError } from "@/host/errors";
+import { HostError, type HostErrorDetail } from "@/host/errors";
 import { RUNNER_TRANSFERS_MAX, RunnerTransfers } from "@/host/runner/transfer";
 import { HttpError, publicError } from "@/lib/api/errors";
 import { OrderError, sendOrder } from "@/lib/nodes/outbox";
@@ -33,6 +33,11 @@ function runnerFull(): HostError {
     return err as HostError;
   }
   throw new Error("The runner took every transfer");
+}
+
+/** A refusal a node's runner answered an order with, as the outbox gives it to the remote host. */
+function refusedByNode(code: string, message: string, more?: HostErrorDetail): OrderError {
+  return new OrderError(`The node could not carry out the order: ${message}`, code, message, more);
 }
 
 afterEach(() => transfer.forgetTransfers());
@@ -75,6 +80,13 @@ describe("whether a failed hand-over is final", () => {
     expect(isFinal(err)).toBe(false);
   });
 
+  it("names a runner with no free transfer slot for the page, as the panel's own slots are", async () => {
+    const said = runnerFull();
+    vi.mocked(sendOrder).mockRejectedValueOnce(refusedByNode(said.code, said.message, { reason: said.reason }));
+
+    expect(publicError(await runningBackupJobs(NODE).catch((e: unknown) => e))).toEqual({ text: said.message, code: "NODE_BUSY" });
+  });
+
   it("is not final for a node with no free transfer slot, though that is a refusal", () => {
     const err = noRoom();
 
@@ -102,5 +114,73 @@ describe("whether a failed hand-over is final", () => {
     ["something that is no error", () => "nothing"],
   ])("is not final for %s", (_what, error) => {
     expect(isFinal(error())).toBe(false);
+  });
+});
+
+describe("a refusal of a node as it reaches the page", () => {
+  const refused = async (err: OrderError) => {
+    vi.mocked(sendOrder).mockRejectedValueOnce(err);
+    return runningBackupJobs(NODE).catch((e: unknown) => e);
+  };
+
+  it("says the limit a file is too large for", async () => {
+    const limit = 20 * 1024 ** 3;
+    const err = await refused(refusedByNode("TOO_LARGE", "An upload holds at most 20 GiB", { limit }));
+
+    expect(err).toMatchObject({ code: "TOO_LARGE", limit });
+    expect(isFinal(err)).toBe(true);
+    expect(publicError(err)).toEqual({ text: "An upload holds at most 20 GiB", code: "TOO_LARGE", limit });
+  });
+
+  it("says a node's full disk as the node's, keeps the upload, and puts the figures in the panel's log only", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const MiB = 1024 ** 2;
+      const text = "Not enough free space in the backup folder for this archive";
+      const err = await refused(
+        refusedByNode("REFUSED", text, {
+          reason: "NO_DISK_ROOM",
+          room: { unit: "bytes", needed: 900 * MiB, free: 400 * MiB, promised: 100 * MiB },
+        }),
+      );
+
+      expect(isFinal(err)).toBe(false);
+      // Not the panel's own disk (NO_DISK_ROOM), and no figure of the node's.
+      expect(publicError(err)).toEqual({ text, code: "NODE_NO_DISK_ROOM" });
+      expect(JSON.stringify(err)).not.toMatch(/needed|promised/);
+      const said = warn.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(said).toContain(NODE);
+      expect(said).toContain(text);
+      expect(said).toMatch(/900 MiB needed.*400 MiB free.*100 MiB.*promised/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("says a full disk by its inodes in the panel's log as well", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      await refused(
+        refusedByNode("REFUSED", "No room", {
+          reason: "NO_DISK_ROOM",
+          room: { unit: "inodes", needed: 2000, free: 10, promised: 0 },
+        }),
+      );
+      expect(warn.mock.calls.map((call) => call.join(" ")).join("\n")).toMatch(/2000 inodes needed.*10 free/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("is what it was for a runner that names only a code and a text", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const err = await refused(refusedByNode("TOO_LARGE", "Too large"));
+      expect(publicError(err)).toEqual({ text: "Too large", code: "TOO_LARGE" });
+      expect(publicError(await refused(refusedByNode("REFUSED", "No room")))).toEqual({ text: "No room", code: "REFUSED" });
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

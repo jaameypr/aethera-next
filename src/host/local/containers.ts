@@ -19,7 +19,7 @@ import { hardenedPids, hardenedSecurity, serverHardening, showsHardening } from 
 import { refuseNewServerFolder } from "./new-folder-guard";
 import { toContainerSpec } from "../container-spec";
 import { logTailLines } from "../limits";
-import { HostError, isContainerNotFound, nothingToStop } from "../errors";
+import { CONTAINER_RUNNING_TEXT, HostError, isContainerNotFound, nothingToStop } from "../errors";
 import { ROUTE_PROXY_LABEL } from "../rules/routing";
 import { AUTOPAUSE_HARDENED_TEXT, AUTOPAUSE_KEY, enablesAutopause, HARDENED_LABEL, PIDS_LIMIT_ENV } from "../rules/hardening";
 import { ROUTING_OFF_TEXT, type LocalRouting } from "../routing";
@@ -578,6 +578,29 @@ export function createLocalContainers(deps: LocalHostDeps, routing?: LocalRoutin
       if (how.mode === "force") {
         const orch = await orchestrator();
         await orch.destroy(containerId, { force: true, removeVolumes: false });
+        await refreshRoutes();
+        return;
+      }
+
+      if (how.mode === "stopped") {
+        // Docker refuses to remove a running container without force: that
+        // refusal is the check, made where the removal is, so a start between
+        // a look and this call is not taken down. Docker refuses for other
+        // reasons too, in words that change: the container's state says which
+        // it was (one that is gone by then is said to be gone).
+        const container = (await docker()).getContainer(containerId);
+        try {
+          await container.remove({ force: false });
+        } catch (err) {
+          if ((err as { statusCode?: number } | null)?.statusCode !== 409) throw err;
+          const { State } = (await container.inspect()) as {
+            State?: { Running?: boolean; Restarting?: boolean; Paused?: boolean };
+          };
+          if (State?.Running || State?.Restarting || State?.Paused) {
+            throw new HostError("REFUSED", CONTAINER_RUNNING_TEXT);
+          }
+          throw err;
+        }
         await refreshRoutes();
         return;
       }

@@ -42,6 +42,7 @@ const DOT: Record<Tone, string> = {
   inRound: "bg-warning",
   // A server takes up to a minute to start: one sees that it is at it.
   starting: "bg-info animate-pulse-soft",
+  stopping: "bg-muted-foreground animate-pulse-soft",
   stopped: "bg-muted-foreground",
   away: "bg-destructive",
 };
@@ -79,7 +80,8 @@ const BoxView = memo(function BoxView({ box, chosen, onOpen }: { box: PictureBox
     LOOK[box.kind],
     box.tone === "starting" && "border-info bg-linear-to-r from-info-muted to-info-muted",
     box.tone === "stopped" && "border-dashed",
-    box.old && "border-dashed border-muted-foreground/50 opacity-55 grayscale",
+    // Grey, but as easy to read as the rest.
+    box.old && "border-dashed border-muted-foreground/50 bg-muted bg-none text-muted-foreground grayscale",
     chosen && "ring-2 ring-ring",
   );
   const inside = (

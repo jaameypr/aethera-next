@@ -34,6 +34,7 @@ import {
   buildRoutes,
   checkRoutesFile,
   hasRoutesFile,
+  isCloudnetRoute,
   keepRouterFolder,
   NO_ROUTES,
   openPlain,
@@ -175,8 +176,9 @@ async function folderProblem(dataDir: string): Promise<string | null> {
 
 function isWish(value: unknown): value is RoutingWish {
   if (typeof value !== "object" || value === null) return false;
-  const wish = value as { domain?: unknown; routes?: unknown };
+  const wish = value as { domain?: unknown; routes?: unknown; cloudnet?: unknown };
   if (wish.domain !== null && typeof wish.domain !== "string") return false;
+  if (wish.cloudnet !== undefined && !isCloudnetRoute(wish.cloudnet)) return false;
   if (!Array.isArray(wish.routes)) return false;
   return wish.routes.every((route: { name?: unknown; server?: Record<string, unknown> } | null) => {
     const server = route?.server;
@@ -243,10 +245,15 @@ function offState(memory: Memory, networks: number): RoutingState {
   return { router: "off", current: true, startedAt: null, detail: memory.detail, routes: [], networks };
 }
 
-/** Refuses (REFUSED) a wish that names a route twice: the later one would take the earlier one's hostname. */
+/**
+ * Refuses (REFUSED) a wish that names a route twice: the later one would take
+ * the earlier one's hostname. And one whose route to CloudNet is not one:
+ * no guard stands before the panel's own machine.
+ */
 function assertNamesOnce(wish: RoutingWish): void {
   const names = new Set<string>();
-  for (const route of wish.routes) {
+  if (wish.cloudnet !== undefined && !isCloudnetRoute(wish.cloudnet)) throw new HostError("REFUSED", "Not a route to CloudNet");
+  for (const route of [...wish.routes, ...(wish.cloudnet ? [wish.cloudnet] : [])]) {
     if (names.has(route.name)) throw new HostError("REFUSED", NAME_TWICE_TEXT);
     names.add(route.name);
   }
@@ -309,9 +316,10 @@ export function createLocalRouting(
     if (problem !== null) return refused(problem);
 
     await ensureRouterNetwork(docker);
-    const { file, routes } = await buildRoutes(docker, { domain: wish.domain, routes: wish.routes });
+    const bridge = wish.cloudnet ? await docker.bridgeGateway() : null;
+    const { file, routes } = await buildRoutes(docker, { ...wish, domain: wish.domain }, bridge);
     const built = JSON.stringify(file);
-    const failed = checkRoutesFile(built, wish.domain);
+    const failed = checkRoutesFile(built, wish.domain, bridge);
     // A file that fails its check is not written: the one there stays, and a
     // router that has none yet gets one without routes, not a missing file.
     const text = failed === null ? built : (await hasRoutesFile(dataDir)) ? null : NO_ROUTES;

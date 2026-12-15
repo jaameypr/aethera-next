@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vite
 import mongoose from "mongoose";
 import type { ClusterConfigSpec, WireguardSpec } from "@/host/protocol/cluster";
 import type { NetworkState } from "@/lib/networks/state-types";
+import { CLOUDNET_FUNCTIONS } from "@/lib/nodes/install-cloudnet";
 import { FakeVms, type Vm } from "./fake-vms";
 import { activeCloudnetNode, networkFixture, setUpNetworkDb, type NetworkFixture } from "./fixture";
 
@@ -21,6 +22,12 @@ vi.mock("@/lib/nodes/cloudnet.service", async (importOriginal) => ({
   nodeClusterStatus: (id: string) => world.now.status(id),
   setNodeClusterConfig: (id: string, spec: ClusterConfigSpec | null) => world.now.config(id, spec),
   stopNodeCloudnet: (id: string) => world.now.stop(id),
+}));
+// Which Docker the panel runs in: what says whether a node is on its own machine.
+const docker = vi.hoisted(() => ({ engine: "engine-one" as string | null }));
+vi.mock("@/lib/hosts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/hosts")>()),
+  panelEngineId: async () => docker.engine,
 }));
 // Who is a peer is checked where the order is given, so that part is the panel's own.
 vi.mock("@/lib/nodes/outbox", async (importOriginal) => ({
@@ -77,7 +84,11 @@ beforeAll(async () => {
   ({ UserModel } = await import("@/lib/db/models/user"));
 });
 
+/** How long the panel really waits for a CloudNet that restarts. */
+let realBackMs = 0;
+
 beforeEach(async () => {
+  realBackMs ||= members.CLUSTER_WAITS.backMs;
   Object.assign(members.CLUSTER_WAITS, { pollMs: 5, handshakeMs: 60, backMs: 60, wholeMs: 60, stopMs: 60 });
   cloudnet.LIVE.waitMs = 1;
   shut.SHUT_OUT.againMs = 10;
@@ -137,6 +148,8 @@ const log = async () =>
   (await mongoose.connection.db!.collection("projectlogs").find({ projectKey: `_network:${f.id}` }).sort({ _id: 1 }).toArray())
     .filter((entry) => entry.action !== "NETWORK_CREATED")
     .map((entry) => [entry.action, entry.details.result ?? "done", entry.details.nodeName]);
+const removals = () =>
+  mongoose.connection.db!.collection("projectlogs").find({ projectKey: `_network:${f.id}`, action: "NETWORK_NODE_REMOVED" }).sort({ _id: 1 }).toArray();
 /** The two do not see each other any more, as after a long cut between them. */
 const part = (a: Vm, b: Vm) => world.now.mend(a, b);
 /** The tab, asked now and not as it was a moment ago. */
@@ -145,6 +158,13 @@ async function tab(manage = true) {
   return view.clusterView(f.id, { manage });
 }
 const keys = (one: Vm) => one.wireguard!.peers.map((p) => p.publicKey).sort();
+
+describe("a CloudNet that restarts", () => {
+  it("is waited for longer than its unit may take to end it, and a start on top", () => {
+    const unit = /\nTimeoutStopSec=(\d+)\n/.exec(CLOUDNET_FUNCTIONS.slice(CLOUDNET_FUNCTIONS.indexOf("CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS")))!;
+    expect(realBackMs).toBeGreaterThanOrEqual((30 + Number(unit[1]) + 60) * 1000);
+  });
+});
 
 describe("the second node of a network", () => {
   it("is connected: a range, keys, the tunnel, and only then CloudNet, the first node's before its own", async () => {
@@ -242,6 +262,68 @@ describe("the second node of a network", () => {
     expect([a.run!.id, b.run!.id]).toEqual(["Node-1", "vm-b"]);
   });
 
+  describe("with a node on the panel's own machine", () => {
+    const PORTS = [44955, 45954];
+    const mark = (one: Vm) =>
+      NodeModel.updateOne(
+        { _id: one.id },
+        { $set: { local: { engine: "engine-one", hosts: ["local"], proxyPort: 44950, servicePorts: PORTS, memoryMaxMb: 4096, at: new Date() } } },
+      );
+    const shown = async (manage = true) => (await view.clusterView(f.id, { manage })).nodes;
+    beforeEach(() => {
+      docker.engine = "engine-one";
+    });
+
+    it("goes like any other, once an admin said where the others reach it", async () => {
+      const a = await vm("vm-a");
+      const b = await vm("vm-b");
+      await mark(a);
+      // It calls the panel from inside the machine: that address is no other's to use, and is not shown as one.
+      await expect(connect.connectNode(f.id, b.id, actor)).rejects.toMatchObject({ code: "CLUSTER_NO_ENDPOINT", nodes: ["vm-a"] });
+      expect((await shown())[0]).toMatchObject({ endpoint: null, local: { servicePorts: PORTS } });
+      expect((await shown())[1]).toMatchObject({ canConnect: true, local: null });
+
+      await view.setNodeEndpoint(f.id, a.id, actor, { host: "203.0.113.77" });
+      expect(await join(b)).toMatchObject({ state: "done", error: null });
+      expect(b.wireguard?.peers.map((peer) => peer.host)).toEqual(["203.0.113.77"]);
+      expect((await nodeDoc(a)).cluster).toMatchObject({ state: "member" });
+      // Its ports are the node admins' to see.
+      expect((await shown(false)).map((one) => one.local)).toEqual([null, null]);
+    });
+
+    it("can be the one that joins", async () => {
+      await vm("vm-a");
+      const b = await vm("vm-b");
+      await mark(b);
+      await view.setNodeEndpoint(f.id, b.id, actor, { host: "203.0.113.77" });
+      expect((await shown())[1]).toMatchObject({ canConnect: true });
+      expect(await join(b)).toMatchObject({ state: "done", error: null });
+    });
+
+    it("is an ordinary one once the panel runs elsewhere", async () => {
+      const a = await vm("vm-a");
+      await mark(a);
+      docker.engine = "engine-two";
+      expect((await shown())[0]).toMatchObject({ local: null, endpoint: { host: "203.0.113.1", set: false } });
+    });
+
+    it("has its servers reached at its own ports alone", () => {
+      const at = (taskName: string, node: string, port: number) => ({
+        configuration: {
+          serviceId: { taskName, taskServiceId: 1, nameSplitter: "-", nodeUniqueId: node, uniqueId: "aaaaaaaa-0000-4000-8000-000000000001", environmentName: "MINECRAFT_SERVER" },
+        },
+        lifeCycle: "RUNNING",
+        processSnapshot: { pid: 4242 },
+        connectedTime: 1_797_000_005_000,
+        address: { host: node === "here" ? "10.64.1.1" : "10.64.1.2", port },
+      });
+      const services = { services: [at("Fits", "here", 45000), at("Above", "here", 46000), at("Far", "there", 46000)] };
+      const nodesAt = new Map([["here", "10.64.1.1"], ["there", "10.64.1.2"]]);
+      expect(cloudnet.reachOf(services, nodesAt, new Map([["here", [44955, 45954] as const]]))).toEqual([{ service: "Above-1", problem: "port" }]);
+      expect(cloudnet.reachOf(services, nodesAt)).toEqual([]);
+    });
+  });
+
   it("is refused, with the reason and before anything is done, while it cannot work", async () => {
     const a = await vm("vm-a");
     const first = { statusCode: 409, code: "CLUSTER_IS_FIRST" };
@@ -252,9 +334,6 @@ describe("the second node of a network", () => {
     a.online = false;
     await refused("CLUSTER_NODE_OFFLINE");
     a.online = true;
-    await NodeModel.collection.updateOne({ name: "vm-a" }, { $set: { local: { since: 1 } } });
-    await refused("CLUSTER_LOCAL_NODE");
-    await NodeModel.collection.updateOne({ name: "vm-a" }, { $unset: { local: 1 } });
     await NodeModel.updateOne({ _id: b.id }, { $set: { seenAddress: "::ffff:203.0.113.1" } });
     await refused("CLUSTER_SAME_ENDPOINT");
     await NodeModel.updateOne({ _id: b.id }, { $unset: { seenAddress: 1 } });
@@ -510,7 +589,10 @@ describe("what a node says of itself", () => {
     expect(await join(c)).toMatchObject({ state: "done" });
     // One on the panel's own machine calls from inside it.
     const local = await vm("vm-local");
-    await NodeModel.collection.updateOne({ name: "vm-local" }, { $set: { local: { since: 1 } } });
+    await NodeModel.updateOne(
+      { _id: local.id },
+      { $set: { local: { engine: "engine-one", hosts: ["local"], proxyPort: 44950, servicePorts: [44955, 45954], memoryMaxMb: 4096, at: new Date() } } },
+    );
     await calledFrom(local, "172.18.0.1");
     expect((await tab()).nodes.at(-1)).toMatchObject({ name: "vm-local", endpoint: null });
     await expect(view.setNodeEndpoint(f.id, b.id, actor, { host: (await rangeOf()).replace(".0/24", ".9") })).rejects.toMatchObject({ code: "CLUSTER_BAD_ENDPOINT" });
@@ -540,7 +622,7 @@ describe("who started a change", () => {
     await remove.removeFromNetwork(f.id, b.id, actor, { wait: true });
     await vi.waitFor(() => expect(b.run!.drain).toBe(true), { timeout: 5000, interval: 5 });
     await take();
-    expect(await jobs.sayToJob(f.id, b.id, "now")).toBe(true);
+    expect(await jobs.sayToJob(f.id, b.id, "now", f.users.owner)).toBe(true);
     await jobs.jobDone(f.id);
     expect(await jobOf()).toMatchObject({ state: "failed", step: "stop", error: "CLUSTER_RIGHT_LOST" });
     expect(changes()).toHaveLength(before);
@@ -697,6 +779,13 @@ describe("removing a node", () => {
     const [a, b] = await cluster("vm-a", "vm-b");
     a.services = [{ task: "Proxy", environment: "VELOCITY" }];
     b.services = [{ task: "Lobby" }, { task: "Survival", isStatic: true }];
+    const { NetworkBackupModel } = await import("@/lib/db/models/network-backup");
+    const backup = { network: f.id, service: "Survival-2", node: b.id, createdBy: actor };
+    const [, making] = await NetworkBackupModel.create([
+      { ...backup, state: "ready" },
+      { ...backup, state: "creating" },
+      { ...backup, node: a.id, state: "ready" },
+    ]);
     expect(await remove.removalOf(f.id, b.id)).toEqual({
       services: [
         { name: "Lobby-1", static: false, stopped: false },
@@ -705,6 +794,7 @@ describe("removing a node", () => {
       known: true,
       drains: true,
       online: true,
+      backups: 1,
     });
     const run = a.run!.startedAt;
     const job = await leave(b, true, async () => {
@@ -720,6 +810,8 @@ describe("removing a node", () => {
     });
     expect(job).toMatchObject({ state: "done", nodeName: "vm-b", errorNodes: [] });
     expect((await nodeDoc(b)).state).toBe("removed");
+    // Nothing waits for a backup it was at: it will never say how that ended.
+    expect(await NetworkBackupModel.findById(making._id)).toMatchObject({ state: "failed", error: "INTERRUPTED" });
     expect(b.unit).toBe("inactive");
     expect([b.wireguard, b.config]).toEqual([null, null]);
     // The first one: not restarted, without the peer, and without the entry now and at its next start.
@@ -770,11 +862,17 @@ describe("removing a node", () => {
     b.services = [{ task: "Lobby" }];
     const job = await leave(b, true, async () => {
       await draining();
-      expect(await jobs.sayToJob(f.id, b.id, "now")).toBe(true);
+      expect(await jobs.sayToJob(f.id, b.id, "now", f.users.owner)).toBe(true);
     });
     expect(job.state).toBe("done");
     expect(world.now.orders.some((o) => o.node === b.id && o.what === "stop")).toBe(true);
-    expect(await jobs.sayToJob(f.id, b.id, "now")).toBe(false);
+    expect(await jobs.sayToJob(f.id, b.id, "now", f.users.owner)).toBe(false);
+    // Who said it is in the log, beside who started the removal; what came too late is not.
+    expect((await removals()).map((entry) => [entry.details.result, entry.actor.toString()])).toEqual([
+      ["requested", actor],
+      ["now", f.users.owner],
+      [undefined, actor],
+    ]);
   });
 
   it.each([false, true])("keeps it after all when a person says so (its CloudNet ended itself meanwhile: %s)", async (ended) => {
@@ -783,13 +881,14 @@ describe("removing a node", () => {
     const job = await leave(b, true, async () => {
       await draining();
       if (ended) world.now.emptied(b);
-      await jobs.sayToJob(f.id, b.id, "cancel");
+      await jobs.sayToJob(f.id, b.id, "cancel", f.users.owner);
     });
     expect(job).toMatchObject({ state: "done", step: "cancelled" });
     expect((await nodeDoc(b)).cluster?.state).toBe("member");
     expect(b.run).toMatchObject({ drain: false });
     expect(a.run!.connected.has(b)).toBe(true);
     expect((await log()).at(-1)).toEqual(["NETWORK_NODE_REMOVED", "cancelled", "vm-b"]);
+    expect((await removals()).map((entry) => entry.actor.toString())).toEqual([actor, f.users.owner]);
   });
 
   it("can be taken back when it ended half way: the node is connected again", async () => {
@@ -1380,7 +1479,7 @@ describe("two networks", () => {
     ]) {
       await expect(tried()).rejects.toMatchObject({ statusCode: 404, code: "NODE_NOT_FOUND" });
     }
-    expect(await jobs.sayToJob(f.id, alien, "now")).toBe(false);
+    expect(await jobs.sayToJob(f.id, alien, "now", actor)).toBe(false);
     expect(world.now.orders).toHaveLength(asked);
 
     await remove.removeFromNetwork(f.id, own[f.id][1].id, actor, { wait: false });

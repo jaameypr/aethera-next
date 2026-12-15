@@ -46,7 +46,8 @@ describe("what a real CloudNet said", () => {
     ["Lobby-RUNNING-True-True-WARTEN", "running"],
     ["Lobby-RUNNING-True-True-INGAME", "inRound"],
     ["Lobby-ingame", "inRound"],
-    ["Lobby-RUNNING-False-True-LOBBY", "starting"],
+    // Its connection is closed, and its process still there: it saves and ends.
+    ["Lobby-RUNNING-False-True-LOBBY", "stopping"],
     ["Proxy-PREPARED-False-None-None", "starting"],
     ["Proxy-RUNNING-True-True-LOBBY", "running"],
     ["Proxy-RUNNING-False-True-LOBBY", "starting"],
@@ -63,7 +64,7 @@ describe("what a real CloudNet said", () => {
     const service = one(recorded.services[sample]);
     expect(service.phase).toBe(phase);
     // What it said in its last run is not told as if it were now.
-    if (phase === "starting" || phase === "stopped") expect(service).toMatchObject({ players: null, maxPlayers: null, motd: null });
+    if (phase !== "running" && phase !== "inRound") expect(service).toMatchObject({ players: null, maxPlayers: null, motd: null });
   });
 
   it.each([
@@ -197,8 +198,16 @@ describe("the phase of a service", () => {
   });
 
   it("is not online by what it said before it was stopped and started again", () => {
-    expect(phase({ lifeCycle: "RUNNING", connectedTime: -1, properties: says({}) })).toBe("starting");
+    expect(phase({ lifeCycle: "RUNNING", connectedTime: -1, pid: -1, properties: says({}) })).toBe("starting");
     expect(phase({ lifeCycle: "RUNNING", pid: -1, properties: says({}) })).toBe("starting");
+  });
+
+  it("is stopping once its connection is closed and its process is still there, also with no Bridge module's word", () => {
+    const gone = { lifeCycle: "RUNNING", connectedTime: -1, pid: 4242 };
+    expect(one(saidService("Game", { ...gone, properties: says({ "Online-Count": 3 }) }))).toMatchObject({ phase: "stopping", players: null, motd: null, startedAt: null });
+    expect(phase({ ...gone, properties: says({ State: "INGAME" }) })).toBe("stopping");
+    expect(phase({ ...gone, environment: "VELOCITY" })).toBe("stopping");
+    expect(phase({ ...gone, properties: {} }, false)).toBe("stopping");
   });
 
   it.each([

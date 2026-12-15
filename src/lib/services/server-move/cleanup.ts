@@ -11,7 +11,7 @@ import { ROUTER_PORT } from "@/host/rules/routing";
 import { playersDomainOf } from "@/lib/routing/routes-sync";
 import { MoveError, moveFailure, unreachable, notThere, messageOf, PORT_TAKEN, ROUTER_PORT_TAKEN } from "./failures";
 import { hostOf, reachable, targetFolder, archiveReferenced } from "./hosts";
-import { keysOn, ownPorts } from "@/lib/services/port-reservations";
+import { keysHeldByOthers, keysOn, ownPorts } from "@/lib/services/port-reservations";
 
 /**
  * The keys of the server's ports on the host it is on, that another server
@@ -21,13 +21,7 @@ import { keysOn, ownPorts } from "@/lib/services/port-reservations";
 export async function portsHeldByOthers(serverId: IServerMove["serverId"]): Promise<string[]> {
   const server = await ServerModel.findById(serverId).select("host port rconPort route").lean<IServer>();
   if (!server) return [];
-  const keys = keysOn(server.host, ownPorts(server));
-  if (!keys.length) return [];
-  const others = await ServerModel.find({ _id: { $ne: serverId }, portKeys: { $in: keys } })
-    .select("portKeys")
-    .lean<{ portKeys?: string[] }[]>();
-  const held = new Set(others.flatMap((other) => other.portKeys ?? []));
-  return keys.filter((key) => held.has(key));
+  return keysHeldByOthers(serverId, keysOn(server.host, ownPorts(server)));
 }
 
 /** What a move leaves on its hosts: put back, set aside or removed, as far as it is the move's own. */

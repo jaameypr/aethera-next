@@ -5,21 +5,25 @@ import { exec } from "./harness/harness";
 
 // A network's live state (#58) against a real CloudNet: a proxy, a static and
 // a rotating service, each through its phases, with the Bridge module and
-// without it. The rows are written; they ran nowhere yet.
+// without it.
 //
 // They need a network that is already there: the panel's database (the
 // MONGODB_URI of this process) and its nodes' connections in this process, a
 // network in it with one connected CloudNet node on a machine of the harness,
 // the Bridge module on, and the tasks Proxy (Velocity), Survival (static,
 // autoDeleteOnStop off) and Lobby (Paper, not static), each with
-// minServiceCount 0 and none of their services there:
+// minServiceCount 0 and none of their services there.
+// network-live.docker.test.ts makes that network and runs these rows on it:
 //
-//   NODES_TEST_STATE=1 NODES_TEST_STATE_NETWORK=<network id> NODES_TEST_STATE_MACHINE=<container>
-//   npx vitest run src/__tests__/nodes/network-state.docker.test.ts
+//   NODES_TEST_LIVE=1 npx vitest run src/__tests__/nodes/network-live.docker.test.ts -t "live state"
+//
+// In a process that has such a network by other means:
+// NODES_TEST_STATE=1 NODES_TEST_STATE_NETWORK=<network id> NODES_TEST_STATE_MACHINE=<container>.
 
 const ENABLED = process.env.NODES_TEST_STATE === "1";
-const NETWORK = process.env.NODES_TEST_STATE_NETWORK ?? "";
-const MACHINE = process.env.NODES_TEST_STATE_MACHINE ?? "";
+/** Known once the network is there, which is after this file was read. */
+let NETWORK = "";
+let MACHINE = "";
 const BRIDGE = "/opt/cloudnet/modules/CloudNet-Bridge.jar";
 const ASIDE = "/root/CloudNet-Bridge.jar";
 const MINUTE = 60_000;
@@ -56,6 +60,10 @@ const service = (name: string): NetworkServiceState | undefined => latest?.servi
 const inPhase = (name: string, phase: string, timeoutMs = 3 * MINUTE) =>
   until(`${name} to be ${phase}`, () => service(name)?.phase === phase, timeoutMs);
 
+/** Without the Bridge a server is "running" from its connection on, long before it has booted: its own log says when. */
+const booted = (...folders: string[]) =>
+  until(`${folders} to have booted`, () => folders.every((folder) => exec(MACHINE, `grep -q 'Done (' /opt/cloudnet/${folder}/logs/latest.log`).status === 0), 3 * MINUTE);
+
 /** As root on the machine: takes the Bridge module out or puts it back, which needs CloudNet to start anew. */
 async function bridge(on: boolean): Promise<void> {
   const [from, to] = on ? [ASIDE, BRIDGE] : [BRIDGE, ASIDE];
@@ -66,6 +74,8 @@ async function bridge(on: boolean): Promise<void> {
 
 describe.skipIf(!ENABLED)("the live state of a network, against a real CloudNet", () => {
   beforeAll(async () => {
+    NETWORK = process.env.NODES_TEST_STATE_NETWORK ?? "";
+    MACHINE = process.env.NODES_TEST_STATE_MACHINE ?? "";
     expect(NETWORK && MACHINE, "NODES_TEST_STATE_NETWORK and _MACHINE are needed").toBeTruthy();
     await (await import("@/lib/db/connection")).connectDB();
     states = await import("@/lib/networks/network-state");
@@ -80,7 +90,7 @@ describe.skipIf(!ENABLED)("the live state of a network, against a real CloudNet"
   afterAll(async () => {
     stop?.();
     states?.forgetNetworkStates();
-    await mongoose.disconnect();
+    if (process.env.NODES_TEST_LIVE !== "1") await mongoose.disconnect();
   });
 
   it("S1: the node with its machine's numbers, and the three tasks", () => {
@@ -125,6 +135,21 @@ describe.skipIf(!ENABLED)("the live state of a network, against a real CloudNet"
     expect(latest!.problem).toBeNull();
   }, 6 * MINUTE);
 
+  it("S3b: one that ends by its own command is seen to end, and not to start, until its process is gone", async () => {
+    const { serviceNow } = await import("@/lib/networks/service-client");
+    const { uniqueId } = service("Survival-1")!;
+    const seen: string[] = [];
+    await client.cloudnetCommand(node, "service Survival-1 command stop");
+    for (const end = Date.now() + MINUTE; seen.at(-1) !== "stopped" && Date.now() < end; ) {
+      const { phase } = await serviceNow(node, uniqueId);
+      if (seen.at(-1) !== phase) seen.push(phase);
+    }
+    expect(seen).toEqual(["running", "stopping", "stopped"]);
+    await inPhase("Survival-1", "stopped", MINUTE);
+    await client.cloudnetCommand(node, "service Survival-1 start");
+    await inPhase("Survival-1", "running");
+  }, 6 * MINUTE);
+
   it("S4: while a stop holds CloudNet's REST API, the network is slow, never away", async () => {
     let wasStale = false;
     const watching = states.watchNetworkState(NETWORK, (state) => {
@@ -147,6 +172,8 @@ describe.skipIf(!ENABLED)("the live state of a network, against a real CloudNet"
       await inPhase(name, "running", 2 * MINUTE);
       expect(service(name)).toMatchObject({ players: null, maxPlayers: null, motd: null, cpuPercent: null, memory: null });
     }
+    // CloudNet answers a stop when it is done, and one of a server that still boots waits for the boot.
+    await booted("local/services/Survival-1", "temp/services/Lobby-1_*");
     await client.cloudnetCommand(node, "service Survival-1 stop");
     await inPhase("Survival-1", "stopped", MINUTE);
   }, 12 * MINUTE);

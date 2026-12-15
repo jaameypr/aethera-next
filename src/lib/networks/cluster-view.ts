@@ -56,6 +56,7 @@ declare global {
  */
 async function look(members: ClusterNode[]): Promise<Seen> {
   const addresses = new Map(members.flatMap((n) => (n.cluster?.cloudnetId ? [[n.cluster.cloudnetId, n.cluster.address] as const] : [])));
+  const ranges = new Map(members.flatMap((n) => (n.cluster?.cloudnetId && n.local ? [[n.cluster.cloudnetId, n.local.servicePorts] as const] : [])));
   const asked = await Promise.all(
     members
       .filter((n) => n.state === "active")
@@ -73,7 +74,7 @@ async function look(members: ClusterNode[]): Promise<Seen> {
   const [first, ...rest] = groups[0].filter((id) => said.includes(id));
   if (first === undefined) return { ...NOTHING_SEEN, groups, said, draining };
   const tasksOf = (id: string) => tasksAt(id).catch(() => null);
-  const [reach, tasks, ...others] = await Promise.all([serviceReach(first, addresses).catch(() => []), tasksOf(first), ...rest.map(tasksOf)]);
+  const [reach, tasks, ...others] = await Promise.all([serviceReach(first, addresses, ranges).catch(() => []), tasksOf(first), ...rest.map(tasksOf)]);
   const known = new Set(tasks?.map((task) => task.name));
   // Those of the panel, and any other that one of them hears from.
   const there = told.flatMap(({ cloudnetId, seen }) => [cloudnetId, ...(seen ?? []).flatMap((one) => (one.self || one.ready ? [one.cloudnetId] : []))]);
@@ -189,7 +190,6 @@ export async function clusterView(networkId: string, options: { manage: boolean 
         canConnect:
           options.manage &&
           node.online &&
-          !node.local &&
           // One whose removal ended half way, or that was told to drain by hand, may be wanted again.
           (["alone", "joining", "apart"].includes(link) || (link === "draining" && job?.state !== "running")) &&
           // Those the others were lost to run on: restarting them would heal nothing.
@@ -198,6 +198,7 @@ export async function clusterView(networkId: string, options: { manage: boolean 
           (first?.id !== node.id || members.length > 1),
         address: options.manage ? (node.cluster?.address ?? null) : null,
         endpoint: options.manage ? node.endpoint : null,
+        local: options.manage ? node.local : null,
       };
     }),
     job: shown,

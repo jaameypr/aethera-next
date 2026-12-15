@@ -1,15 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { connectDB } from "@/lib/db/connection";
 import { UserModel } from "@/lib/db/models/user";
-import { RefreshTokenModel } from "@/lib/db/models/refresh-token";
 import { comparePassword } from "@/lib/auth/password";
-import { signAccessToken, signRefreshToken } from "@/lib/auth/jwt";
-import {
-  buildAccessCookieOptions,
-  buildAccessExpCookieOptions,
-  buildRefreshCookieOptions,
-} from "@/lib/auth/cookie-options";
-import crypto from "crypto";
+import { setSessionCookies, startSession } from "@/lib/auth/sessions";
 
 export async function POST(req: NextRequest) {
   try {
@@ -52,29 +45,13 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Create refresh token
-    const jti = crypto.randomUUID();
-    const { token: accessToken, expiresAt: accessExpiresAt } = await signAccessToken(
-      user._id.toString(),
-      user.roles,
-    );
-    const { token: refreshToken, expiresAt: refreshExpiresAt } =
-      await signRefreshToken(user._id.toString(), jti);
-
-    await RefreshTokenModel.create({
-      userId: user._id,
-      jti,
-      familyId: jti, // the first token of a new session
-      expiresAt: refreshExpiresAt,
-      revoked: false,
-      persistent: remember === true,
-    });
+    const tokens = await startSession(user, remember === true);
 
     const responseData = {
-      accessToken,
-      accessExpiresAt: accessExpiresAt.toISOString(),
-      refreshToken,
-      refreshExpiresAt: refreshExpiresAt.toISOString(),
+      accessToken: tokens.accessToken,
+      accessExpiresAt: tokens.accessExpiresAt.toISOString(),
+      refreshToken: tokens.refreshToken,
+      refreshExpiresAt: tokens.refreshExpiresAt.toISOString(),
       userId: user._id.toString(),
       username: user.username,
       email: user.email,
@@ -82,26 +59,7 @@ export async function POST(req: NextRequest) {
     };
 
     const response = NextResponse.json(responseData);
-
-    response.cookies.set(
-      "access_token",
-      accessToken,
-      buildAccessCookieOptions(),
-    );
-    response.cookies.set(
-      "access_token_exp",
-      accessExpiresAt.toISOString(),
-      buildAccessExpCookieOptions(accessExpiresAt),
-    );
-    response.cookies.set(
-      "refresh_token",
-      refreshToken,
-      buildRefreshCookieOptions({
-        persist: remember === true,
-        refreshExpiresAt,
-      }),
-    );
-
+    setSessionCookies(response.cookies, tokens);
     return response;
   } catch (error) {
     console.error("Login error:", error);

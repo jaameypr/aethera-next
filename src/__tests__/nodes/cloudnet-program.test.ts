@@ -35,6 +35,7 @@ let cloudnetMain: typeof import("@/host/cloudnet/main");
 
 type Handler = (req: NextRequest, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
 const handlers = new Map<string, Handler>();
+const pieceRoutes = {} as Record<string, Handler>;
 
 const PANEL = "https://panel.test";
 const admin = new mongoose.Types.ObjectId().toString();
@@ -45,6 +46,11 @@ let panelDown = false;
 const routedFetch: typeof fetch = async (input, init) => {
   const url = new URL(String(input));
   if (url.origin !== PANEL || panelDown) throw new TypeError(`fetch failed: ${url.origin}`);
+  const piece = /^\/api\/runner\/bulk\/([^/]+)\/([^/]+)$/.exec(url.pathname);
+  if (piece) {
+    const [, transfer, index] = piece;
+    return pieceRoutes[init?.method ?? "GET"](new NextRequest(url, init as never), { params: Promise.resolve({ transfer, index }) });
+  }
   const handler = handlers.get(url.pathname);
   if (!handler) return new Response("not found", { status: 404 });
   return handler(new NextRequest(url, init as never), { params: Promise.resolve({}) });
@@ -56,6 +62,9 @@ const NODE_ANSWER = { node: { uniqueId: "Node-1" }, version: "4.0.0-RC17" };
 let fake: http.Server;
 let restPort = 0;
 const restSeen: string[] = [];
+/** A template's files, by the query that names one. */
+const templateFiles = new Map<string, Buffer>();
+const TEMPLATE = "/api/v3/template/local/Lobby/default/file";
 
 function startFakeCloudnet(): Promise<void> {
   fake = http.createServer((req, res) => {
@@ -77,6 +86,20 @@ function startFakeCloudnet(): Promise<void> {
     if (req.method === "GET" && req.url === "/api/v3/node") {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify(NODE_ANSWER));
+      return;
+    }
+    const { pathname, search } = new URL(req.url!, "http://cloudnet.test");
+    if (req.method === "POST" && pathname === `${TEMPLATE}/create`) {
+      const parts: Buffer[] = [];
+      req.on("data", (part: Buffer) => parts.push(part));
+      req.on("end", () => {
+        templateFiles.set(search, Buffer.concat(parts));
+        res.writeHead(204).end();
+      });
+      return;
+    }
+    if (req.method === "GET" && pathname === `${TEMPLATE}/download` && templateFiles.has(search)) {
+      res.writeHead(200, { "content-type": "application/octet-stream" }).end(templateFiles.get(search));
       return;
     }
     res.writeHead(404).end();
@@ -148,6 +171,9 @@ beforeAll(async () => {
   ] as const) {
     handlers.set(route, (await import(`@/app/api/runner/${file}/route`)).POST as Handler);
   }
+  const bulk = await import("@/app/api/runner/bulk/[transfer]/[index]/route");
+  pieceRoutes.GET = bulk.GET as unknown as Handler;
+  pieceRoutes.PUT = bulk.PUT as unknown as Handler;
   await startFakeCloudnet();
 });
 
@@ -186,12 +212,14 @@ beforeEach(async () => {
   helperAsked = [];
   helperGate = null;
   restSeen.length = 0;
+  templateFiles.clear();
   stateDir = await mkdtemp(path.join(os.tmpdir(), "aethera-cloudnet-program-"));
   configPath = path.join(stateDir, "cloudnet.json");
   await writeFile(
     configPath,
     JSON.stringify({
-      cloudnetDir: "/opt/cloudnet",
+      // One that is there, as its disk's free space is looked at; on Windows without the drive.
+      cloudnetDir: stateDir.replace(/^[A-Za-z]:/, "").replaceAll("\\", "/"),
       restUrl: `http://127.0.0.1:${restPort}`,
       cloudnetVersion: "4.0.0-RC17",
       proxyPort: 25565,
@@ -245,7 +273,7 @@ const TIMING = {
 /** Adds a CloudNet node in a new network and enrolls its runner, as the install does. */
 async function enrolled(name = "lobby") {
   const { createNetwork } = await import("@/lib/networks/network.service");
-  const network = await createNetwork("Main", "main", admin);
+  const network = await createNetwork("Main", "main", await nodeMaker(admin));
   const { token, nodeId } = await nodes.addNode(name, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
   await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch, role: "cloudnet" });
   // The REST credentials the install created, which only the runner reads.
@@ -316,6 +344,19 @@ describe("a CloudNet runner through the real gateway", () => {
     expect(answer).toMatchObject({ status: 200, contentType: "application/json" });
     expect(JSON.parse(answer.body)).toEqual(NODE_ANSWER);
     expect(restSeen).toEqual(["POST /api/v3/auth", "GET /api/v3/node"]);
+  });
+
+  it("writes a template's file and reads it again, its bytes in pieces through the panel", async () => {
+    const nodeId = await enrolled();
+    start();
+    await online(nodeId);
+    const bytes = new TextEncoder().encode("motd=hello\n");
+    const query = { path: "server.properties" };
+    const upload = { kind: "user-upload", userId: admin } as const;
+    await cloudnet.cloudnetUpload(nodeId, { path: `${TEMPLATE}/create`, query }, bytes, bytes.byteLength, upload);
+    expect(templateFiles.get("?path=server.properties")?.toString()).toBe("motd=hello\n");
+    const got = await cloudnet.cloudnetDownload(nodeId, { path: `${TEMPLATE}/download`, query }, 1024, { kind: "user-download", userId: admin });
+    expect(await new Response(got.stream).text()).toBe("motd=hello\n");
   });
 
   it("opens a port through the root helper, answers the list, and audits it asked for, then done", async () => {
@@ -423,7 +464,10 @@ describe("a CloudNet runner through the real gateway", () => {
     start();
     await online(nodeId);
     await nodes.revokeNode(nodeId, admin);
-    await until(() => logs.some((l) => /refuses this node/i.test(l)));
+    await until(() => logs.some((l) => /The panel revoked this node/.test(l)));
+    // It says how a CloudNet node is taken off its machine: there is no container to remove.
+    expect(logs.join("\n")).toContain("--role cloudnet --uninstall");
+    expect(logs.join("\n")).not.toContain("docker");
     expect(presence.isOnline(nodeId)).toBe(false);
     await expect(outbox.sendOrder(nodeId, "node.version", {}, 600)).rejects.toThrow(/not active/);
     expect(await failure(cloudnet.listNodePorts(nodeId))).toMatchObject({ statusCode: 404 });
