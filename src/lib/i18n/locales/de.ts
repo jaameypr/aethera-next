@@ -417,7 +417,7 @@ export const de = {
       online: "Online",
       switchedOff: "Abgeschaltet",
       offline: "Offline",
-      pending: "Wartet auf Anmeldung",
+      pending: "Wartet auf Installation",
       revoked: "Gesperrt",
       runnerVersion: "Runner {version}",
       key: "Schlüssel {fingerprint}",
@@ -443,7 +443,7 @@ export const de = {
       revokeTitle: "Node {name} sperren?",
       revokeDesc:
         "Sein Runner wird sofort getrennt und kann sich mit seinem Schlüssel nie wieder verbinden. Um die Maschine wieder zu nutzen, füge sie als neuen Node hinzu.",
-      revokeArmed: "Klick noch einmal, um ihn zu widerrufen. Das lässt sich nicht rückgängig machen.",
+      revokeArmed: "Klick noch einmal, um ihn zu sperren. Das lässt sich nicht rückgängig machen.",
       revokeServers:
         "Server auf diesem Node: {count}. Sie bleiben im Panel, als Server eines entfernten Nodes markiert, und können nur noch gelöscht werden; Löschen entfernt sie nur aus dem Panel. Ihre Container bleiben unverändert auf der Maschine, bis sie dort entfernt werden.",
       revokeMoves:
@@ -502,7 +502,7 @@ export const de = {
         tooOld: "Update nötig",
         tooNew: "Neuer als dieses Panel",
         updating: "Wird aktualisiert…",
-        update: "Aktualisieren",
+        update: "Runner aktualisieren",
         updateAll: "Alle Runner aktualisieren",
         failed: "Das letzte Update ist fehlgeschlagen: {error}",
         failedNoReason: "Das letzte Update ist fehlgeschlagen",
@@ -1077,7 +1077,7 @@ export const de = {
       waiting: "Warte, bis der Node sich verbindet…",
       enrolled: "Der Node hat sich verbunden und startet CloudNet…",
       online: "Der Node {name} ist online.",
-      revoked: "Der Node wurde widerrufen.",
+      revoked: "Der Node wurde gesperrt.",
       gone: "Der Node gehört nicht mehr zu diesem Netzwerk.",
       expired: "Der Befehl ist abgelaufen, bevor sich der Node verbunden hat. Fordere einen neuen Befehl an.",
       lost: "Du hast keinen Zugriff mehr auf dieses Netzwerk.",
@@ -1157,15 +1157,15 @@ export const de = {
       online: "Online",
       offline: "Offline",
       pending: "Wartet auf Installation",
-      revoked: "Widerrufen",
+      revoked: "Gesperrt",
       version: "CloudNet {version}",
       ports: "Ports",
-      revoke: "Widerrufen",
-      revokeTitle: "Node {name} widerrufen?",
+      revoke: "Sperren",
+      revokeTitle: "Node {name} sperren?",
       revokeDesc:
         "Sein Runner wird sofort abgeschnitten und kann sich nie wieder mit seinem Schlüssel verbinden. CloudNet läuft auf der Maschine weiter. Um die Maschine wieder zu nutzen, füge sie als neuen Node hinzu.",
-      revokeArmed: "Klick noch einmal, um ihn zu widerrufen. Das lässt sich nicht rückgängig machen.",
-      revokedToast: "Node {name} widerrufen",
+      revokeArmed: "Klick noch einmal, um ihn zu sperren. Das lässt sich nicht rückgängig machen.",
+      revokedToast: "Node {name} gesperrt",
       cancel: "Abbrechen",
       close: "Schließen",
       newCommand: "Neuer Befehl",
@@ -1180,7 +1180,7 @@ export const de = {
       errors: {
         load: "Die Nodes konnten nicht geladen werden",
         add: "Der Node konnte nicht hinzugefügt werden.",
-        revoke: "Der Node konnte nicht widerrufen werden.",
+        revoke: "Der Node konnte nicht gesperrt werden.",
       },
     },
   },
@@ -2733,9 +2733,9 @@ export const de = {
       NETWORK_NODE_STANDALONE_FAILED:
         "Der Node {node} des Netzwerks {network} konnte nicht wieder für sich allein laufen (gestartet von {actor})",
       NETWORK_NODE_STANDALONE_CANCELLED: "{actor} hat abgebrochen, dass der Node {node} des Netzwerks {network} wieder für sich allein läuft",
-      NETWORK_NODE_SHUT_OUT: "Der Node {node} des Netzwerks {network} lässt {revoked} nicht mehr herein (widerrufen von {actor})",
+      NETWORK_NODE_SHUT_OUT: "Der Node {node} des Netzwerks {network} lässt {revoked} nicht mehr herein (gesperrt von {actor})",
       NETWORK_NODE_SHUT_OUT_FAILED:
-        "Der Node {node} des Netzwerks {network} lässt {revoked} vielleicht noch herein, weil er es noch nicht erfahren hat (widerrufen von {actor})",
+        "Der Node {node} des Netzwerks {network} lässt {revoked} vielleicht noch herein, weil er es noch nicht erfahren hat (gesperrt von {actor})",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "Größe unbekannt",
@@ -2885,7 +2885,7 @@ export const de = {
         NETWORK_CLUSTER_APPLIED: "Node-Adressen neu verteilt",
         NETWORK_NODE_REMOVED: "Node aus Netzwerk entfernt",
         NETWORK_NODE_STANDALONE: "Node wieder für sich allein",
-        NETWORK_NODE_SHUT_OUT: "Widerrufener Node ausgesperrt",
+        NETWORK_NODE_SHUT_OUT: "Gesperrter Node ausgeschlossen",
       },
       nodesLog: "Nodes",
     },
@@ -3029,7 +3029,7 @@ export const de = {
     pasteOneLine: "Nur die erste der {count} eingefügten Zeilen wurde übernommen: Die Konsole nimmt einen Befehl auf einmal.",
     accessLost: "Du hast keinen Zugriff mehr auf diese Konsole. Frag einen Admin dieses Netzwerks.",
     loginEnded: "Deine Anmeldung ist abgelaufen. Melde dich neu an und verbinde dich dann noch einmal.",
-    nodeRemoved: "Dieser Node wurde aus diesem Netzwerk entfernt oder widerrufen, deshalb ist seine Konsole beendet.",
+    nodeRemoved: "Dieser Node wurde aus diesem Netzwerk entfernt oder gesperrt, deshalb ist seine Konsole beendet.",
     replaced:
       "Diese Konsole ist in zu vielen Tabs offen, deshalb geht die Ausgabe hier nicht weiter. Verbinde dich noch einmal, um ihr in diesem zu folgen.",
     refused: "Das Panel zeigt diese Konsole nicht an ({status}).",
@@ -3408,7 +3408,7 @@ export const de = {
       noOtherNode: "Gerade ist kein anderer Node mit diesem verbunden, also wurde nichts kopiert. Welche verbunden sind, steht im Tab Nodes.",
       storageShared: "Alle Nodes benutzen diesen Speicher gemeinsam, also gibt es nichts zu kopieren.",
       revokedNotShutOut:
-        "Es wurde nichts kopiert: Dieser Node lässt vielleicht noch einen widerrufenen Node herein, und die Kopie ginge auch dorthin. Der Tab Nodes nennt ihn. Versuch es noch einmal, sobald er dort nicht mehr genannt wird.",
+        "Es wurde nichts kopiert: Dieser Node lässt vielleicht noch einen gesperrten Node herein, und die Kopie ginge auch dorthin. Der Tab Nodes nennt ihn. Versuch es noch einmal, sobald er dort nicht mehr genannt wird.",
       strangeNode:
         "Es wurde nichts kopiert: CloudNet auf diesem Node ist vielleicht mit einem Node verbunden, der kein aktiver Node dieses Netzwerks ist, und die Kopie ginge auch dorthin. Gib in der Konsole dieses Nodes cluster nodes ein, um zu sehen, welche Nodes er kennt, und nimm diesen mit cluster remove und seinem Namen heraus.",
       peersUnknown: "Es wurde nichts kopiert: CloudNet hat nicht gesagt, mit welchen Nodes es verbunden ist. Versuch es noch einmal.",
@@ -3822,7 +3822,7 @@ export const de = {
     outdated: "Hat alte Adressen",
     address: "{address} im Cluster",
     revoked:
-      "Diese Nodes wurden widerrufen: {nodes}. Die anderen Nodes des Netzwerks lassen sie nicht mehr herein, außer hier ist einer genannt. Entferne sie, um sie aus der Liste zu nehmen.",
+      "Diese Nodes wurden gesperrt: {nodes}. Die anderen Nodes des Netzwerks lassen sie nicht mehr herein, außer hier ist einer genannt. Entferne sie, um sie aus der Liste zu nehmen.",
     stillIn: {
       away: "{node} war nicht da und lässt {revoked} vielleicht noch herein. Er erfährt es, sobald er zurück ist.",
       note: "Die anderen Nodes des Netzwerks lassen diese Maschine ab dann nicht mehr herein. Dabei startet nichts neu.",
@@ -4079,7 +4079,7 @@ export const de = {
       desc: "Löscht das Netzwerk mit seinen Mitgliedern aus dem Panel. Was auf den Maschinen liegt, bleibt dort, bis du es deinstallierst.",
       ownerOnly: "Nur der Eigentümer des Netzwerks kann es löschen.",
       loadFailed: "Was dem Löschen des Netzwerks im Weg steht, konnte nicht geladen werden.",
-      inTheWay: "Diese Nodes sind noch im Netzwerk. Widerrufe sie zuerst im Tab „Nodes“:",
+      inTheWay: "Diese Nodes sind noch im Netzwerk. Sperre sie zuerst im Tab „Nodes“:",
       active: "angemeldet",
       pending: "wartet auf seine Installation",
       toNodes: "Zu den Nodes",
@@ -4114,7 +4114,7 @@ export const de = {
       runnerTooNew: "Der Runner auf diesem Node ist neuer als dieses Panel. Aktualisiere zuerst das Panel.",
       runnerCurrent: "Der Runner auf diesem Node ist schon aktuell.",
       ownerOnly: "Nur der Eigentümer des Netzwerks kann es löschen.",
-      networkHasNodes: "In diesem Netzwerk sind noch Nodes. Widerrufe sie zuerst.",
+      networkHasNodes: "In diesem Netzwerk sind noch Nodes. Sperre sie zuerst.",
       confirmName: "Das ist nicht der Name des Netzwerks.",
     },
   },

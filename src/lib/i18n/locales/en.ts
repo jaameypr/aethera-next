@@ -413,7 +413,7 @@ export const en = {
       online: "Online",
       switchedOff: "Switched off",
       offline: "Offline",
-      pending: "Waiting for enrollment",
+      pending: "Waiting for install",
       revoked: "Revoked",
       runnerVersion: "Runner {version}",
       key: "Key {fingerprint}",

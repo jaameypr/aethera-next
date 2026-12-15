@@ -264,6 +264,6 @@ describe("in German", () => {
     expect(document.body.textContent).not.toContain("RAW");
 
     await server(() => latest().emit("end", { reason: "node" }));
-    expect(status()).toMatch(/aus diesem Netzwerk entfernt oder widerrufen/);
+    expect(status()).toMatch(/aus diesem Netzwerk entfernt oder gesperrt/);
   });
 });
