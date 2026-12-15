@@ -83,6 +83,20 @@ export const PROJECT_LOG_ACTIONS = [
   "NETWORK_MEMBER_REMOVED",
   /** A CloudNet node console command, with its full text (`command`) and `outcome`: requested, hint or refused (`reason`). */
   "NETWORK_CONSOLE_COMMAND",
+  /**
+   * A change to a template of a CloudNet network (nodeId, nodeName, `template` as storage/prefix/name; `result: "failed"`
+   * with `error` when it failed, and part of it may have been made): the template made, or deleted with all it held, ...
+   */
+  "NETWORK_TEMPLATE_CREATED",
+  "NETWORK_TEMPLATE_DELETED",
+  /** ... a file written or uploaded (`path`, `size`), ... */
+  "NETWORK_TEMPLATE_FILE_WRITTEN",
+  /** ... a file deleted (`path`), or every file in a folder (`folder: true`, `count`), ... */
+  "NETWORK_TEMPLATE_FILE_DELETED",
+  /** ... a folder made (`path`), ... */
+  "NETWORK_TEMPLATE_FOLDER_CREATED",
+  /** ... or a zip unpacked into it (`count` files of `size` bytes). */
+  "NETWORK_TEMPLATE_UNPACKED",
 ] as const;
 
 export { NODES_LOG_KEY } from "@/lib/constants/nodes";

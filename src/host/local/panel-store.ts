@@ -9,6 +9,7 @@ import { nodeStreamToWeb } from "./files";
 import { assertUploadOwner, sweepOld } from "./staging";
 import { claimRoom } from "./disk-room";
 import { claimsFolder, roomClaims } from "./room-claims";
+import { openTemplateZip } from "./template-zip";
 import { createPieceUploads, PIECE_UPLOAD_FOLDER } from "./upload-staging";
 
 /**
@@ -128,6 +129,9 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
   // promised on their disk (room-claims), in this process or the worker's.
   claimRoom(roomClaims(() => claimsFolder(deps.storage.getDataDir())));
 
+  const pieceFolder = () => path.join(path.resolve(deps.storage.getDataDir()), PIECE_UPLOAD_FOLDER);
+  const pieceUploads = createPieceUploads(pieceFolder);
+
   return {
     uploads: {
       async save(name, data) {
@@ -155,7 +159,9 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
       },
     },
 
-    pieceUploads: createPieceUploads(() => path.join(path.resolve(deps.storage.getDataDir()), PIECE_UPLOAD_FOLDER)),
+    pieceUploads,
+
+    templateZip: (owner, uploadId) => openTemplateZip(path.join(pieceFolder(), pieceUploads.fileName(owner, uploadId))),
 
     // Next to the archives they become: the import renames one into place.
     importUploads: createPieceUploads(() => path.join(path.resolve(deps.storage.getBackupDir()), IMPORT_FOLDER)),

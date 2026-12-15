@@ -45,6 +45,9 @@ const WITH_BODIES: RelayPairs = [
   ["GET", /^\/api\/v3\/a+$/],
 ];
 
+/** One part of a template's name, as the pairs have it. */
+const PART = "[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}";
+
 function thrownBy(fn: () => unknown): unknown {
   try {
     fn();
@@ -71,7 +74,17 @@ describe("the numbers both sides keep to", () => {
 
 describe("a call the relay makes", () => {
   it("is one of exactly these pairs", () => {
-    expect(RELAY_ALLOWED.map(([method, pattern]) => [method, pattern.source])).toEqual([
+    expect(RELAY_ALLOWED.slice(8).map(([method, pattern]) => `${method} ${pattern.source.replaceAll("\\/", "/").replaceAll(PART, "<part>")}`)).toEqual([
+      "GET ^/api/v3/templateStorage$",
+      "GET ^/api/v3/templateStorage/<part>/templates$",
+      "POST ^/api/v3/template/<part>/<part>/<part>/create$",
+      "DELETE ^/api/v3/template/<part>/<part>/<part>$",
+      "GET ^/api/v3/template/<part>/<part>/<part>/exists$",
+      "POST ^/api/v3/template/<part>/<part>/<part>/directory/create$",
+      "GET ^/api/v3/template/<part>/<part>/<part>/file/exists$",
+      "DELETE ^/api/v3/template/<part>/<part>/<part>/file$",
+    ]);
+    expect(RELAY_ALLOWED.slice(0, 8).map(([method, pattern]) => [method, pattern.source])).toEqual([
       ["GET", "^\\/api\\/v3\\/node$"],
       ["GET", "^\\/api\\/v3\\/node\\/ping$"],
       ["GET", "^\\/api\\/v3\\/node\\/logLines$"],
@@ -135,7 +148,7 @@ describe("a path the relay takes", () => {
   it.each(["/api/v3/node", "/api/v3/node/ping", "/api/v3/node/logLines", "/api/v3/cluster/Node-1/command"])("lets %s through", (p) => expect(relayPathProblem(p)).toBeNull());
 
   it.each([
-    "/api/v3/service/Lobby-1/logLines", "/api/v3/template/local/Proxy/default",
+    "/api/v3/service/Lobby-1/logLines", "/api/v3/template/local/Proxy", "/api/v3/template/local/Proxy/default/deploy",
     "/api/v2/node", "/api/v3", "/api/v3/", "/api/v3//node", "/api/v3/../auth", "/api/v3/./node",
     "/api/v3/%2e%2e/auth", "/api/v3/a%2Fb", "/api/v3\\user", "/api/v3/node?x=1", "/api/v3/node#x",
     "/api/v3/auth", "/api/v3/auth/refresh", "/API/V3/Auth", "/api/v3/user", "/api/v3/User/abc",

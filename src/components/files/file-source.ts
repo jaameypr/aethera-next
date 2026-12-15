@@ -75,6 +75,10 @@ export interface FileSource {
   /** Which folder this is: the manager reads anew when it changes. */
   readonly key: string;
   readonly can: FileSourceAbilities;
+  /** Rows shown of one folder (and of a search) until more are asked for; without it, all of them. */
+  readonly rowsAtOnce?: number;
+  /** Said before a folder is deleted and once it is, where that does not do all the words "deleted" say. */
+  readonly folderDelete?: { ask: (path: string) => string; done: string };
 
   /** The entries of `folder`: all below it too, unless `can.listsByFolder`. */
   list(folder: string): Promise<FileEntry[]>;

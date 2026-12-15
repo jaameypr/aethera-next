@@ -12,6 +12,8 @@ import { isNetworkPermission } from "@/lib/networks/permissions";
 
 type Row = { permission: string; global?: string; duringMaintenance?: true };
 
+/** A template is code the network's services run: reading one is for those who may change it. */
+const TEMPLATES: Row = { permission: "network.templates" };
 const VIEW_AND_NODES: Row = { permission: "network.view", global: "nodes.manage" };
 
 const EXPECTED: Record<string, Record<string, Row>> = {
@@ -54,6 +56,13 @@ const EXPECTED: Record<string, Record<string, Row>> = {
   "[key]/services/[name]/route.ts": {
     GET: { permission: "network.view" },
   },
+  "[key]/templates/route.ts": { GET: TEMPLATES, POST: TEMPLATES },
+  "[key]/templates/transfer/route.ts": { GET: TEMPLATES },
+  "[key]/templates/[storage]/[prefix]/[name]/route.ts": { DELETE: TEMPLATES },
+  "[key]/templates/[storage]/[prefix]/[name]/files/route.ts": { GET: TEMPLATES, PUT: TEMPLATES, POST: TEMPLATES, DELETE: TEMPLATES },
+  "[key]/templates/[storage]/[prefix]/[name]/download/route.ts": { GET: TEMPLATES },
+  "[key]/templates/[storage]/[prefix]/[name]/uploads/[uploadId]/route.ts": { GET: TEMPLATES, PUT: TEMPLATES, DELETE: TEMPLATES },
+  "[key]/templates/[storage]/[prefix]/[name]/uploads/[uploadId]/finish/route.ts": { POST: TEMPLATES },
 };
 
 /** The one route without a network in its path: a user's own networks, and a new one. Its handlers, as written. */
@@ -81,6 +90,7 @@ const IMPORTERS: Record<string, string[]> = {
   "src/app/(app)/networks/[key]/services/[name]/page.tsx": ["page-guard", "service-names", "service-tabs"],
   "src/app/(app)/networks/[key]/services/page.tsx": ["page-guard"],
   "src/app/(app)/networks/[key]/settings/page.tsx": ["network-access", "page-guard"],
+  "src/app/(app)/networks/[key]/templates/page.tsx": ["network-nodes", "page-guard"],
   "src/app/(app)/networks/page.tsx": ["network-access", "network-nodes"],
   // Names and texts only, in the browser.
   "src/components/networks/add-network-member-dialog.tsx": ["permissions"],

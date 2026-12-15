@@ -126,9 +126,11 @@ const LIST: PortList = { opened: [{ port: 25570, proto: "tcp" }], fixed: FIXED }
 
 async function handlers(options: { helper?: Helper; call?: (c: RestCall) => Promise<unknown>; log?: (line: string) => void } = {}) {
   const call = vi.fn(options.call ?? (async () => ({ status: 200, contentType: "application/json", body: "{}" })));
+  const bulk = { upload: vi.fn(async () => {}), download: vi.fn(async () => {}) };
   const h = createCloudnetHandlers({
     config,
     relay: { call } as never,
+    bulk,
     helper: options.helper ?? fakeHelper({ ok: true, ports: LIST }).helper,
     store: await store(),
     update: async (_pin, install) => install(),
@@ -137,7 +139,7 @@ async function handlers(options: { helper?: Helper; call?: (c: RestCall) => Prom
     diskBusy: () => false,
     log: options.log ?? (() => {}),
   });
-  return { h, call };
+  return { h, call, bulk };
 }
 
 describe("the CloudNet runner's orders", () => {
@@ -387,6 +389,28 @@ describe("the CloudNet runner's orders", () => {
     expect(await h["cloudnet.rest"]!(sent)).toEqual(answer);
     expect(call).toHaveBeenCalledTimes(1);
     expect(call).toHaveBeenCalledWith(sent);
+  });
+
+  it("hand bytes to the transfers for a template's endpoints only, and note a refusal in the journal", async () => {
+    const lines: string[] = [];
+    const { h, call, bulk } = await handlers({ log: (line) => lines.push(line) });
+    const transfer = "t".repeat(22);
+    const up = { path: "/api/v3/template/local/Lobby/default/file/create", query: { path: "server.properties" }, transfer, size: 3 };
+    const down = { path: "/api/v3/template/local/Lobby/default/download", query: {}, transfer };
+    await h["cloudnet.restUpload"]!(up);
+    await h["cloudnet.restDownload"]!(down);
+    expect(bulk.upload.mock.calls).toEqual([[up]]);
+    expect(bulk.download.mock.calls).toEqual([[down]]);
+    expect(lines).toEqual([]);
+
+    await expect(h["cloudnet.restUpload"]!({ ...up, query: { path: "../x" } })).rejects.toMatchObject({ code: "REFUSED" });
+    await expect(h["cloudnet.restUpload"]!({ ...up, path: up.path.replace("create", "append") })).rejects.toMatchObject({ code: "PATH_REFUSED" });
+    await expect(h["cloudnet.restDownload"]!({ ...down, path: "/api/v3/node/config" })).rejects.toMatchObject({ code: "PATH_REFUSED" });
+    expect(bulk.upload).toHaveBeenCalledTimes(1);
+    expect(bulk.download).toHaveBeenCalledTimes(1);
+    expect(call).not.toHaveBeenCalled();
+    expect(lines).toHaveLength(3);
+    expect(lines.every((l) => l.startsWith("Refused a REST call of the panel: "))).toBe(true);
   });
 
   it("never hand the relay a path it does not take, nor a call that is not one", async () => {

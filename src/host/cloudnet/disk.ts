@@ -1,7 +1,6 @@
 import type { CloudnetFilesOrderType } from "../protocol/cloudnet-files";
-import type { PanelClient } from "../runner/client";
 import type { OrderFn } from "../runner/order-handler";
-import { RunnerTransfers } from "../runner/transfer";
+import type { RunnerTransfers } from "../runner/transfer";
 import { ServiceControl } from "./backups/control";
 import { createBackupHandlers } from "./backups/handlers";
 import { ServiceBackups } from "./backups/jobs";
@@ -20,19 +19,15 @@ import type { RestCredentials } from "./rest";
  * of all, whether or not the panel can be reached.
  */
 
-/** Transfers at once. Each holds two pieces of 8 MiB, and the runner's unit gives it 256 MB in all. */
-const TRANSFERS_MAX = 4;
-
 export async function createDisk(d: {
   config: CloudnetConfig;
   backupsDir: string;
   credentials: () => Promise<RestCredentials>;
-  client: PanelClient;
+  transfers: RunnerTransfers;
   signal: AbortSignal;
   log: (line: string) => void;
 }): Promise<{ handlers: Record<CloudnetFilesOrderType, OrderFn>; busy: () => boolean }> {
-  const { log, signal } = d;
-  const transfers = new RunnerTransfers(d.client, { signal, max: TRANSFERS_MAX });
+  const { log, signal, transfers } = d;
   const files = new FilesClient({ signal });
   const store = new BackupStore(d.backupsDir);
   const journal = new BackupJournal(d.backupsDir);

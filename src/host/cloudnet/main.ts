@@ -10,8 +10,10 @@ import { runChannel, type Timing } from "../runner/channel";
 import { enroll } from "../runner/enroll";
 import { OrderHandler } from "../runner/order-handler";
 import { DEFAULT_STATE_DIR, loadKey, stateDir } from "../runner/state";
+import { RunnerTransfers } from "../runner/transfer";
 import { RUNNER_VERSION } from "../runner/version";
 import { BACKUPS_DIR } from "./backups/store";
+import { CloudnetBulk } from "./bulk";
 import { CLOUDNET_CONFIG_PATH, loadCloudnetConfig, loadRestCredentials } from "./config";
 import { createDisk } from "./disk";
 import { runFilesHelper } from "./files/main";
@@ -46,6 +48,10 @@ import { clearUpdate, fetchUpdate, releaseBase } from "./update";
 export const SESSION_OK_FILE = "session-ok";
 /** In the state folder: where the runner puts the build the root helper replaces it with. */
 const UPDATE_FOLDER = "update";
+/** In the state folder: the files of templates on their way to or from the panel (bulk.ts). */
+const BULK_FOLDER = "bulk";
+/** Transfers with the panel at once. Each holds two pieces of 8 MiB, and the runner's unit gives it 256 MB in all. */
+const TRANSFERS_MAX = 6;
 /** The same for the helper: at its fixed place. */
 export const UPDATE_DIR = path.join(DEFAULT_STATE_DIR, UPDATE_FOLDER);
 
@@ -175,19 +181,30 @@ export async function runCloudnet(options: {
       // A download a stop cut short, or that the helper took for this runner.
       await clearUpdate(updateDir).catch(() => {});
       const relay = new RestRelay({ baseUrl: config.restUrl, credentials: () => loadRestCredentials(dir) });
+      // One count for templates, files and backups: each transfer holds pieces in memory.
+      const transfers = new RunnerTransfers(setup.client, { signal: setup.signal, max: TRANSFERS_MAX });
       const disk = await createDisk({
         config,
         backupsDir: options.backupsDir ?? BACKUPS_DIR,
         credentials: () => loadRestCredentials(dir),
-        client: setup.client,
+        transfers,
         signal: setup.signal,
         log: setup.log,
       });
+      const bulk = new CloudnetBulk({
+        relay,
+        transfers,
+        folder: path.join(dir, BULK_FOLDER),
+        cloudnetDir: config.cloudnetDir,
+        signal: setup.signal,
+      });
+      await bulk.clear().catch((err: unknown) => setup.log(`The folder for transfers could not be emptied: ${err instanceof Error ? err.message : String(err)}`));
       const handlers = createCloudnetHandlers({
         config,
         disk: disk.handlers,
         diskBusy: disk.busy,
         relay,
+        bulk,
         helper: options.helper ?? ((r, o) => askHelper(r, o)),
         store: setup.store,
         update: (pin, install) =>

@@ -24,6 +24,7 @@ const RUNNER_ALLOWED = new Set([
   "runner/address.ts",
   "runner/announce.ts",
   "runner/stream.ts",
+  // The files of templates, in pieces to and from the panel (#60): the panel's client, checksums, nothing of the host.
   "runner/transfer.ts",
 ]);
 /** Of the local host: a file written whole, and the walk into a folder others write to. */

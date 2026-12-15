@@ -13,6 +13,7 @@ import {
   PROTOCOL_MIN,
   ROUTING_PROTOCOL,
   SHARED_ORDERS,
+  TRANSFER_ORDER_TIMEOUT_MS,
   answerMaxBytes,
   orderTimeoutMs,
   ordersFor,
@@ -60,6 +61,8 @@ describe("the roles of a node", () => {
     expect([...SHARED_ORDERS]).toEqual(["node.version", "node.capacity", "node.uptime", "node.announce"]);
     expect([...CLOUDNET_ORDERS]).toEqual([
       "cloudnet.rest",
+      "cloudnet.restUpload",
+      "cloudnet.restDownload",
       "cloudnet.hostMetrics",
       "cloudnet.restart",
       "cloudnet.ports",
@@ -170,6 +173,9 @@ describe("the CloudNet orders' answers and timeouts", () => {
     expect(orderTimeoutMs("cloudnet.hostMetrics", {})).toBe(ORDER_TIMEOUT_MS);
     expect(orderTimeoutMs("cloudnet.ports", {})).toBe(60_000);
     expect(orderTimeoutMs("cloudnet.update", {})).toBe(600_000);
+    // As every order that moves a file: its transfer ends it when nothing comes any more.
+    expect(orderTimeoutMs("cloudnet.restUpload", {})).toBe(TRANSFER_ORDER_TIMEOUT_MS);
+    expect(orderTimeoutMs("cloudnet.restDownload", {})).toBe(TRANSFER_ORDER_TIMEOUT_MS);
   });
 
   it("speaks protocol 5, keeps serving 2, and the firewall and routing stay at 4 and 3", () => {
