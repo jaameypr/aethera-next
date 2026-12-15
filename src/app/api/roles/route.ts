@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { withPermission } from "@/lib/auth/guards";
 import { listAllRoles, createRole } from "@/lib/services/role.service";
 import { errorResponse } from "@/lib/api/errors";
+import { assertMayManageRole } from "@/lib/services/grant-limits";
 
 export const GET = withPermission("admin.roles", async () => {
   try {
@@ -12,7 +13,7 @@ export const GET = withPermission("admin.roles", async () => {
   }
 });
 
-export const POST = withPermission("admin.roles", async (req: NextRequest) => {
+export const POST = withPermission("admin.roles", async (req: NextRequest, { session }) => {
   try {
     const body = await req.json();
     const { name, description, permissions } = body;
@@ -24,6 +25,7 @@ export const POST = withPermission("admin.roles", async (req: NextRequest) => {
       );
     }
 
+    await assertMayManageRole(session.userId, null, permissions || []);
     const role = await createRole({ name, description, permissions: permissions || [] });
     return Response.json(role);
   } catch (error) {

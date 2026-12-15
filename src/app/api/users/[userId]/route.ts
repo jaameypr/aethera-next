@@ -6,6 +6,7 @@ import {
   deleteUser,
 } from "@/lib/services/user.service";
 import { errorResponse } from "@/lib/api/errors";
+import { assertMayManageUser } from "@/lib/services/grant-limits";
 
 export const GET = withPermission("admin.users", async (_req: NextRequest, { params }) => {
   try {
@@ -19,9 +20,10 @@ export const GET = withPermission("admin.users", async (_req: NextRequest, { par
   }
 });
 
-export const PATCH = withPermission("admin.users", async (req: NextRequest, { params }) => {
+export const PATCH = withPermission("admin.users", async (req: NextRequest, { session, params }) => {
   try {
     const body = await req.json();
+    await assertMayManageUser(session.userId, params.userId, body ?? {});
     const user = await updateUser(params.userId, body);
     if (!user) {
       return Response.json({ error: "User not found" }, { status: 404 });
@@ -41,8 +43,9 @@ export const PATCH = withPermission("admin.users", async (req: NextRequest, { pa
   }
 });
 
-export const DELETE = withPermission("admin.users", async (_req: NextRequest, { params }) => {
+export const DELETE = withPermission("admin.users", async (_req: NextRequest, { session, params }) => {
   try {
+    await assertMayManageUser(session.userId, params.userId);
     await deleteUser(params.userId);
     return Response.json({ success: true });
   } catch (error) {

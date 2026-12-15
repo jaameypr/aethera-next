@@ -2,6 +2,7 @@ import { NextRequest } from "next/server";
 import { withPermission } from "@/lib/auth/guards";
 import { listAllUsers, createUser } from "@/lib/services/user.service";
 import { errorResponse } from "@/lib/api/errors";
+import { assertMayManageUser } from "@/lib/services/grant-limits";
 
 export const GET = withPermission("admin.users", async () => {
   try {
@@ -12,7 +13,7 @@ export const GET = withPermission("admin.users", async () => {
   }
 });
 
-export const POST = withPermission("admin.users", async (req: NextRequest) => {
+export const POST = withPermission("admin.users", async (req: NextRequest, { session }) => {
   try {
     const body = await req.json();
     const { username, email, password, enabled, roles, permissions } = body;
@@ -24,6 +25,7 @@ export const POST = withPermission("admin.users", async (req: NextRequest) => {
       );
     }
 
+    await assertMayManageUser(session.userId, null, { roles, permissions });
     const result = await createUser({
       username,
       email,
