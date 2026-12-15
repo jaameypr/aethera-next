@@ -355,12 +355,13 @@ export async function runCloudnet(options: {
           }),
         lastUpdate: () => readLastUpdate(path.join(HELPER_STATE_DIR, LAST_UPDATE_FILE)),
         cloudnetVersion: installed,
-        cloudnetUpdates: (install) =>
+        cloudnetUpdates: (install, diskBusy) =>
           new CloudnetUpdates({
             dir: path.join(dir, CLOUDNET_FOLDER),
             helperDir: options.helperDir ?? HELPER_STATE_DIR,
             installed,
             install,
+            diskBusy,
             fetch,
             log: setup.log,
           }),

@@ -117,10 +117,17 @@ export function createCloudnetHandlers(d: {
   lastUpdate: () => Promise<LastUpdate | null>;
   /** What is done with the files and backups of static services (files/handlers.ts, backups/handlers.ts). */
   disk: Record<CloudnetFilesOrderType, OrderFn>;
-  /** A backup is made or restored now: an update, which ends this process, waits for another time. */
+  /**
+   * A backup is made or restored now: an update waits for another time, as
+   * it ends this process, or CloudNet with the service. One that begins is
+   * in this the moment its order is taken.
+   */
   diskBusy: () => boolean;
   /** Updates of CloudNet itself (cloudnet-update.ts); `install` asks the helper. Refused without it. */
-  cloudnetUpdates?: (install: (order: { id: string; version: string }) => Promise<void>) => Pick<CloudnetUpdates, "start" | "state">;
+  cloudnetUpdates?: (
+    install: (order: { id: string; version: string }) => Promise<void>,
+    diskBusy: () => boolean,
+  ) => Pick<CloudnetUpdates, "start" | "state" | "underWay" | "downloading">;
   /** CloudNet's version by root's record, which an update changes while this runs; the config's when not given. */
   cloudnetVersion?: () => Promise<string>;
   log?: (line: string) => void;
@@ -234,7 +241,19 @@ export function createCloudnetHandlers(d: {
   const cloudnetUpdates = d.cloudnetUpdates?.(async ({ id, version }) => {
     const answer = await ask({ verb: "updateCloudnet", id, version });
     if (answer.state !== "updating") throw new Error("The CloudNet helper did not say it updates CloudNet");
-  });
+  }, d.diskBusy);
+
+  /** A backup or a restore: none begins while CloudNet or this runner is updated, which would stop it halfway. */
+  function notWhileUpdated(begin: OrderFn): OrderFn {
+    return async (...a) => {
+      const underWay = await cloudnetUpdates?.underWay();
+      // From here on nothing is waited for until the job has begun (diskBusy): an update may begin any moment, too.
+      if (underWay || cloudnetUpdates?.downloading || updating) {
+        throw new HostError("NODE_UPDATING", "CloudNet or the runner of this node is being updated: try again once that is done");
+      }
+      return begin(...a);
+    };
+  }
 
   return {
     "node.version": async (a) => {
@@ -294,6 +313,8 @@ export function createCloudnetHandlers(d: {
     },
     "cloudnet.update": async (a) => update(checked(() => parseReleasePin(a))),
     ...d.disk,
+    "cloudnet.backups.create": notWhileUpdated(d.disk["cloudnet.backups.create"]),
+    "cloudnet.backups.restore": notWhileUpdated(d.disk["cloudnet.backups.restore"]),
     "cloudnet.updateCloudnet": async (a) => {
       const order = checked(() => parseCloudnetUpdateOrder(a));
       if (!cloudnetUpdates) refuse("This runner does not update CloudNet");
@@ -327,6 +348,11 @@ export function createCloudnetHandlers(d: {
     },
     "cloudnet.clusterConfig": async (a) => {
       const spec = checked(() => parseClusterConfigOrder(a));
+      // A node that joins takes the cluster's game modes: one whose service is stopped for a restore might be gone then.
+      // A restart alone needs no such care: the backups' journal brings a service that met one to its end.
+      if (spec?.restart && d.diskBusy()) {
+        throw new HostError("BACKUP_BUSY", "A backup is being made or restored on this node: try again once that is done");
+      }
       const answer = await ask(spec ? { verb: "clusterConfig", ...spec } : { verb: "clusterLocal" });
       if (answer.state !== "restarting" && answer.state !== "saved") {
         throw new Error("The CloudNet helper did not say what became of CloudNet's config");

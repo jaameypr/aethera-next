@@ -514,15 +514,21 @@ describe("the files in CloudNet's folder", () => {
 
 describe("the runner's side of the order", () => {
   const ORDER = { id: ID, version: NEW, digest: releaseDigest(NEW_RELEASE) };
-  const updates = (o: { install?: () => Promise<void>; fetch?: typeof fetch } = {}) =>
+  const updates = (o: { install?: () => Promise<void>; fetch?: typeof fetch; diskBusy?: () => boolean } = {}) =>
     new CloudnetUpdates({
       dir: runnerDir,
       helperDir,
       installed: async () => installed,
       install: o.install ?? (() => stage()),
       fetch: o.fetch ?? fetchOf(),
+      diskBusy: o.diskBusy ?? (() => false),
       releases: RELEASES,
     });
+  /** Its part is over, and its folder cleared: nothing of it works on after the test. */
+  const over = async (u: CloudnetUpdates) => {
+    await vi.waitFor(() => expect(u.downloading).toBe(false));
+    await vi.waitFor(() => expect(existsSync(runnerDir)).toBe(false));
+  };
 
   it("answers at once, downloads, hands the files to the helper, and says how far it is", async () => {
     let install: () => void = () => {};
@@ -539,6 +545,56 @@ describe("the runner's side of the order", () => {
     expect((await u.state()).running?.step).toBe("start");
     await update(machine());
     expect(await u.state()).toMatchObject({ running: null, last: { id: ID, ok: false } });
+  });
+
+  it("begins nothing while a backup is made or restored on the node, and says so with a code of its own", async () => {
+    let busy = true;
+    const fetcher = vi.fn(fetchOf());
+    const u = updates({ diskBusy: () => busy, fetch: fetcher });
+    await expect(u.start(ORDER)).rejects.toMatchObject({ code: "BACKUP_BUSY" });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await u.state()).toMatchObject({ running: null, last: null });
+    expect(await u.underWay()).toBe(false);
+    busy = false;
+    expect(await u.start(ORDER)).toEqual({ state: "updating" });
+    await over(u);
+  });
+
+  it("asks once more right before root's part, which would stop the service under a backup", async () => {
+    let busy = false;
+    const install = vi.fn(() => stage());
+    const plain = fetchOf();
+    const u = updates({
+      diskBusy: () => busy,
+      install,
+      fetch: (async (url: string, init?: RequestInit) => {
+        busy = true;
+        return plain(url, init);
+      }) as typeof fetch,
+    });
+    await u.start(ORDER);
+    await vi.waitFor(async () => expect((await u.state()).last).toMatchObject({ ok: false, back: true, reason: expect.stringMatching(/backup/) }));
+    expect(install).not.toHaveBeenCalled();
+    await over(u);
+  });
+
+  it("is under way from its first moment until root's part ended", async () => {
+    const u = updates();
+    expect(await u.underWay()).toBe(false);
+    await u.start(ORDER);
+    expect(u.downloading).toBe(true);
+    for (let i = 0; i < 20; i++) expect(await u.underWay()).toBe(true);
+    await over(u);
+    expect(await u.underWay()).toBe(true);
+    await update(machine());
+    expect(await u.underWay()).toBe(false);
+  });
+
+  it("is one, for two orders at the same moment", async () => {
+    const u = updates();
+    const both = await Promise.allSettled([u.start(ORDER), u.start({ ...ORDER, id: "another0123456789" })]);
+    expect(both.map((one) => one.status).sort()).toEqual(["fulfilled", "rejected"]);
+    await over(u);
   });
 
   it("refuses a version it does not know, other files than its own, and what is not newer", async () => {
