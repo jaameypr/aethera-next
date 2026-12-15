@@ -1,10 +1,10 @@
 import { describe, it, expect } from "vitest";
 import {
   CLUSTER_NODES_MAX,
-  CLUSTER_RANGES,
   clusterAddress,
-  clusterRangeAt,
+  freeRanges,
   endpointHost,
+  isClusterAddress,
   isClusterRange,
   networkOf,
   parseClusterConfigOrder,
@@ -13,7 +13,7 @@ import {
   parseWireguardOrder,
   parseWireguardSpec,
   rangeTaken,
-  rangeTouches,
+  usedOfBlocks,
 } from "@/host/protocol/cluster";
 import { ProtocolError } from "@/host/protocol/check";
 
@@ -28,8 +28,10 @@ const peer = (n: number, more: object = {}) => ({ publicKey: KEY(n), host: `203.
 const spec = (more: object = {}) => ({ address: "10.80.3.1", range: RANGE, peers: [peer(2)], ...more });
 
 describe("a network's range", () => {
-  it("is a /24 of the block, written by its first address", () => {
-    for (const range of ["10.64.0.0/24", "10.80.3.0/24", "10.127.255.0/24"]) expect(isClusterRange(range)).toBe(true);
+  it("is a /24 of one of the blocks, written by its first address", () => {
+    for (const range of ["10.64.0.0/24", "10.80.3.0/24", "10.127.255.0/24", "172.16.0.0/24", "172.31.255.0/24", "192.168.1.0/24"]) {
+      expect(isClusterRange(range)).toBe(true);
+    }
     for (const range of [
       "0.0.0.0/0",
       "10.80.0.0/16",
@@ -37,7 +39,9 @@ describe("a network's range", () => {
       "10.80.3.1/24",
       "10.63.255.0/24",
       "10.128.0.0/24",
-      "192.168.1.0/24",
+      "172.32.0.0/24",
+      "192.169.0.0/24",
+      "203.0.113.0/24",
       "10.80.03.0/24",
       "10.80.3.0/24 ",
       "10.80.3.0",
@@ -49,22 +53,33 @@ describe("a network's range", () => {
     }
   });
 
-  it("is one of as many as the block holds", () => {
-    expect(clusterRangeAt(0)).toBe("10.64.0.0/24");
-    expect(clusterRangeAt(CLUSTER_RANGES - 1)).toBe("10.127.255.0/24");
-    expect(isClusterRange(clusterRangeAt(CLUSTER_RANGES))).toBe(false);
+  it("is one of as many as the blocks hold, less those a machine uses", () => {
+    const all = freeRanges("10.64.0.0/10", []);
+    expect([all.length, all[0], all.at(-1)]).toEqual([16384, "10.64.0.0/24", "10.127.255.0/24"]);
+    expect([...all, ...freeRanges("172.16.0.0/12", []), ...freeRanges("192.168.0.0/16", [])].every(isClusterRange)).toBe(true);
+    const used = ["192.168.0.0/17", "192.168.130.0/23", "192.168.255.9/32", "192.167.0.0/16", "192.169.0.0/16", "0.0.0.0/0", "128.0.0.0/1"];
+    const left = freeRanges("192.168.0.0/16", used);
+    expect([left.length, left[0], left.at(-1)]).toEqual([125, "192.168.128.0/24", "192.168.254.0/24"]);
+    // The same rule as the one the helper refuses by.
+    expect(freeRanges("192.168.0.0/16", []).filter((range) => !rangeTaken(range, used))).toEqual(left);
+    expect(freeRanges("10.64.0.0/10", ["10.0.0.0/8"])).toEqual([]);
     expect(clusterAddress("10.80.3.0/24", 1)).toBe("10.80.3.1");
     expect(clusterAddress("10.80.3.0/24", 254)).toBe("10.80.3.254");
     for (const n of [0, 255, -1, 1.5]) expect(() => clusterAddress("10.80.3.0/24", n)).toThrow(ProtocolError);
   });
 
-  it("does not cover a network the machine uses, but may lie in a very large one", () => {
+  it("shares no address with a network the machine uses, however large", () => {
     expect(rangeTaken(RANGE, ["10.80.3.0/24"])).toBe(true);
     expect(rangeTaken(RANGE, ["10.80.0.0/16"])).toBe(true);
     expect(rangeTaken(RANGE, ["10.80.3.17/32"])).toBe(true);
     expect(rangeTaken(RANGE, ["10.80.4.0/24", "192.168.0.0/16"])).toBe(false);
-    expect(rangeTaken(RANGE, ["10.0.0.0/8"])).toBe(false);
-    expect(rangeTouches(RANGE, ["10.0.0.0/8"])).toBe(true);
+    expect(rangeTaken(RANGE, ["10.0.0.0/8"])).toBe(true);
+    // A default route, also in the two halves a VPN may write it in, is no one's net.
+    expect(rangeTaken(RANGE, ["0.0.0.0/0", "0.0.0.0/1", "128.0.0.0/1"])).toBe(false);
+    // What can be in the way, and of that the nets that are in it most come first: the rest may be cut.
+    expect(usedOfBlocks(["10.64.0.1/32", "203.0.113.0/24", "172.17.0.0/16", "0.0.0.0/1", "10.0.0.0/8", "10.1.0.0/16"])).toEqual(["10.0.0.0/8", "172.17.0.0/16", "10.64.0.1/32"]);
+    expect(["10.64.0.1", "172.16.0.1", "192.168.0.1"].every(isClusterAddress)).toBe(true);
+    expect(["10.63.0.1", "203.0.113.1", "fd00::1", null].some(isClusterAddress)).toBe(false);
     expect(networkOf("10.80.3.17", 24)).toBe("10.80.3.0/24");
     expect(networkOf("nope", 24)).toBeNull();
   });
@@ -121,7 +136,7 @@ describe("the peers a node is given", () => {
     ["the node's own address for a peer", spec({ peers: [peer(2, { address: "10.80.3.1" })] })],
     ["one address twice", spec({ peers: [peer(2), peer(3, { address: "10.80.3.2" })] })],
     ["one key twice", spec({ peers: [peer(2), peer(3, { publicKey: KEY(2) })] })],
-    ["a range that is none of the block's", { address: "192.168.1.1", range: "192.168.1.0/24", peers: [] }],
+    ["a range that is none of the blocks'", { address: "203.0.113.1", range: "203.0.113.0/24", peers: [] }],
     ["the whole block", spec({ range: "10.64.0.0/10" })],
     ["a command beside the peer", spec({ peers: [peer(2, { postUp: "sh" })] })],
     ["a command beside the peers", { ...spec(), PostUp: "sh" }],

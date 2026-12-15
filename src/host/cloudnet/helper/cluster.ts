@@ -5,12 +5,11 @@ import { HostError } from "../../errors";
 import { writeWhole } from "../../local/write-whole";
 import { list, object, ProtocolError, whole } from "../../protocol/check";
 import {
-  CLUSTER_BLOCK,
   parseWireguardSpec,
   rangeTaken,
-  rangeTouches,
   SERVICE_PORTS,
   USED_RANGES_MAX,
+  usedOfBlocks,
   WIREGUARD_KEY,
   type ClusterConfigSpec,
   type ClusterStatus,
@@ -36,10 +35,10 @@ import { RULE_PORTS_MAX, type PeerRule, type WireguardSystem } from "./wireguard
  *
  * What someone who has taken over the runner or the panel gets from it.
  * Neither is trusted: each field is checked here again, and none is free
- * text. At most 15 peers, each with one address of one /24 inside
- * 10.64.0.0/10, a /24 that holds nothing this machine is known to use (its
- * own addresses, small nets, gateways, name servers and neighbours). So such
- * a person can let a machine of theirs reach, over TCP, CloudNet's node port
+ * text. At most 15 peers, each with one address of one private /24 (in
+ * CLUSTER_BLOCKS) that shares no address with any net this machine is in or
+ * has a route to, in any table, nor with its gateways, name servers and
+ * neighbours. So such a person can let a machine of theirs reach, over TCP, CloudNet's node port
  * and the ports of its services at this node's address in that net, and
  * nothing else there: not SSH, not REST (peerPorts, from root's config).
  * They can open UDP 51820 to addresses they choose, on which WireGuard
@@ -48,6 +47,10 @@ import { RULE_PORTS_MAX, type PeerRule, type WireguardSystem } from "./wireguard
  * (the internet, another network's range, this machine's own nets) into the
  * tunnel, name a program, or open another port. That person ran CloudNet
  * already: the relay is CloudNet admin (protocol/cloudnet.ts).
+ *
+ * What the machine cannot tell is what lies behind its default route alone,
+ * or goes into IPsec by a policy without a route: a private host there that
+ * has an address of the /24 chosen is reached no more, its peer is instead.
  *
  * A change of the peers is all or nothing. The wanted state goes to disk
  * first, then the new rules, the interface, and the old rules' end; if a
@@ -298,7 +301,7 @@ export class ClusterKeeper {
       // Without the cluster's id: the panel has it, and no page needs it.
       config: file?.mode === "cluster" ? { mode: "cluster", self: file.self, nodes: file.nodes } : { mode: "local" },
       // Only what a range could meet, and only here cut to what an answer holds: the check below sees it whole.
-      used: (await system.usedNetworks()).filter((one) => rangeTouches(CLUSTER_BLOCK, [one])).slice(0, USED_RANGES_MAX),
+      used: usedOfBlocks(await system.usedNetworks()).slice(0, USED_RANGES_MAX),
     };
   }
 
@@ -320,7 +323,7 @@ export class ClusterKeeper {
         if (spec.peers.some((p) => p.publicKey === publicKeyOf(key))) throw refused("A peer has this node's own key");
         // The range it has was checked when it came: taking a peer away never fails over a net that is new here.
         if (spec.range !== current?.spec.range && rangeTaken(spec.range, await system.usedNetworks())) {
-          throw new HostError("RANGE_TAKEN", `${spec.range} holds addresses this machine uses already`);
+          throw new HostError("RANGE_TAKEN", `${spec.range} is in a network this machine uses already`);
         }
       }
       const wish: Placed | null = spec && { spec, port: c.wireguardPort, open: peerPorts(c) };

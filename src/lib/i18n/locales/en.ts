@@ -3681,7 +3681,7 @@ export const en = {
       "These nodes were revoked: {nodes}. The network's other nodes let them in no more, unless one is named here. Remove them to take them off the list.",
     stillIn: {
       away: "{node} was away and may still let {revoked} in. It is told as soon as it is back.",
-      note: "The network's other nodes let this machine in no more from then on. That restarts nothing.",
+      note: "The network's other nodes let this machine in no more from then on. That restarts nothing. If someone else had control of the machine, look at the tasks, groups and templates of the other nodes: what was put there stays, and runs on.",
       trying: "{node} has not confirmed yet that it lets {revoked} in no more. The panel keeps asking it.",
     },
     actions: {
@@ -3722,7 +3722,8 @@ export const en = {
         remove: "{node} could not be removed",
         standalone: "{node} could not be taken back to a single node",
       },
-      again: "Nothing is lost: you can start it again, and it goes on from where it stopped.",
+      again:
+        "What was done until then stays. Where CloudNet was restarted or stopped, its services ended with it; the files of static services and the templates are still there. You can start it again, and it goes on from where it stopped.",
       nodes: "Nodes: {nodes}",
       running: "Step {step} of {count}",
       dismiss: "Hide",
@@ -3777,6 +3778,10 @@ export const en = {
     loose: {
       hint: "These tasks keep their files, but are tied to no node: {tasks}. When the node with their files is away, CloudNet starts them on another one with empty files, and a world looks as if it were gone. Tie each one to its node in the console:",
       example: "tasks task Survival add node Node-1",
+    },
+    orphans: {
+      hint: "The nodes these tasks are tied to are gone, so they start nowhere: {tasks}. The files of the static ones are still on the old machine. If you need them, copy them to a node of this network first.",
+      commands: "Then give each task its new node, with these commands in the console:",
     },
     reach: {
       loopback:
@@ -3844,10 +3849,11 @@ export const en = {
       localNode: "One of the nodes is on the panel's own machine. The panel does not set up a cluster there.",
       nodeOffline: "A node that is needed for this is not connected to the panel.",
       noEndpoint: "It is not known where a node is reached. Set it with Address.",
-      badEndpoint: "That is no address another node can use. Enter an IP address and a port from 1 to 65535. Addresses from 10.64.0.0 to 10.127.255.255 are for the clusters themselves.",
+      badEndpoint: "That is no address another node can use. Enter an IP address and a port from 1 to 65535. Addresses from 10.64.0.0 to 10.127.255.255, and the network's own private range, are for the clusters themselves.",
+      sameKey: "A node gave a WireGuard key that another node has. If one machine is a copy of the other, install the node on it anew. If not, someone else may have control of the node named here: revoke it.",
       sameEndpoint: "Two nodes have the same address and port. Behind one router, each needs a port of its own, which the router passes on to it.",
-      noRange: "No private address range is left that none of the machines uses.",
-      rangeUsed: "The network's private range is in use on one of the machines. Nothing was changed there.",
+      noRange: "No private address range is left that none of the machines uses. The networks and routes of the machines named here are in the way.",
+      rangeUsed: "The machine named here uses the network's private range already, or has a route to it. Nothing was changed there.",
       noHandshake:
         "The nodes do not reach each other over WireGuard. Check their addresses, and that your provider's firewall lets UDP port 51820 through. No CloudNet was restarted.",
       firstNotBack: "CloudNet on the first node did not come back with its new address. It was put back to how it was. The node's console and its log say more.",
@@ -3860,6 +3866,7 @@ export const en = {
       notInOne: "This network has no cluster.",
       notRemoving: "Nothing is waiting for this node's services any more.",
       interrupted: "The panel was restarted in the middle of it.",
+      rightLost: "Whoever started it may not manage this network's nodes any more, so it went no further. Someone who may can start it again.",
     },
   },
   networkUpdates: {

@@ -29,6 +29,7 @@ export const CLUSTER_CODES = [
   "CLUSTER_NO_ENDPOINT",
   "CLUSTER_BAD_ENDPOINT",
   "CLUSTER_SAME_ENDPOINT",
+  "CLUSTER_SAME_KEY",
   "CLUSTER_NO_RANGE",
   "CLUSTER_RANGE_USED",
   "CLUSTER_NO_HANDSHAKE",
@@ -42,6 +43,7 @@ export const CLUSTER_CODES = [
   "CLUSTER_NOT_IN_ONE",
   "CLUSTER_NOT_REMOVING",
   "CLUSTER_INTERRUPTED",
+  "CLUSTER_RIGHT_LOST",
   "NODE_IN_CLUSTER",
 ] as const;
 export type ClusterCode = (typeof CLUSTER_CODES)[number];
@@ -90,6 +92,7 @@ export interface ServiceReach {
 }
 
 export interface ClusterJobView {
+  id: string;
   kind: ClusterJobKind;
   nodeId: string | null;
   nodeName: string;
@@ -100,6 +103,18 @@ export interface ClusterJobView {
   startedAt: string;
   error: string | null;
   errorNodes: string[];
+  /** Of a removal: the tasks that only that node could run, and nobody gave another one yet. */
+  orphans: OrphanView[];
+}
+
+/**
+ * A task that can start nowhere, as every node it is tied to has left.
+ * `commands` gives it another one in CloudNet's console; null where the panel
+ * knows none to name, or where the task's name would mean other tasks too.
+ */
+export interface OrphanView {
+  task: string;
+  commands: string[] | null;
 }
 
 export interface ClusterView {
@@ -118,6 +133,8 @@ export interface ClusterView {
   leftover: { node: string; tasks: string[] }[];
   /** Static tasks of a cluster that are tied to no node: one may start where its files are not. */
   loose: string[];
+  /** Tasks that can start nowhere, without those the job names. */
+  orphans: OrphanView[];
   /** More than one node is in the cluster. */
   clustered: boolean;
   /** The one node left of a cluster still listens on its private address: it can go back to 127.0.0.1. */

@@ -130,7 +130,7 @@ function said(stderr: unknown, stdout: unknown): string {
 }
 
 /** Runs `file` with `args`, and nothing around them; resolves to what it printed. Also wireguard-system.ts's. */
-export function run(file: string, args: string[], o: { timeoutMs?: number; uid?: number; gid?: number } = {}): Promise<string> {
+export function run(file: string, args: string[], o: { timeoutMs?: number; uid?: number; gid?: number; maxBytes?: number } = {}): Promise<string> {
   const timeoutMs = o.timeoutMs ?? PROGRAM_TIMEOUT_MS;
   return new Promise((resolve, reject) => {
     execFile(
@@ -142,7 +142,7 @@ export function run(file: string, args: string[], o: { timeoutMs?: number; uid?:
         // Nothing of the helper's own environment: the panel's typings name variables a node never has.
         env: ENV as NodeJS.ProcessEnv,
         encoding: "utf8",
-        maxBuffer: OUTPUT_MAX_BYTES,
+        maxBuffer: o.maxBytes ?? OUTPUT_MAX_BYTES,
         windowsHide: true,
       },
       (err: Error | null, stdout: string, stderr: string) => {

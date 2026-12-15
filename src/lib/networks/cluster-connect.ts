@@ -1,6 +1,5 @@
 import "server-only";
 
-import { isHostError } from "@/host/errors";
 import { CLOUDNET_NODE_ID } from "@/host/protocol/cloudnet";
 import { inRange, rangeTaken, type ClusterStatus } from "@/host/protocol/cluster";
 import { HttpError } from "@/lib/api/errors";
@@ -21,6 +20,7 @@ import {
 } from "./cluster-members";
 import {
   checkEndpoints,
+  checkKeys,
   clusterNodesOf,
   ClusterProblem,
   firstNode,
@@ -185,13 +185,15 @@ async function placed(
   const said = await statusOf(nodes);
   // A config a failed try left behind holds its address in place as well.
   const fixed = nodes.some((n, i) => isMember(n) || said[i].config.mode === "cluster");
-  const used = [...new Set(said.flatMap((s) => s.used))];
+  checkKeys(await clusterNodesOf(networkId), nodes, said.map((s) => s.publicKey));
+  // Where a node is reached is in no range either, though only the others may route there.
+  const using = nodes.map((n, i) => ({ name: n.name, used: [...said[i].used, `${n.endpoint!.host}/32`] }));
   const ids = await cloudnetIds(nodes, said);
   const refused = new Set<string>();
   let range = await rangeOf(networkId);
   for (;;) {
-    if (range === null || (!fixed && (refused.has(range) || rangeTaken(range, used)))) {
-      range = await claimRange(networkId, used, refused);
+    if (range === null || (!fixed && (refused.has(range) || using.some(({ used }) => rangeTaken(range!, used))))) {
+      range = await claimRange(networkId, using, refused);
     }
     const all: ClusterNode[] = [];
     for (const [i, node] of nodes.entries()) {
@@ -207,11 +209,9 @@ async function placed(
       await putPeers(all, all, range);
       return { all, range };
     } catch (err) {
-      if (!isHostError(err) || err.code !== "RANGE_TAKEN") throw err;
+      if (!(err instanceof ClusterProblem) || err.code !== "CLUSTER_RANGE_USED") throw err;
       refused.add(range);
-      if (fixed || refused.size >= RANGE_TRIES) {
-        throw new ClusterProblem("CLUSTER_RANGE_USED", `The private range ${range} is in use on a machine of the network already`, names(nodes));
-      }
+      if (fixed || refused.size >= RANGE_TRIES) throw err;
     }
   }
 }
