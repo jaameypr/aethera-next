@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, waitFor, fireEvent, cleanup } from "@testing-library/react";
+import { toast } from "sonner";
 import { NetworkPlayersPanel } from "@/components/networks/network-players-panel";
+import { en } from "@/lib/i18n/locales/en";
 
 // The Players tab: the list for everyone who sees the network, kick and send
 // only for who may (canAct, from the server); names are text, never markup.
@@ -13,7 +15,7 @@ vi.mock("@/context/locale-context", async () => {
   const t = i18n.buildT(i18n.getTranslations("en"));
   return { useLocale: () => ({ locale: "en", t, setLocale: vi.fn(), isPending: false }) };
 });
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn(), warning: vi.fn() } }));
 vi.mock("@/components/ui/dialog", () => ({
   Dialog: ({ open, children }: { open?: boolean; children: React.ReactNode }) => (open ? <>{children}</> : null),
   DialogContent: ({ children }: { children: React.ReactNode }) => <div role="dialog">{children}</div>,
@@ -44,6 +46,7 @@ let answer: Record<string, unknown>;
 
 beforeEach(() => {
   replace.mockReset();
+  vi.clearAllMocks();
   calls = [];
   answer = { ...base, players: [player(ANNA, "Anna"), player("11111111-2222-4333-8444-555555555555", "Bert", "Survival-1")] };
   routes = { "GET /api/networks/lobby/players": () => ({ status: 200, body: answer }) };
@@ -133,6 +136,45 @@ describe("the Players tab", () => {
     fireEvent.click(screen.getByRole("button", { name: "Kick Anna" }));
     fireEvent.click(within_dialog("Kick"));
     expect(await screen.findByText("That player is not online any more.")).toBeTruthy();
+  });
+
+  it("does not call a kick done that nobody saw the end of", async () => {
+    routes[`POST /api/networks/lobby/players/${ANNA}/kick`] = () => ({ status: 200, body: { player: { id: ANNA, name: "Anna" }, outcome: "unknown" } });
+    render(<NetworkPlayersPanel networkKey="lobby" />);
+    await screen.findByText("Anna");
+    fireEvent.click(screen.getByRole("button", { name: "Kick Anna" }));
+    fireEvent.click(within_dialog("Kick"));
+    await waitFor(() => expect(toast.warning).toHaveBeenCalledWith(expect.stringContaining("did not say in time whether it was done")));
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("offers no kick and no send while the list is old, also in a question that is open, and says why", async () => {
+    render(<NetworkPlayersPanel networkKey="lobby" />);
+    await screen.findByText("Anna");
+    fireEvent.click(screen.getByRole("button", { name: "Kick Anna" }));
+    answer = { ...answer, stale: true, problem: "CLOUDNET_UNREACHABLE" };
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+    await waitFor(() => expect(screen.getAllByRole("status")[0].textContent).toMatch(/CloudNet does not answer on the node.*This is the list as of/));
+    const disabled = (name: string) => (screen.getByRole("button", { name }) as HTMLButtonElement).disabled;
+    expect([disabled("Kick Anna"), disabled("Send Anna"), (within_dialog("Kick") as HTMLButtonElement).disabled]).toEqual([true, true, true]);
+    fireEvent.keyDown(screen.getByLabelText("Reason (optional)"), { key: "Enter" });
+    expect(screen.getByRole("dialog").textContent).toContain("Nobody can be kicked or sent until CloudNet answers again");
+    expect(calls.some((c) => c.key.startsWith("POST"))).toBe(false);
+  });
+
+  it("names the problem of a list that could not be read, though the rest could", async () => {
+    answer.problem = "CLOUDNET_ANSWER";
+    render(<NetworkPlayersPanel networkKey="lobby" />);
+    await screen.findByText("Anna");
+    expect(screen.getAllByRole("status")[0].textContent).toBe(en.networkState.errors.cloudnetAnswer);
+    expect((screen.getByRole("button", { name: "Kick Anna" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("says how many are online, and that not all of them are listed", async () => {
+    answer.online = 700;
+    render(<NetworkPlayersPanel networkKey="lobby" />);
+    await screen.findByText("Anna");
+    expect(screen.getByText("700 online · Only 2 of them are listed and can be searched.")).toBeTruthy();
   });
 
   it("sends a player to the chosen server", async () => {

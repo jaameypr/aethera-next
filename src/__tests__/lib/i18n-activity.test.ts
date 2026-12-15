@@ -173,6 +173,11 @@ describe("the player actions (#62)", () => {
     expect(formatActivityLabel(t, "NETWORK_PLAYER_SENT", "ada", { ...sent, outcome: "refused" })).toContain("not done");
     expect(formatActivityLabel(t, "NETWORK_PLAYER_KICKED", "ada", { ...kicked, playerName: "A\u200bnna" })).not.toContain("\u200b");
   });
+
+  it("says that nobody knows whether it was done", () => {
+    expect(formatActivityLabel(buildT(en), "NETWORK_PLAYER_KICKED", "ada", { ...kicked, outcome: "unknown" })).toContain("outcome unknown");
+    expect(formatActivityLabel(buildT(de), "NETWORK_PLAYER_SENT", "ada", { ...sent, outcome: "unknown" })).toContain("Ergebnis unbekannt");
+  });
 });
 
 describe("the changes of a network's cluster (#63)", () => {

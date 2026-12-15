@@ -64,7 +64,7 @@ const CLUSTER_CHANGES = new Set([
 const CLUSTER_RESULTS: Record<string, string> = { requested: "REQUESTED", failed: "FAILED", cancelled: "CANCELLED" };
 
 /** A node console command that got a hint, or was refused, instead of being sent: its own label. */
-/** A player kick or send that was refused (CloudNet did not do it): the label says so. */
+/** A player kick or send: its `outcome` says when it was refused (CloudNet did not do it), or nobody knows whether it was done. */
 const PLAYER_ACTIONS = new Set(["NETWORK_PLAYER_KICKED", "NETWORK_PLAYER_SENT"]);
 
 const CONSOLE_OUTCOMES: Record<string, string> = { hint: "NETWORK_CONSOLE_COMMAND_HINT", refused: "NETWORK_CONSOLE_COMMAND_REFUSED" };
@@ -221,5 +221,6 @@ export function activityLabelParts(
     return [{ text: outcome ? `${label} ${t(`activity.nodeOutcome.${outcome}`)}` : label }];
   }
   const label = t(`activity.actions.${key}`, vars);
+  if (PLAYER_ACTIONS.has(action) && details.outcome === "unknown") return [{ text: `${label} ${t("activity.nodeOutcome.unknown")}` }];
   return [{ text: NETWORK_CHANGES.has(action) && details.result === "unknown" ? `${label} ${t("activity.outcomeUnknown")}` : label }];
 }

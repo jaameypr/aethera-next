@@ -71,6 +71,9 @@ const stateWith = (over: Partial<NetworkState> = {}): NetworkState => ({
 });
 
 let service: typeof import("@/lib/networks/players.service");
+let listNodesOfNetwork: typeof import("@/lib/networks/network-nodes").listNodesOfNetwork;
+let assertWithinChangeLimit: typeof import("@/lib/networks/console.service").assertWithinChangeLimit;
+let CONSOLE_COMMANDS_PER_MINUTE: number;
 let resolveNetworkAccess: typeof import("@/lib/networks/network-access").resolveNetworkAccess;
 let ProjectLogModel: typeof import("@/lib/db/models/project-log").ProjectLogModel;
 let f: NetworkFixture;
@@ -79,6 +82,8 @@ let admin: string;
 
 beforeAll(async () => {
   service = await import("@/lib/networks/players.service");
+  ({ listNodesOfNetwork } = await import("@/lib/networks/network-nodes"));
+  ({ assertWithinChangeLimit, CONSOLE_COMMANDS_PER_MINUTE } = await import("@/lib/networks/console.service"));
   ({ resolveNetworkAccess } = await import("@/lib/networks/network-access"));
   ({ ProjectLogModel } = await import("@/lib/db/models/project-log"));
 });
@@ -137,6 +142,22 @@ describe("the list", () => {
     expect(view).toMatchObject({ bridge: false, players: null });
   });
 
+  it("says how many are online also where the list has an end before all of them", async () => {
+    const proxy = server("Proxy-1", { kind: "proxy", task: "Proxy", players: 700 });
+    fake.state = stateWith({ services: [proxy], playersCut: true });
+    const view = await service.playersView(access);
+    expect([view.players!.length, view.online]).toEqual([2, 700]);
+    fake.state = stateWith({ services: [proxy] });
+    expect((await service.playersView(access)).online).toBe(2);
+  });
+
+  it("offers no server whose node is gone from the cluster", async () => {
+    const gone = { id: "n2", name: "cn2", connected: true, cloudnetAlive: false } as NetworkState["nodes"][number];
+    fake.state = stateWith({ nodes: [gone], services: [server("Lobby-1"), server("Lobby-2", { nodeId: "n2" }), server("Lobby-3", { old: true })] });
+    expect((await service.playersView(access)).servers.map((s) => s.name)).toEqual(["Lobby-1"]);
+    expect(await failure(service.sendPlayer(access, admin, ANNA, "Lobby-3"))).toMatchObject({ code: "TARGET_UNAVAILABLE" });
+  });
+
   it("holds up with 500 players", async () => {
     fake.state = stateWith({
       players: Array.from({ length: 500 }, (_, i) => player(`00000000-0000-4000-8000-${String(i).padStart(12, "0")}`, `P${i}`)),
@@ -152,7 +173,7 @@ describe("a kick", () => {
       loggedBefore = (await entries()).length;
       return { status: 204, contentType: null, body: "" };
     });
-    expect(await service.kickPlayer(access, admin, ANNA, "AFK for too long")).toEqual({ player: { id: ANNA, name: "Anna" } });
+    expect(await service.kickPlayer(access, admin, ANNA, "AFK for too long")).toEqual({ player: { id: ANNA, name: "Anna" }, outcome: "done" });
     expect(loggedBefore).toBe(1);
     expect(fake.rest).toHaveBeenCalledTimes(1);
     expect(fake.rest.mock.calls[0][1]).toEqual({
@@ -234,8 +255,9 @@ describe("a kick", () => {
       contentType: "application/problem+json",
       body: JSON.stringify({ type: "player-not-found", status: 404, title: "No player found" }),
     });
-    expect(await failure(service.kickPlayer(access, admin, ANNA, "x"))).toMatchObject({ statusCode: 404, code: "PLAYER_NOT_FOUND" });
-    expect((await entries())[0].details).toMatchObject({ outcome: "refused", reason: "gone" });
+    expect(await failure(service.kickPlayer(access, admin, ANNA, "AFK for too long"))).toMatchObject({ statusCode: 404, code: "PLAYER_NOT_FOUND" });
+    // What was typed stays in the entry, beside why it was not done.
+    expect((await entries())[0].details).toMatchObject({ outcome: "refused", refusedFor: "gone", reason: "AFK for too long" });
   });
 
   it("takes a 404 with an empty body (a CloudNet without the Bridge) as NO_BRIDGE, not as a player who left", async () => {
@@ -247,26 +269,45 @@ describe("a kick", () => {
   it("marks the entry refused when CloudNet answers with an error, and tells CloudNet's words", async () => {
     fake.rest.mockResolvedValue({ status: 400, contentType: null, body: JSON.stringify({ title: "Malformed Kick Message" }) });
     expect(await failure(service.kickPlayer(access, admin, ANNA, "x"))).toMatchObject({ statusCode: 502, code: "CLOUDNET_ANSWER" });
-    expect((await entries())[0].details).toMatchObject({ outcome: "refused", reason: "node" });
+    expect((await entries())[0].details).toMatchObject({ outcome: "refused", refusedFor: "node", reason: "x" });
   });
 
-  it("leaves the entry as requested when the end is not known (no answer in time)", async () => {
-    fake.rest.mockRejectedValue(new Error("no answer in time"));
-    await failure(service.kickPlayer(access, admin, ANNA, "x"));
-    expect((await entries())[0].details.outcome).toBe("requested");
+  it.each([
+    ["no answer in time, as of a connection that is lost", new HostError("HOST_UNREACHABLE", "The node did not answer in time")],
+    ["no answer of CloudNet's", new HostError("CLOUDNET_UNREACHABLE", "CloudNet's REST API cannot be reached")],
+    ["anything else", new Error("odd")],
+  ])("is neither done nor refused when its end is not known (%s), and goes to no other node", async (_what, error) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await activeCloudnetNode(f.id, "cn2");
+    fake.rest.mockRejectedValue(error);
+    expect(await service.kickPlayer(access, admin, ANNA, "AFK")).toEqual({ player: { id: ANNA, name: "Anna" }, outcome: "unknown" });
+    expect(fake.rest).toHaveBeenCalledTimes(1);
+    expect((await entries())[0].details).toMatchObject({ outcome: "unknown", reason: "AFK" });
+    expect((await entries())[0].details).not.toHaveProperty("refusedFor");
   });
 
-  it("is a host error for a node that cannot be reached, with the entry refused (a network has one node until clusters)", async () => {
-    fake.rest.mockRejectedValue(new HostError("HOST_UNREACHABLE", "gone"));
-    expect(await failure(service.kickPlayer(access, admin, ANNA, "x"))).toMatchObject({ code: "HOST_UNREACHABLE" });
-    expect((await entries())[0].details).toMatchObject({ outcome: "refused", reason: "offline" });
+  it("goes to a node whose CloudNet is there, before one whose is not", async () => {
+    const [first] = await listNodesOfNetwork(f.id);
+    const second = await activeCloudnetNode(f.id, "cn2");
+    const nodes = [first.id, second].map((id) => ({ id, name: id, connected: true, cloudnetAlive: id !== first.id }));
+    fake.state = stateWith({ nodes: nodes as NetworkState["nodes"] });
+    await service.kickPlayer(access, admin, ANNA, "x");
+    expect(fake.rest.mock.calls.map(([id]) => id)).toEqual([second]);
+  });
+
+  it("is refused above so many in a minute, with nothing sent and no entry: 429", async () => {
+    for (let i = 0; i < CONSOLE_COMMANDS_PER_MINUTE; i++) assertWithinChangeLimit(f.id, admin);
+    expect(await failure(service.kickPlayer(access, admin, ANNA, "x"))).toMatchObject({ statusCode: 429, code: "ACTION_LIMIT" });
+    expect(await failure(service.sendPlayer(access, admin, ANNA, "Lobby-1"))).toMatchObject({ statusCode: 429, code: "ACTION_LIMIT" });
+    expect(fake.rest).not.toHaveBeenCalled();
+    expect(await entries()).toEqual([]);
   });
 
   it("is 409 NODE_OFFLINE with no node connected: the entry says so", async () => {
     fake.online.value = false;
     expect(await failure(service.kickPlayer(access, admin, ANNA, "x"))).toMatchObject({ statusCode: 409, code: "NODE_OFFLINE" });
     expect(fake.rest).not.toHaveBeenCalled();
-    expect((await entries())[0].details).toMatchObject({ outcome: "refused", reason: "offline" });
+    expect((await entries())[0].details).toMatchObject({ outcome: "refused", refusedFor: "offline", reason: "x" });
   });
 
   it("looks at the right again right before it sends: a manager who was demoted sends nothing", async () => {
@@ -274,7 +315,7 @@ describe("a kick", () => {
     await NetworkModel.updateOne({ _id: f.id, "members.role": "manager" }, { $set: { "members.$.role": "viewer" } });
     expect(await failure(service.kickPlayer(access, admin, ANNA, "x"))).toMatchObject({ statusCode: 403 });
     expect(fake.rest).not.toHaveBeenCalled();
-    expect((await entries())[0].details).toMatchObject({ outcome: "refused", reason: "access" });
+    expect((await entries())[0].details).toMatchObject({ outcome: "refused", refusedFor: "access", reason: "x" });
   });
 
   it("logs a name that holds control characters as plain text", async () => {
@@ -288,6 +329,7 @@ describe("a send", () => {
   it("is logged with the player and the target, and sent with the target as the query", async () => {
     expect(await service.sendPlayer(access, admin, ANNA, "Survival-1")).toEqual({
       player: { id: ANNA, name: "Anna" },
+      outcome: "done",
       target: "Survival-1",
     });
     expect(fake.rest.mock.calls[0][1]).toEqual({
@@ -320,7 +362,7 @@ describe("a send", () => {
     });
     fake.rest.mockResolvedValue({ status: 404, contentType: null, body: "{}" });
     expect(await failure(service.sendPlayer(access, admin, ANNA, "Lobby-1"))).toMatchObject({ statusCode: 404, code: "PLAYER_NOT_FOUND" });
-    expect((await entries())[0].details).toMatchObject({ outcome: "refused", reason: "gone" });
+    expect((await entries())[0].details).toMatchObject({ outcome: "refused", refusedFor: "gone" });
   });
 
   it("is 409 NO_BRIDGE without the Bridge module", async () => {
