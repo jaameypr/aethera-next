@@ -3298,6 +3298,7 @@ export const de = {
       templateName: "Ein Name hat 1 bis 64 Buchstaben, Ziffern, Punkte, Binde- und Unterstriche und beginnt nicht mit einem Punkt.",
       pathInvalid: "Diesen Namen oder Pfad nimmt das Panel nicht an.",
       notFound: "Das gibt es nicht mehr.",
+    folderDropHint: "Oder packe alles in eine Zip und nimm „Zip entpacken“.",
       fileExists: "Etwas mit diesem Namen gibt es schon.",
       tooLarge: "Das ist zu groß.",
       treeTooLarge: "Das Template hat zu viele Dateien, um sie hier aufzulisten. Lade es stattdessen als Zip herunter.",
@@ -3367,6 +3368,8 @@ export const de = {
       proxyVersion: "Legt das neueste Velocity in dieses Template.",
       lobbyCreate: "Legt den Task Lobby für einen Minecraft-Server an.",
       lobbyMemory: "Gibt der Lobby 1024 MB Arbeitsspeicher.",
+      folderDropped: "{name} ist ein Ordner, und ein Ordner lässt sich nicht als Ganzes hochladen. Öffne ihn und zieh die Dateien darin hierher.",
+      foldersDropped: "{count} davon sind Ordner, und ein Ordner lässt sich nicht als Ganzes hochladen. Öffne sie und zieh die Dateien darin hierher.",
       lobbyTemplate:
         "Legt das Template der Lobby an, schon so eingestellt, dass sie Spieler vom Proxy annimmt. Das muss vor dem nächsten Befehl passieren.",
       lobbyVersion:

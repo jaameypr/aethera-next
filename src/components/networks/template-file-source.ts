@@ -76,6 +76,7 @@ export function templateFileSource(
     rowsAtOnce: 300,
     folderDelete: { ask: (path) => t("networkTemplates.folderDeleteAsk", { path }), done: t("networkTemplates.folderDeleted") },
 
+    folderDropHint: t("networkTemplates.folderDropHint"),
     async list() {
       try {
         const { entries, leftOut } = (await (await ask(files())).json()) as { entries: FileEntry[]; leftOut: number };
