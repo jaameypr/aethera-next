@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { NetworkDiagram } from "@/components/networks/diagram/network-diagram";
 import type { NetworkState } from "@/lib/networks/state-types";
 import type { NetworkTabId } from "@/lib/networks/tabs";
-import { NODE_1, NODE_2, largeNetwork, network, node, service, task } from "../networks/diagram-fixture";
+import { NODE_1, NODE_2, fullNetwork, largeNetwork, network, node, service, task } from "../networks/diagram-fixture";
 
 // The start page of a network: its live state as diagrams and as a list. It
 // only shows. The real diagram library draws here, in both views.
@@ -286,7 +286,7 @@ describe("what the page says when there is little to show", () => {
   it("nothing read yet: says why", async () => {
     await open(network({ readAt: null, stale: true, problem: "CLOUDNET_UNREACHABLE", tasks: [], services: [], players: null, bridge: null }));
     expect(screen.getByText("Nothing is known yet")).toBeTruthy();
-    expect(screen.getByText(/CloudNet does not answer on its node/)).toBeTruthy();
+    expect(screen.getByText(/CloudNet does not answer on the node/)).toBeTruthy();
   });
 
   it("an empty network: points to the console, if the user has it", async () => {
@@ -308,9 +308,23 @@ describe("what the page says when there is little to show", () => {
     expect(calls).toEqual([]);
   });
 
+  it("many nodes away: says so in one note, with the first ones", async () => {
+    const full = fullNetwork();
+    await open({ ...full, nodes: full.nodes.map((n) => ({ ...n, connected: false })) });
+    const notes = within(screen.getAllByRole("status")[0]).getAllByText(/Disconnected/);
+    expect(notes).toHaveLength(1);
+    expect(notes[0].textContent).toBe("vm-1: Disconnected. vm-2: Disconnected. vm-3: Disconnected. + 61 more. What runs there is greyed out and shown as it was last known.");
+  });
+
+  it("nothing read yet and its node away: does not speak of what was last known", async () => {
+    await open(network({ readAt: null, stale: true, problem: "HOST_UNREACHABLE", nodes: [node(NODE_1, "vm-1", { connected: false })], tasks: [], services: [], players: null, bridge: null }));
+    expect(screen.getByText("vm-1: Disconnected.")).toBeTruthy();
+    expect(screen.queryByText(/last known|Connecting/)).toBeNull();
+  });
+
   it("no node answers: says why and how old the picture is", async () => {
     await open(network({ stale: true, problem: "HOST_UNREACHABLE" }));
-    expect(screen.getByText(/No node of this network is connected\. Shown is what was last known, as of/)).toBeTruthy();
+    expect(screen.getByText(/No node of this network is connected to the panel right now\. Shown is what was last known, as of/)).toBeTruthy();
     expect(screen.queryByText("Live")).toBeNull();
   });
 

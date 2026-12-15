@@ -95,14 +95,17 @@ export function NetworkDiagram({
             </TabsTrigger>
           ))}
         </TabsList>
-        <p className="flex items-center gap-2 text-sm text-muted-foreground">
-          <span className={cn("h-2 w-2 rounded-full", live ? "bg-brand" : "bg-muted-foreground")} />
-          {live
-            ? t(`${K}.live`)
-            : state.readAt === null
-              ? t(`${K}.connecting`)
-              : t(`${K}.asOf`, { time: whenText(state.readAt, locale) })}
-        </p>
+        {/* Connected, and nothing known: the note under it says why. */}
+        {!(connected && state.readAt === null) && (
+          <p className="flex items-center gap-2 text-sm text-muted-foreground">
+            <span className={cn("h-2 w-2 rounded-full", live ? "bg-brand" : "bg-muted-foreground")} />
+            {live
+              ? t(`${K}.live`)
+              : state.readAt === null
+                ? t(`${K}.connecting`)
+                : t(`${K}.asOf`, { time: whenText(state.readAt, locale) })}
+          </p>
+        )}
       </div>
 
       {ended && <EndedNote ended={ended} again={again} />}
@@ -171,6 +174,9 @@ function EndedNote({ ended, again }: { ended: Ended; again: () => void }) {
   );
 }
 
+/** Nodes that are away, named in the note about them. */
+const AWAY_NAMED = 3;
+
 /** What one has to know to read the picture right: how old it is, which machine is away, why a number is missing. */
 function Notes({ state, connected }: { state: NetworkState; connected: boolean }) {
   const { t, locale } = useLocale();
@@ -181,16 +187,25 @@ function Notes({ state, connected }: { state: NetworkState; connected: boolean }
       id: "stale",
       warn: true,
       text: [
-        state.problem ? problemText(state.problem, t) : t(`${K}.problems.other`),
+        problemText(state.problem ?? "FAILED", t),
         ...(state.readAt === null ? [] : [t(`${K}.lastKnown`, { time: whenText(state.readAt, locale) })]),
       ].join(" "),
     });
   } else if (state.problem) {
     notes.push({ id: "part", warn: true, text: `${t(`${K}.partUnread`)} ${problemText(state.problem, t)}` });
   }
-  for (const node of state.nodes) {
-    if (node.connected) continue;
-    notes.push({ id: node.id, warn: true, text: t(`${K}.nodeAway`, { node: node.name, state: connectionText(node, { t, locale }) }) });
+  const away = state.nodes.filter((node) => !node.connected);
+  if (away.length > 0) {
+    notes.push({
+      id: "away",
+      warn: true,
+      text: [
+        ...away.slice(0, AWAY_NAMED).map((node) => `${node.name}: ${connectionText(node, { t, locale })}.`),
+        ...(away.length > AWAY_NAMED ? [`${t(`${K}.more`, { count: away.length - AWAY_NAMED })}.`] : []),
+        // Of a stale state the note above says it, for everything.
+        ...(state.stale || state.readAt === null ? [] : [t(`${K}.awayHint`)]),
+      ].join(" "),
+    });
   }
   if (state.bridge === false) notes.push({ id: "bridge", warn: false, text: t(`${K}.noBridge`) });
 

@@ -74,19 +74,7 @@ export function loadText(node: NetworkNodeState, { t, locale }: Words): string |
   ].join(" · ");
 }
 
-const PROBLEMS: Readonly<Record<string, string>> = {
-  HOST_UNREACHABLE: `${K}.problems.offline`,
-  NODE_OFFLINE: `${K}.problems.offline`,
-  CLOUDNET_UNREACHABLE: `${K}.problems.cloudnetAway`,
-  RUNNER_TOO_OLD: `${K}.problems.runnerTooOld`,
-  REST_AUTH_FAILED: `${K}.problems.restLogin`,
-  WRONG_ROLE: `${K}.problems.wrongRole`,
-  CLOUDNET_ANSWER: `${K}.problems.oddAnswer`,
-  TIMEOUT: `${K}.problems.timeout`,
-};
-
 /** Why CloudNet could not be read, by the state's code. */
 export function problemText(problem: string, t: TFunction): string {
-  if (Object.hasOwn(PROBLEMS, problem)) return t(PROBLEMS[problem]);
-  return networkErrorText({ code: problem }, t, t(`${K}.problems.other`));
+  return networkErrorText({ code: problem }, t, t("networkState.errors.failed"));
 }
