@@ -18,12 +18,15 @@ export function InstallCommand({
   expiresAt,
   onNewCommand,
   busy = false,
+  headingId,
 }: {
   command: string;
   expiresAt: string;
   onNewCommand?: () => void;
   /** A new command is being made. */
   busy?: boolean;
+  /** Draws the title as a heading with this id, which can take focus (the wizard's step). */
+  headingId?: string;
 }) {
   const { t, locale } = useLocale();
   const [copied, setCopied] = useState(false);
@@ -40,7 +43,13 @@ export function InstallCommand({
 
   return (
     <div className="space-y-1.5">
-      <p className="text-sm font-medium text-foreground/80">{t("networks.install.title")}</p>
+      {headingId ? (
+        <h2 id={headingId} tabIndex={-1} className="text-lg font-semibold outline-none">
+          {t("networks.install.title")}
+        </h2>
+      ) : (
+        <p className="text-sm font-medium text-foreground/80">{t("networks.install.title")}</p>
+      )}
       <div className="flex items-start gap-2">
         <code
           data-testid="install-command"
@@ -71,19 +80,30 @@ export function InstallCommand({
   );
 }
 
+/** How long a node may be enrolled without coming online before the line says what to look at. */
+const ENROLLED_SLOW_MS = 3 * 60_000;
+
 /** Where a node awaited is, as a line: waiting, enrolled, online, or why it will not come. */
 export function NodeWaitStatus({
   state,
   nodeName,
   expired,
 }: {
-  state: "pending" | "enrolled" | "online" | "revoked" | "gone";
+  state: "pending" | "enrolled" | "online" | "revoked" | "gone" | "lost";
   nodeName: string;
   /** The command ran out while the node had not connected. */
   expired: boolean;
 }) {
   const { t } = useLocale();
-  const bad = state === "revoked" || state === "gone" || (state === "pending" && expired);
+  // A node that is enrolled and does not come online: after a few minutes, say what to look at.
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    setSlow(false);
+    if (state !== "enrolled") return;
+    const timer = setTimeout(() => setSlow(true), ENROLLED_SLOW_MS);
+    return () => clearTimeout(timer);
+  }, [state]);
+  const bad = state === "revoked" || state === "gone" || state === "lost" || (state === "pending" && expired);
   const text =
     state === "online"
       ? t("networks.install.online", { name: nodeName })
@@ -93,7 +113,9 @@ export function NodeWaitStatus({
           ? t("networks.install.revoked")
           : state === "gone"
             ? t("networks.install.gone")
-            : expired
+            : state === "lost"
+              ? t("networks.install.lost")
+              : expired
               ? t("networks.install.expired")
               : t("networks.install.waiting");
   return (
@@ -113,7 +135,10 @@ export function NodeWaitStatus({
       ) : (
         <Loader2 className="h-4 w-4 animate-spin" />
       )}
-      <span>{text}</span>
+      <span>
+        {text}
+        {state === "enrolled" && slow && <span className="mt-1 block text-xs">{t("networks.install.enrolledSlow")}</span>}
+      </span>
     </div>
   );
 }

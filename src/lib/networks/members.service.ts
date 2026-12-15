@@ -118,6 +118,42 @@ export async function listNetworkMembers(
   };
 }
 
+const SEARCH_MAX_QUERY = 64;
+const SEARCH_MAX_FOUND = 10;
+
+/**
+ * The accounts whose name holds `q`, for who adds members: at most 10, by
+ * name. `q` is text of any kind: it is cut to 64 characters and read as text,
+ * never as a pattern. Disabled accounts are not offered (the project search
+ * does not either), nor the owner, the members and the caller.
+ */
+export async function findUsersToAdd(
+  networkId: string,
+  actorId: string,
+  q: unknown,
+): Promise<{ _id: string; username: string }[]> {
+  if (typeof q !== "string") return [];
+  const text = q.trim().slice(0, SEARCH_MAX_QUERY).trim();
+  if (!text) return [];
+  const id = canonicalId(networkId);
+  if (!id) throw networkGone();
+  await connectDB();
+  const doc = await readMembers(id);
+  const taken = [doc.owner, ...doc.members.map((m) => m.userId)];
+  const actor = objectIdOf(actorId);
+  if (actor) taken.push(actor);
+  const users = await UserModel.find({
+    username: { $regex: text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), $options: "i" },
+    enabled: true,
+    _id: { $nin: taken },
+  })
+    .select("_id username")
+    .sort({ username: 1 })
+    .limit(SEARCH_MAX_FOUND)
+    .lean<{ _id: mongoose.Types.ObjectId; username: string }[]>();
+  return users.map((u) => ({ _id: u._id.toString(), username: u.username }));
+}
+
 /**
  * Adds a user to the network with a role. The write adds it only if the user
  * is neither the owner nor a member yet, so two adds at the same time make

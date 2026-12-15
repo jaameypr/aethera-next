@@ -918,7 +918,8 @@ export const de = {
       badDescription: "Eine Beschreibung hat höchstens 500 Zeichen.",
       nothingToChange: "Es gibt nichts zu ändern.",
       maintenance: "Das Panel ist in Wartung. Bis sie endet, lässt sich nichts ändern.",
-      networkHasNode: "Dieses Netzwerk hat schon einen Node. Weitere gibt es mit Clustern.",
+      networkHasNode:
+        "Dieses Netzwerk hat schon einen Node oder einen, der noch auf seine Installation wartet. Für einen wartenden holst du in seiner Zeile im Tab Nodes einen neuen Befehl. Weitere Nodes gibt es mit Clustern.",
       waitingOtherNetwork: "Ein Node mit diesem Namen wartet in einem anderen Netzwerk auf seine Installation. Entferne ihn dort zuerst oder wähl einen anderen Namen.",
       nodeEnrolled: "Ein Node mit diesem Namen ist schon verbunden. Wähl einen anderen Namen.",
       nodeBeingAdded: "Ein Node mit diesem Namen wird gerade hinzugefügt. Warte kurz und versuch es dann noch einmal.",
@@ -937,6 +938,9 @@ export const de = {
       keyPlaceholder: "lobby-netzwerk",
       keyHint: "Steht in der Adresse der Seiten des Netzwerks. Er lässt sich nicht ändern.",
       keyRule: "Ein Key hat 2 bis 32 Kleinbuchstaben und Ziffern, in Gruppen, die einzelne Bindestriche verbinden.",
+      keyReserved: "„{key}“ ist für eine Seite des Panels reserviert. Wähl einen anderen Key.",
+      stepAnnounce: "Schritt {n} von {total}: {name}",
+      openExisting: "Das Netzwerk {key} öffnen",
       descriptionLabel: "Beschreibung (optional)",
       descriptionTooLong: "Eine Beschreibung hat höchstens 500 Zeichen.",
       cancel: "Abbrechen",
@@ -972,6 +976,9 @@ export const de = {
       revoked: "Der Node wurde widerrufen.",
       gone: "Der Node gehört nicht mehr zu diesem Netzwerk.",
       expired: "Der Befehl ist abgelaufen, bevor sich der Node verbunden hat. Fordere einen neuen Befehl an.",
+      lost: "Du hast keinen Zugriff mehr auf dieses Netzwerk.",
+      enrolledSlow:
+        "CloudNet ist noch nicht online. Prüfe, ob die Installation auf dem Rechner fertig ist und ob der Rechner das Panel erreicht.",
       setup: {
         missing: "Das Panel hat keine öffentliche Adresse (APP_PUBLIC_URL).",
         missingHint: "Setze APP_PUBLIC_URL in der .env auf die https-Adresse, unter der das Panel erreichbar ist, und starte das Panel neu.",
@@ -1056,6 +1063,8 @@ export const de = {
       revokedToast: "Node {name} widerrufen",
       cancel: "Abbrechen",
       close: "Schließen",
+      newCommand: "Neuer Befehl",
+      refreshFailed: "Aktualisieren hat nicht geklappt. Das ist die letzte Liste, die das Panel bekommen hat.",
       dialog: {
         title: "Node hinzufügen",
         description: "Gib dem Node einen Namen und führe dann den Befehl, den er bekommt, auf diesem Rechner aus.",

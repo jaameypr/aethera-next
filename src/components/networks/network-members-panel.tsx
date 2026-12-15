@@ -68,6 +68,11 @@ export function NetworkMembersPanel({ networkKey }: { networkKey: string }) {
   /** A failed change: its text, and the list again when someone else changed the member meanwhile. */
   const failedWith = async (res: Response, fallback: string) => {
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    // The network is gone for this user (removed, or it was deleted): nothing here to show.
+    if (res.status === 404 && body.code === "NETWORK_NOT_FOUND") {
+      routerRef.current.replace("/networks");
+      return;
+    }
     setError(networkErrorText(body, t, fallback));
     if (body.code === "MEMBER_CHANGED" || body.code === "NOT_MEMBER") await load();
   };
@@ -87,6 +92,8 @@ export function NetworkMembersPanel({ networkKey }: { networkKey: string }) {
       }
       setData((d) => d && { ...d, members: d.members.map((m) => (m.userId === member.userId ? { ...m, role } : m)) });
       toast.success(t("networks.members.roleChanged"));
+      // The user's own right may be the one that changed.
+      await load();
     } catch {
       setError(t("networks.members.errors.role"));
     } finally {

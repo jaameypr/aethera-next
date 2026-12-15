@@ -1,10 +1,5 @@
-import {
-  NETWORK_DESCRIPTION_MAX,
-  NETWORK_KEY,
-  NETWORK_KEY_MAX,
-  NETWORK_KEY_MIN,
-  NETWORK_NAME_MAX,
-} from "@/lib/db/models/network";
+import { NETWORK_DESCRIPTION_MAX, NETWORK_NAME_MAX } from "@/lib/db/models/network";
+import { NETWORK_KEY_MAX, NETWORK_KEY_MIN, networkKeyProblem } from "./keys";
 
 /**
  * What a network's name, key and description may be (#56, #57).
@@ -21,14 +16,12 @@ const HIDDEN = /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 const HIDDEN_IN_TEXT = /(?![\n\u200c\u200d])[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u;
 
 export const NAME_RULE = `A network's name has 1 to ${NETWORK_NAME_MAX} characters, none of them a control or an invisible character`;
-export const KEY_RULE = `A network's key has ${NETWORK_KEY_MIN} to ${NETWORK_KEY_MAX} lower-case letters and digits, in groups joined by single dashes`;
+export const KEY_RULE = `A network's key has ${NETWORK_KEY_MIN} to ${NETWORK_KEY_MAX} lower-case letters and digits, in groups joined by single dashes, and not a name the pages of /networks use (new)`;
 export const DESCRIPTION_RULE = `A network's description is a text of at most ${NETWORK_DESCRIPTION_MAX} characters, without control or invisible characters other than line breaks`;
 
-/** Whether `key` may name a network: the project key's rule, 2 to 32 characters. */
+/** Whether `key` may name a network (keys.ts). */
 export function isNetworkKey(key: unknown): key is string {
-  return (
-    typeof key === "string" && key.length >= NETWORK_KEY_MIN && key.length <= NETWORK_KEY_MAX && NETWORK_KEY.test(key)
-  );
+  return typeof key === "string" && networkKeyProblem(key) === null;
 }
 
 /** A network's name as it is kept: trimmed, 1 to 40 characters, one line; null for anything else. */

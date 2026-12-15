@@ -141,38 +141,21 @@ export async function removeProjectMemberAction(data: {
   revalidateProject(data.projectKey);
 }
 
-/** The longest text the user search looks for (no username is longer). */
-const SEARCH_MAX = 64;
-
-/** `text` as a pattern that matches it literally. */
-function escapeRegex(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/**
- * Enabled accounts other than the caller whose name holds `q` as text (any
- * case), at most ten. The query is text, never a pattern: it is escaped
- * before it goes into the search.
- */
 export async function searchUsersAction(data: {
   q: string;
 }): Promise<{ _id: string; username: string }[]> {
-  const session = await requireSession();
-  if (typeof data?.q !== "string") return [];
-  const text = data.q.trim().slice(0, SEARCH_MAX);
-  if (!text) return [];
+  await requireSession();
+  if (!data.q.trim()) return [];
 
   const { connectDB } = await import("@/lib/db/connection");
   const { UserModel } = await import("@/lib/db/models/user");
   await connectDB();
 
   const users = await UserModel.find({
-    username: { $regex: escapeRegex(text), $options: "i" },
-    _id: { $ne: session.userId },
+    username: { $regex: data.q.trim(), $options: "i" },
     enabled: true,
   })
     .select("_id username")
-    .sort({ username: 1 })
     .limit(10)
     .lean();
 

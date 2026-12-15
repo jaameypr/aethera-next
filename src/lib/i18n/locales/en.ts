@@ -909,7 +909,8 @@ export const en = {
       badDescription: "A description has at most 500 characters.",
       nothingToChange: "There is nothing to change.",
       maintenance: "The panel is in maintenance. Nothing can be changed until it ends.",
-      networkHasNode: "This network has a node already. More nodes come with clusters.",
+      networkHasNode:
+        "This network has a node already, or one that still waits for its install. For one that waits, ask for a new command in the node's row on the Nodes tab. More nodes come with clusters.",
       waitingOtherNetwork: "A node of this name waits for its install in another network. Remove it there first, or pick another name.",
       nodeEnrolled: "A node of this name is enrolled already. Pick another name.",
       nodeBeingAdded: "A node of this name is being added right now. Wait a moment, then try again.",
@@ -928,6 +929,9 @@ export const en = {
       keyPlaceholder: "lobby-network",
       keyHint: "Used in the address of the network's pages. It cannot be changed.",
       keyRule: "A key has 2 to 32 lower-case letters and digits, in groups joined by single dashes.",
+      keyReserved: "“{key}” is reserved for a page of the panel. Pick another key.",
+      stepAnnounce: "Step {n} of {total}: {name}",
+      openExisting: "Open the network {key}",
       descriptionLabel: "Description (optional)",
       descriptionTooLong: "A description has at most 500 characters.",
       cancel: "Cancel",
@@ -963,6 +967,9 @@ export const en = {
       revoked: "The node was revoked.",
       gone: "The node is no longer in this network.",
       expired: "The command ran out before the node connected. Ask for a new command.",
+      lost: "You no longer have access to this network.",
+      enrolledSlow:
+        "CloudNet is not online yet. Check that the install finished on the machine and that the machine can reach the panel.",
       setup: {
         missing: "The panel has no public address (APP_PUBLIC_URL).",
         missingHint: "Set APP_PUBLIC_URL in .env to the https address the panel is reached at, then restart the panel.",
@@ -1047,6 +1054,8 @@ export const en = {
       revokedToast: "Node {name} revoked",
       cancel: "Cancel",
       close: "Close",
+      newCommand: "New command",
+      refreshFailed: "Could not refresh. This is the last list the panel got.",
       dialog: {
         title: "Add node",
         description: "Give the node a name, then run the command it gets on that machine.",

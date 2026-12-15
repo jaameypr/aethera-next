@@ -5,7 +5,6 @@ import { Loader2, Search, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { searchUsersAction } from "@/app/(app)/actions/projects";
 import { useLocale } from "@/context/locale-context";
 import { NETWORK_ROLES, type NetworkMemberRole } from "@/lib/networks/permissions";
 import { networkErrorText } from "./error-text";
@@ -24,8 +23,10 @@ export interface AddedMember {
 
 /**
  * Adds a member to a network: a user found by a part of the name, and a
- * role (viewer unless chosen otherwise). Users that are in the network
- * already (`taken`) are not offered; the server refuses them all the same.
+ * role (viewer unless chosen otherwise). The search is the
+ * network's own (it needs network.members, and leaves out who is in the
+ * network); users in `taken` are left out here as well, for a member added
+ * since.
  */
 export function AddNetworkMemberDialog({
   networkKey,
@@ -54,6 +55,9 @@ export function AddNetworkMemberDialog({
 
   useEffect(() => {
     if (!open) {
+      latest.current += 1;
+      if (timer.current) clearTimeout(timer.current);
+      setSearching(false);
       setQuery("");
       setResults([]);
       setSelected(null);
@@ -63,7 +67,13 @@ export function AddNetworkMemberDialog({
     }
   }, [open]);
 
-  useEffect(() => () => void (timer.current && clearTimeout(timer.current)), []);
+  useEffect(
+    () => () => {
+      latest.current += 1;
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
 
   const onQuery = (value: string) => {
     setQuery(value);
@@ -79,8 +89,11 @@ export function AddNetworkMemberDialog({
     setSearching(true);
     timer.current = setTimeout(async () => {
       try {
-        const found = await searchUsersAction({ q: value });
-        if (ask === latest.current) setResults(found);
+        const res = await fetch(`/api/networks/${networkKey}/user-search?q=${encodeURIComponent(value.trim())}`, {
+          cache: "no-store",
+        });
+        const body = res.ok ? ((await res.json().catch(() => ({}))) as { users?: UserResult[] }) : {};
+        if (ask === latest.current) setResults(Array.isArray(body.users) ? body.users : []);
       } catch {
         if (ask === latest.current) setResults([]);
       } finally {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { AlertTriangle, ArrowRight, Check, Loader2, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useLocale } from "@/context/locale-context";
 import { useNetworkNodeWait } from "@/lib/hooks/use-network-node-wait";
+import { NETWORK_KEY_MAX, networkKeyProblem } from "@/lib/networks/keys";
 import { cn } from "@/lib/utils";
 import { addNetworkNode, isProxyPortText, NODE_NAME, type AddedNode } from "./add-node";
 import { networkErrorText } from "./error-text";
@@ -19,15 +20,17 @@ export type CloudnetSetupView =
   | { ready: true }
   | { ready: false; reason: "missing" | "not-https" | "no-cloudnet-runner" };
 
-const KEY_RULE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const KEY_MIN = 2;
-const KEY_MAX = 32;
+const KEY_MAX = NETWORK_KEY_MAX;
+const STEP_HEADING = "network-wizard-step-heading";
 const NAME_MAX = 40;
 const DESCRIPTION_MAX = 500;
 const PROXY_PORT_DEFAULT = "25565";
 
-/** A key from a name, as the project dialog derives it: lower-case letters, digits and single dashes. */
-function slugify(value: string): string {
+/**
+ * A key from a name, as the project dialog derives it: lower-case letters,
+ * digits and single dashes. A key that is reserved (`new`) is not suggested.
+ */
+function rawSlug(value: string): string {
   return value
     .toLowerCase()
     .replace(/[^a-z0-9-]/g, "-")
@@ -37,8 +40,9 @@ function slugify(value: string): string {
     .replace(/-$/, "");
 }
 
-function keyValid(key: string): boolean {
-  return key.length >= KEY_MIN && key.length <= KEY_MAX && KEY_RULE.test(key);
+function slugify(value: string): string {
+  const slug = rawSlug(value);
+  return networkKeyProblem(slug) === "reserved" ? "" : slug;
 }
 
 type Step = "network" | "node" | "install";
@@ -60,6 +64,8 @@ export function NetworkWizard({ canAddNode, setup }: { canAddNode: boolean; setu
   const [keyEdited, setKeyEdited] = useState(false);
   const [description, setDescription] = useState("");
   const [created, setCreated] = useState<{ key: string } | null>(null);
+  // The key a "taken" answer was for, when the user can open that network.
+  const [openable, setOpenable] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<{ field: "name" | "key" | "description" | "form"; text: string } | null>(null);
 
   // Step 2
@@ -85,8 +91,26 @@ export function NetworkWizard({ canAddNode, setup }: { canAddNode: boolean; setu
     if (!keyEdited) setKey(slugify(value));
   };
 
+  // A key of the user's own is kept; one that is the name's own, or none, is not "edited": the name goes on filling it.
+  const onKey = (value: string) => {
+    setKey(value);
+    setKeyEdited(value !== "" && value !== slugify(name));
+    if (fieldError?.field === "key") setFieldError(null);
+  };
+
+  // Each step moves focus to its heading and is said in a live region.
+  const firstStep = useRef(true);
+  useEffect(() => {
+    if (firstStep.current) {
+      firstStep.current = false;
+      return;
+    }
+    document.getElementById(STEP_HEADING)?.focus();
+  }, [step]);
+
   const nameOk = name.trim().length >= 1 && name.trim().length <= NAME_MAX;
-  const keyOk = keyValid(key);
+  const keyProblem = networkKeyProblem(key);
+  const keyOk = keyProblem === null;
   const descriptionOk = description.trim().length <= DESCRIPTION_MAX;
 
   const createNetwork = async () => {
@@ -110,6 +134,7 @@ export function NetworkWizard({ canAddNode, setup }: { canAddNode: boolean; setu
                 ? "description"
                 : "form";
         setFieldError({ field, text });
+        if (body.code === "NETWORK_KEY_TAKEN") void findOwn(key);
         return;
       }
       setCreated({ key: body.key ?? key });
@@ -119,6 +144,19 @@ export function NetworkWizard({ canAddNode, setup }: { canAddNode: boolean; setu
       setFieldError({ field: "form", text: t("networks.wizard.errors.create") });
     } finally {
       setBusy(false);
+    }
+  };
+
+  /** After "key taken": the network is the user's own if the user's list has it, and then it can be opened. */
+  const findOwn = async (taken: string) => {
+    setOpenable(null);
+    try {
+      const res = await fetch("/api/networks", { cache: "no-store" });
+      if (!res.ok) return;
+      const body = (await res.json()) as { networks?: { key: string }[] };
+      if (body.networks?.some((n) => n.key === taken)) setOpenable(taken);
+    } catch {
+      // no link, and nothing else said
     }
   };
 
@@ -166,6 +204,9 @@ export function NetworkWizard({ canAddNode, setup }: { canAddNode: boolean; setu
 
   return (
     <div className="space-y-6">
+      <p role="status" className="sr-only">
+        {t("networks.wizard.stepAnnounce", { n: at + 1, total: steps.length, name: steps[at].label })}
+      </p>
       <ol className="flex flex-wrap items-center gap-2 text-sm" aria-label={t("networks.wizard.stepsLabel")}>
         {steps.map((s, i) => (
           <li
@@ -217,16 +258,23 @@ export function NetworkWizard({ canAddNode, setup }: { canAddNode: boolean; setu
                   className="font-mono"
                   placeholder={t("networks.wizard.keyPlaceholder")}
                   aria-invalid={(key.length > 0 && !keyOk) || fieldError?.field === "key"}
-                  onChange={(e) => {
-                    setKeyEdited(true);
-                    setKey(e.target.value);
-                    if (fieldError?.field === "key") setFieldError(null);
-                  }}
+                  onChange={(e) => onKey(e.target.value)}
                 />
                 {fieldError?.field === "key" ? (
-                  <p className="text-sm text-destructive">{fieldError.text}</p>
+                  <div className="space-y-1">
+                    <p className="text-sm text-destructive">{fieldError.text}</p>
+                    {openable === key && (
+                      <Link href={`/networks/${openable}/nodes`} className="text-sm font-medium text-brand underline">
+                        {t("networks.wizard.openExisting", { key: openable })}
+                      </Link>
+                    )}
+                  </div>
+                ) : !keyEdited && key === "" && networkKeyProblem(rawSlug(name)) === "reserved" ? (
+                  <p className="text-sm text-destructive">{t("networks.wizard.keyReserved", { key: rawSlug(name) })}</p>
                 ) : key.length > 0 && !keyOk ? (
-                  <p className="text-sm text-destructive">{t("networks.wizard.keyRule")}</p>
+                  <p className="text-sm text-destructive">
+                    {keyProblem === "reserved" ? t("networks.wizard.keyReserved", { key }) : t("networks.wizard.keyRule")}
+                  </p>
                 ) : (
                   <p className="text-xs text-muted-foreground">{t("networks.wizard.keyHint")}</p>
                 )}
@@ -263,6 +311,9 @@ export function NetworkWizard({ canAddNode, setup }: { canAddNode: boolean; setu
 
           {step === "node" && created && nodeBlocked && (
             <div className="space-y-4">
+              <h2 id={STEP_HEADING} tabIndex={-1} className="text-lg font-semibold outline-none">
+                {t("networks.wizard.steps.node")}
+              </h2>
               <p className="flex items-center gap-2 text-sm font-medium">
                 <Check className="h-4 w-4 text-success" />
                 {t("networks.wizard.made", { key: created.key })}
@@ -298,7 +349,9 @@ export function NetworkWizard({ canAddNode, setup }: { canAddNode: boolean; setu
                   <Check className="h-4 w-4 text-success" />
                   {t("networks.wizard.made", { key: created.key })}
                 </p>
-                <h2 className="text-lg font-semibold">{t("networks.wizard.nodeTitle")}</h2>
+                <h2 id={STEP_HEADING} tabIndex={-1} className="text-lg font-semibold outline-none">
+                  {t("networks.wizard.nodeTitle")}
+                </h2>
                 <p className="text-sm text-muted-foreground">{t("networks.wizard.nodeDescription")}</p>
               </div>
               <div className="space-y-1.5">
@@ -351,6 +404,7 @@ export function NetworkWizard({ canAddNode, setup }: { canAddNode: boolean; setu
           {step === "install" && added && (
             <div className="space-y-4">
               <InstallCommand
+                headingId={STEP_HEADING}
                 command={added.command}
                 expiresAt={added.expiresAt}
                 busy={busy}

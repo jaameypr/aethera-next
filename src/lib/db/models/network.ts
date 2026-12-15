@@ -1,4 +1,5 @@
 import mongoose, { Schema, type Document, type Model } from "mongoose";
+import { NETWORK_KEY, NETWORK_KEY_MAX, NETWORK_KEY_MIN, networkKeyProblem } from "@/lib/networks/keys";
 import { NETWORK_ROLES, type NetworkMemberRole } from "@/lib/networks/permissions";
 
 /**
@@ -12,10 +13,8 @@ import { NETWORK_ROLES, type NetworkMemberRole } from "@/lib/networks/permission
  * and cloudnetVersion null).
  */
 
-/** A project key's rule: lower-case letters and digits, in groups joined by single dashes. */
-export const NETWORK_KEY = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-export const NETWORK_KEY_MIN = 2;
-export const NETWORK_KEY_MAX = 32;
+// The key's rule is in one place (keys.ts); the record asks it as well.
+export { NETWORK_KEY, NETWORK_KEY_MIN, NETWORK_KEY_MAX };
 export const NETWORK_NAME_MAX = 40;
 export const NETWORK_DESCRIPTION_MAX = 500;
 
@@ -64,7 +63,7 @@ const NetworkSchema = new Schema<INetwork>(
     key: {
       type: String,
       required: true,
-      match: NETWORK_KEY,
+      validate: { validator: (key: string) => networkKeyProblem(key) === null, message: "Not a network key" },
       minlength: NETWORK_KEY_MIN,
       maxlength: NETWORK_KEY_MAX,
       immutable: true,

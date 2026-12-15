@@ -1,11 +1,19 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
-import { AlertTriangle, DoorOpen, Loader2, Plus, RefreshCw, ServerCog, ShieldOff } from "lucide-react";
+import { AlertTriangle, DoorOpen, Loader2, Plus, RefreshCw, ServerCog, ShieldOff, TerminalSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { CloudnetResidue } from "@/components/admin/cloudnet-residue";
@@ -40,10 +48,17 @@ interface NodesAnswer {
  */
 export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
   const { t } = useLocale();
+  const router = useRouter();
+  // The loader must not change with the router object, or it would load again at every render.
+  const routerRef = useRef(router);
+  routerRef.current = router;
   const [data, setData] = useState<NodesAnswer | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
-  const [adding, setAdding] = useState(false);
+  // The add dialog: open for a new node, or for a new command of a node that waits (its name).
+  const [adding, setAdding] = useState<{ fixedName?: string } | null>(null);
+  // The last quiet refresh failed: the list shown is older than it looks.
+  const [stale, setStale] = useState(false);
   const [revoking, setRevoking] = useState<NetworkNodeView | null>(null);
   const [armed, setArmed] = useState(false);
   const [revokeBusy, setRevokeBusy] = useState(false);
@@ -55,14 +70,24 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
     async (quiet = false) => {
       if (!quiet) setLoading(true);
       try {
-        const res = await fetch(`/api/networks/${networkKey}/nodes`, { cache: "no-store" });
+        const res = await fetch(`/api/networks/${networkKey}/nodes`, {
+          cache: "no-store",
+        });
+        // Not in the network any more (removed, or it was deleted): nothing here to show.
+        if (res.status === 404 && mounted.current) {
+          routerRef.current.replace("/networks");
+          return;
+        }
         if (!res.ok) throw new Error(String(res.status));
         const body = (await res.json()) as NodesAnswer;
         if (!mounted.current) return;
         setData(body);
         setFailed(false);
+        setStale(false);
       } catch {
-        if (mounted.current && !quiet) setFailed(true);
+        if (!mounted.current) return;
+        if (quiet) setStale(true);
+        else setFailed(true);
       } finally {
         if (mounted.current && !quiet) setLoading(false);
       }
@@ -94,6 +119,11 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
       const res = await fetch(`/api/networks/${networkKey}/nodes/${revoking.id}/revoke`, { method: "POST" });
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        if (res.status === 404 && body.code === "NETWORK_NOT_FOUND") {
+          routerRef.current.replace("/networks");
+          return;
+        }
+        if (res.status === 404) await load(true);
         setRevokeError(networkErrorText(body, t, t("networks.nodes.errors.revoke")));
         return;
       }
@@ -120,7 +150,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
             {t("networks.nodes.refresh")}
           </Button>
           {canManage && (
-            <Button size="sm" className="shadow-z1" disabled={!setup?.ready} onClick={() => setAdding(true)}>
+            <Button size="sm" className="shadow-z1" disabled={!setup?.ready} onClick={() => setAdding({})}>
               <Plus className="mr-2 h-4 w-4" />
               {t("networks.nodes.add")}
             </Button>
@@ -138,6 +168,11 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
       )}
 
       {failed && <p className="text-sm text-destructive">{t("networks.nodes.errors.load")}</p>}
+      {stale && !failed && (
+        <p role="status" className="text-sm text-warning">
+          {t("networks.nodes.refreshFailed")}
+        </p>
+      )}
 
       {data && data.nodes.length === 0 && (
         <EmptyState
@@ -151,7 +186,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
       <div className="space-y-2">
         {data?.nodes.map((node) => (
           <Card key={node.id} data-testid="network-node-row" className={cn(node.state === "revoked" && "opacity-60")}>
-            <CardContent className="flex items-center gap-4 p-4">
+            <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-2 p-4">
               <div
                 className={cn(
                   "flex h-10 w-10 shrink-0 items-center justify-center rounded-full ring-2",
@@ -164,7 +199,9 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
               </div>
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <p className="font-medium">{node.name}</p>
+                  <p className="min-w-0 max-w-full truncate font-medium" title={node.name}>
+                    {node.name}
+                  </p>
                   {node.state === "revoked" ? (
                     <StatusBadge variant="stopped">{t("networks.nodes.revoked")}</StatusBadge>
                   ) : node.state === "pending" ? (
@@ -177,38 +214,55 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                 </div>
                 {node.cloudnetVersion && (
                   <p className="text-sm text-muted-foreground">
-                    {t("networks.nodes.version", { version: node.cloudnetVersion })}
+                    {t("networks.nodes.version", {
+                      version: node.cloudnetVersion,
+                    })}
                   </p>
                 )}
               </div>
-              {canManage && node.state === "active" && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label={`${t("networks.nodes.ports")} ${node.name}`}
-                  disabled={!node.online}
-                  onClick={() => setPortsOf(node)}
-                >
-                  <DoorOpen className="mr-1 h-4 w-4" />
-                  {t("networks.nodes.ports")}
-                </Button>
-              )}
-              {canManage && node.state !== "revoked" && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label={`${t("networks.nodes.revoke")} ${node.name}`}
-                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                  onClick={() => {
-                    setArmed(false);
-                    setRevokeError(null);
-                    setRevoking(node);
-                  }}
-                >
-                  <ShieldOff className="mr-1 h-4 w-4" />
-                  {t("networks.nodes.revoke")}
-                </Button>
-              )}
+              <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+                {canManage && node.state === "pending" && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`${t("networks.nodes.newCommand")} ${node.name}`}
+                    title={t("networks.nodes.newCommand")}
+                    disabled={!setup?.ready}
+                    onClick={() => setAdding({ fixedName: node.name })}
+                  >
+                    <TerminalSquare className="h-4 w-4 sm:mr-1" />
+                    <span className="hidden sm:inline">{t("networks.nodes.newCommand")}</span>
+                  </Button>
+                )}
+                {canManage && node.state === "active" && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`${t("networks.nodes.ports")} ${node.name}`}
+                    disabled={!node.online}
+                    onClick={() => setPortsOf(node)}
+                  >
+                    <DoorOpen className="h-4 w-4 sm:mr-1" />
+                    <span className="hidden sm:inline">{t("networks.nodes.ports")}</span>
+                  </Button>
+                )}
+                {canManage && node.state !== "revoked" && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`${t("networks.nodes.revoke")} ${node.name}`}
+                    className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    onClick={() => {
+                      setArmed(false);
+                      setRevokeError(null);
+                      setRevoking(node);
+                    }}
+                  >
+                    <ShieldOff className="h-4 w-4 sm:mr-1" />
+                    <span className="hidden sm:inline">{t("networks.nodes.revoke")}</span>
+                  </Button>
+                )}
+              </div>
             </CardContent>
           </Card>
         ))}
@@ -218,9 +272,11 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
         <>
           <AddNetworkNodeDialog
             networkKey={networkKey}
-            open={adding}
+            open={adding !== null}
+            fixedName={adding?.fixedName}
+            onAdded={() => void load(true)}
             onClose={(changed) => {
-              setAdding(false);
+              setAdding(null);
               if (changed) void load(true);
             }}
           />
@@ -234,14 +290,15 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
           <Dialog open={!!revoking} onOpenChange={(next) => !next && closeRevoke()}>
             <DialogContent>
               <DialogHeader>
-                <DialogTitle>{t("networks.nodes.revokeTitle", { name: revoking?.name ?? "" })}</DialogTitle>
+                <DialogTitle>
+                  {t("networks.nodes.revokeTitle", {
+                    name: revoking?.name ?? "",
+                  })}
+                </DialogTitle>
                 <DialogDescription>{t("networks.nodes.revokeDesc")}</DialogDescription>
               </DialogHeader>
               {revoking && (
-                <CloudnetResidue
-                  node={revoking}
-                  portsUrl={`/api/networks/${networkKey}/nodes/${revoking.id}/ports`}
-                />
+                <CloudnetResidue node={revoking} portsUrl={`/api/networks/${networkKey}/nodes/${revoking.id}/ports`} />
               )}
               {armed && (
                 <div className="flex animate-shake items-start gap-2 rounded-md border border-destructive/40 bg-destructive-muted px-3 py-2 text-sm text-destructive">
@@ -260,7 +317,11 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                   disabled={revokeBusy}
                   onClick={() => (armed ? void revoke() : setArmed(true))}
                 >
-                  {revokeBusy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <ShieldOff className="mr-1 h-4 w-4" />}
+                  {revokeBusy ? (
+                    <Loader2 className="mr-1 h-4 w-4 animate-spin" />
+                  ) : (
+                    <ShieldOff className="mr-1 h-4 w-4" />
+                  )}
                   {t("networks.nodes.revoke")}
                 </Button>
               </DialogFooter>

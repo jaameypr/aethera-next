@@ -193,10 +193,95 @@ describe("the create-network wizard", () => {
       body: { error: "This network has a node; more come with clusters", code: "NETWORK_HAS_NODE" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Create command" }));
-    await screen.findByText("This network has a node already. More nodes come with clusters.");
+    await screen.findByText(/This network has a node already, or one that still waits for its install/);
     routes["POST /api/networks/lobby-net/nodes"] = () => ({ status: 409, body: { error: "Raw English", code: "SOMETHING_NEW" } });
     fireEvent.click(screen.getByRole("button", { name: "Create command" }));
     await screen.findByText("The node could not be added.");
     expect(screen.queryByText(/SOMETHING_NEW|Raw English/)).toBeNull();
+  });
+
+  it("does not suggest a reserved key, and says why", () => {
+    render(<NetworkWizard canAddNode setup={READY} />);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "New" } });
+    expect((screen.getByLabelText("Key") as HTMLInputElement).value).toBe("");
+    expect(screen.getByText(/“new” is reserved/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Create network" }) as HTMLButtonElement).disabled).toBe(true);
+    // A longer name is fine again.
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "New York" } });
+    expect((screen.getByLabelText("Key") as HTMLInputElement).value).toBe("new-york");
+    expect(screen.queryByText(/is reserved/)).toBeNull();
+  });
+
+  it("refuses a reserved key that is typed, and posts nothing", () => {
+    render(<NetworkWizard canAddNode setup={READY} />);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Lobby" } });
+    fireEvent.change(screen.getByLabelText("Key"), { target: { value: "new" } });
+    expect(screen.getByText(/“new” is reserved/)).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Create network" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.submit(screen.getByLabelText("Key").closest("form")!);
+    expect(calls).toHaveLength(0);
+  });
+
+  it("keeps filling the key from the name until the key is edited, and again once it is cleared", () => {
+    render(<NetworkWizard canAddNode setup={READY} />);
+    const key = () => (screen.getByLabelText("Key") as HTMLInputElement).value;
+    const name = (value: string) => fireEvent.change(screen.getByLabelText("Name"), { target: { value } });
+    name("Lobby");
+    name("Lobby Net");
+    expect(key()).toBe("lobby-net");
+    // A key that is the name's own is not "edited": the name goes on filling it.
+    fireEvent.change(screen.getByLabelText("Key"), { target: { value: "lobby-net" } });
+    name("Lobby Net 2");
+    expect(key()).toBe("lobby-net-2");
+    // A key of its own is kept.
+    fireEvent.change(screen.getByLabelText("Key"), { target: { value: "hub" } });
+    name("Other");
+    expect(key()).toBe("hub");
+    // Cleared, it is left empty, and follows the name again with the next letter of it.
+    fireEvent.change(screen.getByLabelText("Key"), { target: { value: "" } });
+    expect(key()).toBe("");
+    name("Other net");
+    expect(key()).toBe("other-net");
+  });
+
+  it("moves focus to the new step's heading, and announces the step", async () => {
+    render(<NetworkWizard canAddNode setup={READY} />);
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Lobby Net" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create network" }));
+    const heading = await screen.findByRole("heading", { name: "Add the first node" });
+    await waitFor(() => expect(document.activeElement).toBe(heading));
+    expect(screen.getByRole("status").textContent).toBe("Step 2 of 3: First node");
+    fireEvent.click(screen.getByRole("button", { name: "Create command" }));
+    const install = await screen.findByRole("heading", { name: "Run this on the new machine" });
+    await waitFor(() => expect(document.activeElement).toBe(install));
+    expect(screen.getByRole("status").textContent).toBe("Step 3 of 3: Install");
+  });
+
+  describe("when the key is taken", () => {
+    const taken = () => ({ status: 409, body: { error: "A network with this key exists", code: "NETWORK_KEY_TAKEN" } });
+
+    it("links to the network if the user can open it", async () => {
+      routes["POST /api/networks"] = taken;
+      routes["GET /api/networks"] = () => ({
+        status: 200,
+        body: { networks: [{ id: "n1", key: "lobby-net", name: "Lobby Net", description: "", role: "admin" }], canCreate: true },
+      });
+      render(<NetworkWizard canAddNode setup={READY} />);
+      fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Lobby Net" } });
+      fireEvent.click(screen.getByRole("button", { name: "Create network" }));
+      const link = await screen.findByRole("link", { name: "Open the network lobby-net" });
+      expect(link.getAttribute("href")).toBe("/networks/lobby-net/nodes");
+    });
+
+    it("says nothing more if the user cannot open it", async () => {
+      routes["POST /api/networks"] = taken;
+      routes["GET /api/networks"] = () => ({ status: 200, body: { networks: [], canCreate: true } });
+      render(<NetworkWizard canAddNode setup={READY} />);
+      fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Lobby Net" } });
+      fireEvent.click(screen.getByRole("button", { name: "Create network" }));
+      await screen.findByText("A network with this key exists already. Pick another key.");
+      await waitFor(() => expect(calls.some((c) => c.key === "GET /api/networks")).toBe(true));
+      expect(screen.queryByRole("link", { name: /Open the network/ })).toBeNull();
+    });
   });
 });

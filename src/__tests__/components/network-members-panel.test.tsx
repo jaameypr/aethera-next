@@ -6,10 +6,9 @@ import { NetworkMembersPanel } from "@/components/networks/network-members-panel
 // The Members tab: the owner first, without controls; members with a role
 // select and Remove only for who may change them; Add searches users.
 
-const { search, replace } = vi.hoisted(() => ({ search: vi.fn(), replace: vi.fn() }));
+const { replace } = vi.hoisted(() => ({ replace: vi.fn() }));
 
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace, refresh: vi.fn(), push: vi.fn() }) }));
-vi.mock("@/app/(app)/actions/projects", () => ({ searchUsersAction: search }));
 vi.mock("@/context/locale-context", async () => {
   const i18n = await vi.importActual<typeof import("@/lib/i18n/index")>("@/lib/i18n/index");
   const t = i18n.buildT(i18n.getTranslations("en"));
@@ -38,7 +37,6 @@ beforeEach(() => {
   calls = [];
   canManage = true;
   members = [VIEWER];
-  search.mockReset();
   replace.mockReset();
   routes = {
     "GET /api/networks/lobby/members": () => ({ status: 200, body: { owner: OWNER, members, canManage } }),
@@ -111,7 +109,10 @@ describe("the Members tab", () => {
   });
 
   it("adds a member found by search, as viewer unless chosen otherwise", async () => {
-    search.mockResolvedValue([{ _id: "65f00000000000000000000c", username: "carl" }]);
+    routes["GET /api/networks/lobby/user-search?q=car"] = () => ({
+      status: 200,
+      body: { users: [{ _id: "65f00000000000000000000c", username: "carl" }] },
+    });
     routes["POST /api/networks/lobby/members"] = () => ({
       status: 201,
       body: { userId: "65f00000000000000000000c", username: "carl", role: "viewer", addedAt: new Date().toISOString() },
@@ -130,7 +131,10 @@ describe("the Members tab", () => {
   });
 
   it("says ALREADY_MEMBER in words", async () => {
-    search.mockResolvedValue([{ _id: "65f00000000000000000000c", username: "carl" }]);
+    routes["GET /api/networks/lobby/user-search?q=car"] = () => ({
+      status: 200,
+      body: { users: [{ _id: "65f00000000000000000000c", username: "carl" }] },
+    });
     routes["POST /api/networks/lobby/members"] = () => ({
       status: 409,
       body: { error: "This user is a member already", code: "ALREADY_MEMBER" },
@@ -155,5 +159,41 @@ describe("the Members tab", () => {
     fireEvent.change(screen.getByRole("combobox", { name: "Role of vera" }), { target: { value: "admin" } });
     await screen.findByText("Someone else changed this member meanwhile. The list is loaded again.");
     await waitFor(() => expect(calls.filter((c) => c.key === "GET /api/networks/lobby/members").length).toBe(before + 1));
+  });
+
+  it("loads the list again after a change, so the controls follow the user's own right", async () => {
+    routes[`PATCH /api/networks/lobby/members/${VIEWER.userId}`] = () => {
+      canManage = false;
+      return { status: 200, body: { ...VIEWER, role: "manager" } };
+    };
+    render(<NetworkMembersPanel networkKey="lobby" />);
+    await screen.findByText("vera");
+    fireEvent.change(screen.getByRole("combobox", { name: "Role of vera" }), { target: { value: "manager" } });
+    await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
+  });
+
+  it("goes back to the list when a change finds the network gone", async () => {
+    routes[`DELETE /api/networks/lobby/members/${VIEWER.userId}`] = () => ({
+      status: 404,
+      body: { error: "Network not found", code: "NETWORK_NOT_FOUND" },
+    });
+    render(<NetworkMembersPanel networkKey="lobby" />);
+    await screen.findByText("vera");
+    fireEvent.click(screen.getByRole("button", { name: "Remove vera" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove" }));
+    await waitFor(() => expect(replace).toHaveBeenCalledWith("/networks"));
+  });
+
+  it("does not offer people who are members already, and asks the network's own search", async () => {
+    routes["GET /api/networks/lobby/user-search?q=ve"] = () => ({
+      status: 200,
+      body: { users: [{ _id: VIEWER.userId, username: "vera" }, { _id: "65f00000000000000000000d", username: "dave" }] },
+    });
+    render(<NetworkMembersPanel networkKey="lobby" />);
+    await screen.findByText("vera");
+    fireEvent.click(screen.getByRole("button", { name: "Add member" }));
+    fireEvent.change(screen.getByLabelText("Search for a username…"), { target: { value: "ve" } });
+    await screen.findByRole("button", { name: "dave" });
+    expect(screen.queryByRole("button", { name: "vera" })).toBeNull();
   });
 });

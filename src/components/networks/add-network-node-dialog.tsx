@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Loader2, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -23,15 +23,27 @@ import { InstallCommand, NodeWaitStatus } from "./install-command";
  * does, #57): a name and a proxy port, then the install command, shown
  * once, and a wait until the node is online. Closing it says whether a node
  * was added, so the list asks again.
+ *
+ * With `fixedName` it asks for a new command for the node of that name that
+ * still waits for its install: the name cannot be changed.
+ *
+ * An answer that comes after the dialog was closed is not shown (its install
+ * command must not be in the dialog opened next); `onAdded` still says that a
+ * node was added.
  */
 export function AddNetworkNodeDialog({
   networkKey,
   open,
+  fixedName,
   onClose,
+  onAdded,
 }: {
   networkKey: string;
   open: boolean;
+  fixedName?: string;
   onClose: (changed: boolean) => void;
+  /** A node was added (or got a new command), also when its answer came after the dialog was closed. */
+  onAdded?: () => void;
 }) {
   const { t } = useLocale();
   const [name, setName] = useState("");
@@ -41,7 +53,13 @@ export function AddNetworkNodeDialog({
   const [added, setAdded] = useState<AddedNode | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
+  // Which opening of the dialog an answer belongs to.
+  const opening = useRef(0);
+  useEffect(() => () => void (opening.current += 1), []);
+
   useEffect(() => {
+    opening.current += 1;
+    if (open) setName(fixedName ?? "");
     if (!open) {
       setName("");
       setProxyPort("25565");
@@ -49,7 +67,7 @@ export function AddNetworkNodeDialog({
       setAdded(null);
       setBusy(false);
     }
-  }, [open]);
+  }, [open, fixedName]);
 
   const waiting = useNetworkNodeWait(networkKey, open && added ? added.nodeId : null);
   useEffect(() => {
@@ -61,9 +79,12 @@ export function AddNetworkNodeDialog({
   const valid = NODE_NAME.test(name) && isProxyPortText(proxyPort);
 
   const submit = async (nodeName: string) => {
+    const mine = opening.current;
     setBusy(true);
     setError(null);
     const result = await addNetworkNode(networkKey, nodeName, Number(proxyPort.trim()), t);
+    if (result.ok) onAdded?.();
+    if (mine !== opening.current) return;
     setBusy(false);
     if (!result.ok) {
       setError(result.text);
@@ -93,7 +114,8 @@ export function AddNetworkNodeDialog({
               <Input
                 id="network-node-name"
                 value={name}
-                autoFocus
+                autoFocus={!fixedName}
+                readOnly={!!fixedName}
                 autoComplete="off"
                 maxLength={40}
                 placeholder={t("networks.nodes.dialog.namePlaceholder")}

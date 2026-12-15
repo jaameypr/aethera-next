@@ -27,6 +27,9 @@ const EXPECTED: Record<string, Record<string, Row>> = {
     PATCH: { permission: "network.members" },
     DELETE: { permission: "network.members" },
   },
+  "[key]/user-search/route.ts": {
+    GET: { permission: "network.members" },
+  },
   "[key]/nodes/route.ts": {
     GET: { permission: "network.view" },
     POST: VIEW_AND_NODES,
@@ -76,8 +79,9 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/network-console.tsx": ["console-dialogs", "console-text"],
   "src/components/networks/network-members-panel.tsx": ["permissions"],
   "src/components/networks/network-tabs.tsx": ["tabs"],
+  "src/components/networks/network-wizard.tsx": ["keys"],
   // The role names of the record.
-  "src/lib/db/models/network.ts": ["permissions"],
+  "src/lib/db/models/network.ts": ["keys", "permissions"],
   // A CloudNet node joins a network by its id; its token's maker must have an open account and still have access.
   "src/lib/nodes/node.service.ts": ["account", "ids", "model", "network-access"],
   // Names for the audit log, which only admin.system reads.
