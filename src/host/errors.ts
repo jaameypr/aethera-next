@@ -46,7 +46,9 @@ export type HostErrorCode =
   /** CloudNet's REST API on the node did not answer. */
   | "CLOUDNET_UNREACHABLE"
   /** CloudNet's REST API did not take the runner's credentials. */
-  | "REST_AUTH_FAILED";
+  | "REST_AUTH_FAILED"
+  /** A build a CloudNet runner is not replaced with: not signed, not newer, not the one ordered, or one is under way. */
+  | "UPDATE_REFUSED";
 
 export class HostError extends Error {
   readonly code: HostErrorCode;

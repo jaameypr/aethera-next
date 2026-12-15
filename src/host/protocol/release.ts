@@ -19,7 +19,7 @@ import { isVersion } from "./messages";
  * are the pinned ones.
  *
  * Pure: the panel builds the install with it, and the runner (its update)
- * checks a manifest with it.
+ * and its root helper check a manifest with it.
  */
 
 /**
@@ -38,6 +38,13 @@ export const RELEASE_BASE = "https://github.com/jaameypr/aethera-next/releases/d
 
 export type ReleaseArch = "amd64" | "arm64";
 
+/** Node's name of an architecture (process.arch), as a release names it. Throws on any other: no release has an executable for it. */
+export function releaseArch(arch: string): ReleaseArch {
+  if (arch === "x64") return "amd64";
+  if (arch === "arm64") return "arm64";
+  throw new Error(`No CloudNet runner is built for ${arch}`);
+}
+
 /** The executable of an architecture, as a release names it. */
 export function cloudnetAsset(arch: ReleaseArch): string {
   return `aethera-runner-cloudnet-linux-${arch}`;
@@ -55,7 +62,7 @@ export interface ReleaseManifest {
 const KIND = "aethera-runner-cloudnet 1";
 const SHA256 = /^[0-9a-f]{64}$/;
 /** An Ed25519 signature is always this long. */
-const SIGNATURE_BYTES = 64;
+export const SIGNATURE_BYTES = 64;
 
 function checked(version: unknown, sha256: { amd64?: unknown; arm64?: unknown }): ReleaseManifest {
   if (!isVersion(version)) throw new Error("The manifest names no runner version");
