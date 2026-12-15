@@ -1778,6 +1778,8 @@ export const en = {
       saveFailed: "Failed to save",
       deleted: "Deleted",
       deleteFailed: "Failed to delete",
+      deleteFolderItself: "The server's folder itself cannot be deleted; delete what is in it",
+      deleteOutside: "Only files and folders inside the server's folder can be deleted",
       moved: "Moved",
       moveFailed: "Failed to move",
       uploaded: "Uploaded",

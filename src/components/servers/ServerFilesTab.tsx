@@ -26,6 +26,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 import { uploadToServer } from "@/lib/utils/server-upload";
+import { SERVER_FOLDER_ITSELF } from "@/host/rules/server-folder";
 import { UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
 import {
   ContextMenu,
@@ -224,7 +225,14 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? `HTTP ${res.status}`);
+        // A refusal of the panel's said in the user's words, by its code.
+        const said =
+          data.code === SERVER_FOLDER_ITSELF
+            ? t("servers.files.deleteFolderItself")
+            : data.code === "OUTSIDE_SERVER_DIR"
+              ? t("servers.files.deleteOutside")
+              : data.error;
+        throw new Error(said ?? `HTTP ${res.status}`);
       }
       toast.success(t("servers.files.deleted"));
       if (selectedFile === filepath) {

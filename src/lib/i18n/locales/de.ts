@@ -1788,6 +1788,8 @@ export const de = {
       saveFailed: "Fehler beim Speichern",
       deleted: "Gelöscht",
       deleteFailed: "Fehler beim Löschen",
+      deleteFolderItself: "Der Ordner des Servers selbst kann nicht gelöscht werden; lösche, was darin ist",
+      deleteOutside: "Nur Dateien und Ordner im Ordner des Servers können gelöscht werden",
       moved: "Verschoben",
       moveFailed: "Fehler beim Verschieben",
       uploaded: "Hochgeladen",

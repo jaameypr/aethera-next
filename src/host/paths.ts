@@ -45,7 +45,9 @@ export function isInsideDir(root: string, candidate: string): boolean {
   return relative !== ".." && !relative.startsWith(`..${path.sep}`);
 }
 
-const OUTSIDE = "Access denied: path is outside the server directory";
+/** What a path outside a server's folder is refused with (OUTSIDE_SERVER_DIR). */
+export const OUTSIDE_SERVER_DIR_TEXT = "Access denied: path is outside the server directory";
+const OUTSIDE = OUTSIDE_SERVER_DIR_TEXT;
 
 /**
  * Where a path given relative to `root` is on disk.
