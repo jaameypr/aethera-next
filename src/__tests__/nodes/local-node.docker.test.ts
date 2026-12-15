@@ -904,6 +904,7 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
     it("14b: in a cluster with a node on another machine: its services are reached, and whoever has that machine gets nothing else here", async () => {
       const far = PANEL_HOSTS_REMOTE;
       machine(far.name, DEBIAN_IMAGE, far.ip, { systemd: true, packages: ["openssh-server", "iproute2", "procps"] });
+      ok(exec(far.name, "for unit in ssh.socket ssh.service; do if systemctl is-enabled --quiet $unit; then systemctl start $unit; fi; done"), "start SSH");
       const added = await nodes.addNode(`far-${letter}`, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
       remoteId = added.nodeId;
       const run = await execAsync(far.name, `${setup.cloudnetInstallCommand(harness.panelUrl, added.token, 25565)} --ca-cert ${CA_FILE} --accept-eula`, {
@@ -1033,6 +1034,8 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
         await removeFromNetwork(network.id, id, admin, { wait: false });
         await jobs.jobDone(network.id);
       }
+      removeMachine(PANEL_HOSTS_REMOTE.name);
+      remoteId = "";
       expect(await localNodes.localNode()).toBeNull();
       expect(await ports.findPortUse({ host: null, ports: [FROM] })).toBeNull();
       expect((await NetworkModel.findById(network.id).lean())?.localRoute).toBeUndefined();
