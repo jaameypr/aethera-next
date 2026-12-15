@@ -37,6 +37,13 @@ const NETWORK_CHANGES = new Set([
   "NETWORK_MEMBER_REMOVED",
 ]);
 
+/**
+ * A change of a network's cluster (#63), logged twice: when it was asked for,
+ * and with what came of it minutes later (no result: it is done).
+ */
+const CLUSTER_CHANGES = new Set(["NETWORK_NODE_CONNECTED", "NETWORK_CLUSTER_APPLIED", "NETWORK_NODE_REMOVED", "NETWORK_NODE_STANDALONE"]);
+const CLUSTER_RESULTS: Record<string, string> = { requested: "REQUESTED", failed: "FAILED", cancelled: "CANCELLED" };
+
 /** A node console command that got a hint, or was refused, instead of being sent: its own label. */
 const CONSOLE_OUTCOMES: Record<string, string> = { hint: "NETWORK_CONSOLE_COMMAND_HINT", refused: "NETWORK_CONSOLE_COMMAND_REFUSED" };
 
@@ -131,6 +138,9 @@ export function activityLabelParts(
   // A port change or a CloudNet restart asked for, refused, or whose outcome the node did not say.
   if (CLOUDNET_CHANGES.has(action) && typeof details.result === "string" && Object.hasOwn(CHANGE_RESULTS, details.result)) {
     key = `${action}_${CHANGE_RESULTS[details.result]}`;
+  }
+  if (CLUSTER_CHANGES.has(action) && typeof details.result === "string" && Object.hasOwn(CLUSTER_RESULTS, details.result)) {
+    key = `${action}_${CLUSTER_RESULTS[details.result]}`;
   }
   if (
     action === "NETWORK_CONSOLE_COMMAND" &&

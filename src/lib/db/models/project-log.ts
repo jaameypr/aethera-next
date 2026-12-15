@@ -83,6 +83,21 @@ export const PROJECT_LOG_ACTIONS = [
   "NETWORK_MEMBER_REMOVED",
   /** A CloudNet node console command, with its full text (`command`) and `outcome`: requested, hint or refused (`reason`). */
   "NETWORK_CONSOLE_COMMAND",
+  /** An admin added a node to a network, and got its install command (networkId, networkName, nodeId, nodeName). */
+  "NETWORK_NODE_ADDED",
+  /** An admin set where the others reach a node's WireGuard (the same, `endpoint`: address and port, or null for where it calls from). */
+  "NETWORK_NODE_ENDPOINT",
+  /**
+   * A change of a network's cluster (#63; the same, with `result`: requested,
+   * failed (`error`, `nodes`, `reason`) or cancelled; none when it is done,
+   * then `unreached` names nodes that were away). Connecting a node, giving
+   * all of them the others' addresses again, removing one, and taking the
+   * last one back to 127.0.0.1.
+   */
+  "NETWORK_NODE_CONNECTED",
+  "NETWORK_CLUSTER_APPLIED",
+  "NETWORK_NODE_REMOVED",
+  "NETWORK_NODE_STANDALONE",
 ] as const;
 
 export { NODES_LOG_KEY } from "@/lib/constants/nodes";
