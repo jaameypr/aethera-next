@@ -33,6 +33,7 @@ export const GET = withNetwork("network.node-console", async (req, { session, ac
   return guardedStream(req, {
     userId: session.userId,
     of: node.id,
+    networkId: access.id,
     check: async () => {
       try {
         return (await assertConsoleAccess(access, session.userId, node.id)).state === "active" ? null : "node";

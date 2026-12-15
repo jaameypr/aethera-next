@@ -25,8 +25,9 @@ import { holdConsoleStream } from "./console-streams";
  */
 export interface GuardedStream {
   userId: string;
-  /** What is watched: a user has so many streams of it at most. */
+  /** What is watched: a user has so many streams of it at most, and so many in its network. */
   of: string;
+  networkId: string;
   /** Looks at the right again: null, or why the stream ends. An HttpError is "access", any other error "unchecked". */
   check(): Promise<string | null>;
   start(channel: SseChannel): void;
@@ -72,7 +73,7 @@ export async function guardedStream(req: NextRequest, stream: GuardedStream): Pr
     const login = setTimeout(() => end("login"), Math.min(left, TIMER_MAX_MS));
     channel.onClose(() => clearTimeout(login));
 
-    channel.onClose(holdConsoleStream(stream.userId, stream.of, () => end("replaced")));
+    channel.onClose(holdConsoleStream(stream.userId, stream.networkId, stream.of, () => end("replaced")));
 
     stream.start(channel);
   });

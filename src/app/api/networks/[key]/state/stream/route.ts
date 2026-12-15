@@ -18,6 +18,7 @@ export const GET = withNetwork("network.view", (req, { session, access }) => {
   return guardedStream(req, {
     userId: session.userId,
     of: `state:${access.id}`,
+    networkId: access.id,
     check: async () => {
       now = await assertStillHolding(access.id, session.userId, "network.view");
       return null;

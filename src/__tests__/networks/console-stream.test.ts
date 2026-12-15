@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import { NextRequest } from "next/server";
 import { HostError } from "@/host/errors";
+import { holdConsoleStream } from "@/lib/networks/console-streams";
 import { activeCloudnetNode, callRoute, cookieFor, networkFixture, setUpNetworkDb, type NetworkFixture } from "./fixture";
 
 // GET /api/networks/<key>/console/stream?node=<id>: the node's console for
@@ -289,6 +290,23 @@ describe("an open console", () => {
 
     for (const one of open.splice(0)) one.abort();
     await until(() => twelfth.done && owners.done, "the end of all");
+    expect(globalThis.aetheraConsoleStreams?.size).toBe(0);
+  });
+
+  it("is one of twenty at most per user and network, whatever each of them watches", () => {
+    const ended: string[] = [];
+    const hold = (user: string, network: string, of: string) => holdConsoleStream(user, network, of, () => ended.push(`${user} ${of}`));
+    const mine = Array.from({ length: 20 }, (_, i) => hold("u1", "n1", `service:${i}`));
+    const others = [hold("u2", "n1", "service:0"), hold("u1", "n2", "other")];
+    expect(ended).toEqual([]);
+    const more = [hold("u1", "n1", "service:20"), hold("u1", "n1", "service:20")];
+    expect(ended).toEqual(["u1 service:0", "u1 service:1"]);
+    // One that has ended by itself makes room, and is not ended again.
+    mine[0]();
+    mine[2]();
+    more.push(hold("u1", "n1", "service:21"));
+    expect(ended).toHaveLength(2);
+    for (const leave of [...mine, ...others, ...more]) leave();
     expect(globalThis.aetheraConsoleStreams?.size).toBe(0);
   });
 
