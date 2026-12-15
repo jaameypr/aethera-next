@@ -195,6 +195,7 @@ export function parseServices(answer: unknown, bridge: boolean): SaidService[] |
       cpuPercent: cpuOf(process.cpuUsage),
       memory: memoryOf(process),
       port: whole(configuration.port, 1, 65535) ?? whole(obj(service.address).port, 1, 65535),
+      autoDelete: typeof configuration.autoDeleteOnStop === "boolean" ? configuration.autoDeleteOnStop : null,
     });
   }
   return [...found.values()].sort((a, b) => byName(a.name, b.name));

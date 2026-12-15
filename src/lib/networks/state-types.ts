@@ -48,6 +48,11 @@ export interface NetworkServiceState {
   cpuPercent: number | null;
   memory: { usedBytes: number; maxBytes: number } | null;
   port: number | null;
+  /**
+   * CloudNet deletes it when it stops (its autoDeleteOnStop), and cannot
+   * restart it then: the files of a static one stay. null or missing: not known.
+   */
+  autoDelete?: boolean | null;
 }
 
 export interface NetworkTaskState {

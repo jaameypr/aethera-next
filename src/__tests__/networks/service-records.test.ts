@@ -11,7 +11,10 @@ const states = vi.hoisted(() => new Map<string, unknown>());
 vi.mock("@/lib/networks/network-state", () => ({
   getNetworkState: async (id: string) => states.get(id),
   serviceOf: async (id: string, name: string) => {
-    const service = (states.get(id) as NetworkState | undefined)?.services.find((s) => s.name === name);
+    const state = states.get(id) as NetworkState | undefined;
+    const service = state?.services.find((s) => s.name === name);
+    // As the real one: while nobody can say which services there are, it throws.
+    if (!service && state?.stale) throw new Error("nobody can say");
     return service ? { service, nodeId: service.nodeId ?? "" } : null;
   },
 }));
@@ -125,6 +128,8 @@ describe("the list of services", () => {
     await view.listNetworkServices(f.id);
     states.set(f.id, stateWith(null, { readAt: null, stale: true, services: [], tasks: [] }));
     expect(await names()).toEqual([["Survival-1", false, null]]);
+    expect((await view.networkServiceView(f.id, "Survival-1")).service).toMatchObject({ phase: null, next: null });
+    expect(await view.networkServiceView(f.id, "Lobby-1")).toMatchObject({ readAt: null, stale: true, service: null });
     // The node by the panel's own record of it, which the empty state does not have.
     expect((await view.listNetworkServices(f.id)).services[0].node).toMatchObject({ id: node, name: "cn1" });
   });
@@ -134,6 +139,24 @@ describe("the list of services", () => {
     states.set(other.id, stateWith(null, { services: [] }));
     await view.listNetworkServices(f.id);
     expect((await view.listNetworkServices(other.id)).services).toEqual([]);
+  });
+});
+
+describe("what a start of one that is not listed would make", () => {
+  const next = async () => (await view.networkServiceView(f.id, "Survival-2")).service?.next;
+
+  it("is the lowest number that is free, whatever was asked for", async () => {
+    const two = survival(node, { name: "Survival-2", uniqueId: "u2" });
+    await records.rememberStaticServices(f.id, [two]);
+    states.set(f.id, stateWith(node, { services: [lobby(node)] }));
+    expect(await next()).toBe("Survival-1");
+    states.set(f.id, stateWith(node));
+    expect(await next()).toBe("Survival-2");
+    states.set(f.id, stateWith(node, { services: [survival(node), survival(node, { name: "Survival-3" })] }));
+    expect(await next()).toBe("Survival-2");
+    // A name that does not tell its number: then nobody knows.
+    states.set(f.id, stateWith(node, { services: [survival(node, { name: "Survivalx" })] }));
+    expect(await next()).toBeNull();
   });
 });
 

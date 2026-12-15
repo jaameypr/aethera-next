@@ -26,6 +26,8 @@ const EXPECTED: Record<string, string> = {
   "services/[name]/layout.tsx": "network.view",
   "services/[name]/page.tsx": "network.view",
   "templates/page.tsx": "network.templates",
+  "services/[name]/console/page.tsx": "network.console",
+  "services/[name]/logs/page.tsx": "network.console",
   "nodes/page.tsx": "network.view",
   "players/page.tsx": "network.view",
   "members/page.tsx": "network.view",

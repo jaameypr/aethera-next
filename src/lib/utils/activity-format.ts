@@ -25,7 +25,15 @@ const MOVE_RESULTS: Record<string, string> = {
  * the order is given, then the outcome: done (no result), "refused" before
  * the node acted, or "unknown" when the node did not say whether it was done.
  */
-const CLOUDNET_CHANGES = new Set(["NODE_PORT_OPENED", "NODE_PORT_CLOSED", "CLOUDNET_RESTARTED"]);
+const CLOUDNET_CHANGES = new Set([
+  "NODE_PORT_OPENED",
+  "NODE_PORT_CLOSED",
+  "CLOUDNET_RESTARTED",
+  // One entry each, whose result is set as it becomes known.
+  "NETWORK_SERVICE_STARTED",
+  "NETWORK_SERVICE_STOPPED",
+  "NETWORK_SERVICE_RESTARTED",
+]);
 const CHANGE_RESULTS: Record<string, string> = { requested: "REQUESTED", refused: "REFUSED", unknown: "UNKNOWN" };
 
 /** A change to a network's record, marked `result: "unknown"` when its write failed and may have been made or not. */
@@ -45,6 +53,8 @@ const CONSOLE_OUTCOMES: Record<string, string> = { hint: "NETWORK_CONSOLE_COMMAN
 
 /** A change to a network's template (templates.service.ts): `result: "failed"` when it failed, with part of it maybe made. */
 const TEMPLATE_CHANGE = /^NETWORK_TEMPLATE_/;
+/** The entries that hold a command somebody typed. */
+const COMMANDS = new Set(["NETWORK_CONSOLE_COMMAND", "NETWORK_SERVICE_COMMAND"]);
 
 /** SERVER_RESTART_DROPPED's `reason`: the label that says why. */
 const DROP_REASONS: Record<string, string> = { maintenance: "MAINTENANCE", panelStopped: "PANEL_STOPPED" };
@@ -105,6 +115,7 @@ export function activityLabelParts(
     network: String(details.networkName ?? ""),
     // A player of a network (kicked, sent): their name as text.
     player: visibleText(String(details.playerName ?? "")),
+    service: String(details.service ?? ""),
     port: String(details.port ?? ""),
     proto: String(details.proto ?? ""),
     // A template of a CloudNet network, and a file or folder in it.
@@ -139,9 +150,11 @@ export function activityLabelParts(
   if (action === "SERVER_RESTART_DROPPED" && typeof details.reason === "string" && Object.hasOwn(DROP_REASONS, details.reason)) {
     key = `SERVER_RESTART_DROPPED_${DROP_REASONS[details.reason]}`;
   }
+  // A service that CloudNet was told to end: another thing than the stop it does itself.
+  if (action === "NETWORK_SERVICE_STOPPED" && details.forced === true) key = "NETWORK_SERVICE_FORCED";
   // A port change or a CloudNet restart asked for, refused, or whose outcome the node did not say.
   if (CLOUDNET_CHANGES.has(action) && typeof details.result === "string" && Object.hasOwn(CHANGE_RESULTS, details.result)) {
-    key = `${action}_${CHANGE_RESULTS[details.result]}`;
+    key = `${key}_${CHANGE_RESULTS[details.result]}`;
   }
   if (PLAYER_ACTIONS.has(action) && details.outcome === "refused") key = `${action}_REFUSED`;
   if (
@@ -151,7 +164,8 @@ export function activityLabelParts(
   ) {
     key = CONSOLE_OUTCOMES[details.outcome];
   }
-  if (action === "NETWORK_CONSOLE_COMMAND") {
+  if (action === "NETWORK_SERVICE_COMMAND" && details.outcome === "refused") key = "NETWORK_SERVICE_COMMAND_REFUSED";
+  if (COMMANDS.has(action)) {
     // In full as it was typed: text, never markup.
     const command = visibleText(String(details.command ?? ""));
     return t(`activity.actions.${key}`)

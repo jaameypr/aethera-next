@@ -4,21 +4,29 @@ import { useLocale } from "@/context/locale-context";
 import { cn } from "@/lib/utils";
 import type { ServiceView } from "@/lib/networks/service-types";
 import type { ServicePhase } from "@/lib/networks/state-types";
+import { networkErrorText } from "../error-text";
 
 /** How often a page asks for the services' state (ms). */
 export const SERVICE_POLL_MS = 4000;
 
-const PHASE_STYLE: Record<ServicePhase, { badge: string; pulse: boolean }> = {
+/** The phases, and what the panel knows beyond them: it told the service to stop. */
+type ShownPhase = ServicePhase | "stopping" | "restarting";
+
+const PHASE_STYLE: Record<ShownPhase, { badge: string; pulse: boolean }> = {
   starting: { badge: "bg-warning-muted text-warning", pulse: true },
   running: { badge: "bg-brand-muted text-brand", pulse: true },
   inRound: { badge: "bg-info-muted text-info", pulse: true },
+  stopping: { badge: "bg-warning-muted text-warning", pulse: true },
+  restarting: { badge: "bg-warning-muted text-warning", pulse: true },
   stopped: { badge: "bg-muted text-muted-foreground", pulse: false },
 };
 const UNKNOWN = { badge: "bg-muted text-muted-foreground", pulse: false };
 
 /** A service's state as a badge. `stale`: the last one that was known, so nothing in it moves. */
-export function PhaseBadge({ phase, stale = false }: { phase: ServicePhase | null; stale?: boolean }) {
+export function PhaseBadge({ service, stale = false }: { service: Pick<ServiceView, "phase" | "stopping">; stale?: boolean }) {
   const { t } = useLocale();
+  const { stopping } = service;
+  const phase: ShownPhase | null = stopping ? (stopping.restart ? "restarting" : "stopping") : service.phase;
   const style = phase === null ? UNKNOWN : PHASE_STYLE[phase];
   return (
     <span
@@ -49,22 +57,18 @@ export function playersText(service: Pick<ServiceView, "players" | "maxPlayers">
 export function StateNotice({
   stale,
   problem,
-  read,
   failed,
 }: {
   stale: boolean;
   problem: string | null;
-  /** It was read at least once: there is something to be old. */
-  read: boolean;
   /** The panel itself did not answer the last question. */
   failed: boolean;
 }) {
   const { t } = useLocale();
-  const key = failed ? "panelAway" : problem !== null || stale ? (read ? "stale" : "unread") : null;
-  if (!key) return null;
+  if (!failed && !stale && problem === null) return null;
   return (
     <p role="status" className="text-sm text-warning">
-      {t(`networkServices.${key}`)}
+      {failed ? t("networkServices.panelAway") : networkErrorText({ code: problem }, t, t("networkServices.stale"))}
     </p>
   );
 }

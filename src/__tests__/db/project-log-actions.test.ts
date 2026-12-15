@@ -30,6 +30,10 @@ describe("the action groups", () => {
       "NETWORK_TEMPLATE_FILE_DELETED",
       "NETWORK_TEMPLATE_FOLDER_CREATED",
       "NETWORK_TEMPLATE_UNPACKED",
+      "NETWORK_SERVICE_STARTED",
+      "NETWORK_SERVICE_STOPPED",
+      "NETWORK_SERVICE_RESTARTED",
+      "NETWORK_SERVICE_COMMAND",
     ]);
     expect(group("node")).not.toContain("NETWORK_CREATED");
     for (const action of ["NETWORK_MEMBER_ADDED", "NETWORK_MEMBER_ROLE_CHANGED", "NETWORK_MEMBER_REMOVED"] as const) {

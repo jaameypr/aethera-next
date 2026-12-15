@@ -16,6 +16,9 @@ import { newConsoleLines, sanitizeConsoleLine } from "./console-text";
  * orders wait in one line with everyone else's. What is passed on is plain
  * text (sanitizeConsoleLine). It holds what CloudNet logs by itself; the
  * answers of commands sent from the panel are not in its log.
+ *
+ * The console of a service (#59) is followed in the same way, by the last
+ * lines CloudNet keeps of it: subscribeFeed takes what to read.
  */
 
 export const CONSOLE_POLL_MS = 1000;
@@ -34,7 +37,11 @@ export type ConsoleFeedEvent =
 
 type Listener = (event: ConsoleFeedEvent) => void;
 
+/** Reads the last lines of a console, oldest first, as they were written. */
+export type ReadLines = () => Promise<string[]>;
+
 interface Feed {
+  read: ReadLines;
   listeners: Set<Listener>;
   /** The last window as CloudNet gave it; null before the first. */
   window: string[] | null;
@@ -70,25 +77,25 @@ function failureCode(err: unknown): string {
   if ((err instanceof HttpError || isHostError(err)) && err.code) return err.code;
   // A node that is not active (any more) has no code of its own.
   if (err instanceof HttpError && err.statusCode === 404) return "NODE_NOT_FOUND";
-  console.warn("[networks] A node's console could not be read:", err);
+  console.warn("[networks] A console could not be read:", err);
   return "FAILED";
 }
 
-async function ask(nodeId: string, feed: Feed): Promise<void> {
+async function ask(key: string, feed: Feed): Promise<void> {
   feed.timer = null;
   feed.asking = true;
   let next: string[] | null = null;
   let failure: string | null = null;
   try {
-    next = await cloudnetLogLines(nodeId);
+    next = await feed.read();
   } catch (err) {
     failure = failureCode(err);
   }
   feed.asking = false;
   // Let go of meanwhile (forgetConsoleFeeds), or nobody watches any more.
-  if (feeds().get(nodeId) !== feed) return;
+  if (feeds().get(key) !== feed) return;
   if (feed.listeners.size === 0) {
-    feeds().delete(nodeId);
+    feeds().delete(key);
     return;
   }
 
@@ -111,21 +118,27 @@ async function ask(nodeId: string, feed: Feed): Promise<void> {
   }
 
   // A listener may have left while it was told.
-  if (feeds().get(nodeId) !== feed) return;
-  feed.timer = setTimeout(() => void ask(nodeId, feed), next ? CONSOLE_POLL_MS : CONSOLE_RETRY_MS);
+  if (feeds().get(key) !== feed) return;
+  feed.timer = setTimeout(() => void ask(key, feed), next ? CONSOLE_POLL_MS : CONSOLE_RETRY_MS);
   feed.timer.unref?.();
 }
 
-/**
- * Watches a node's console until the answered function is called. The
- * listener gets the window so far at once if there is one, and whether the
- * console cannot be read right now; else a snapshot with the first answer.
- */
+/** Watches a node's console (subscribeFeed). */
 export function subscribeConsole(nodeId: string, listener: Listener): () => void {
-  let feed = feeds().get(nodeId);
+  return subscribeFeed(nodeId, () => cloudnetLogLines(nodeId), listener);
+}
+
+/**
+ * Watches the console named `key` until the answered function is called;
+ * `read` is whoever's came first. The listener gets the window so far at
+ * once if there is one, and whether the console cannot be read right now;
+ * else a snapshot with the first answer.
+ */
+export function subscribeFeed(key: string, read: ReadLines, listener: Listener): () => void {
+  let feed = feeds().get(key);
   if (!feed) {
-    feed = { listeners: new Set(), window: null, failure: null, asking: false, timer: null };
-    feeds().set(nodeId, feed);
+    feed = { read, listeners: new Set(), window: null, failure: null, asking: false, timer: null };
+    feeds().set(key, feed);
   }
   const mine = feed;
   // Its own entry, should one listener be given twice.
@@ -133,7 +146,7 @@ export function subscribeConsole(nodeId: string, listener: Listener): () => void
   mine.listeners.add(own);
   if (mine.window) tellOne(own, snapshot(mine.window));
   if (mine.failure !== null) tellOne(own, { type: "state", reachable: false, code: mine.failure });
-  if (!mine.asking && mine.timer === null) void ask(nodeId, mine);
+  if (!mine.asking && mine.timer === null) void ask(key, mine);
 
   return () => {
     if (!mine.listeners.delete(own) || mine.listeners.size > 0) return;
@@ -142,7 +155,7 @@ export function subscribeConsole(nodeId: string, listener: Listener): () => void
     mine.window = null;
     mine.failure = null;
     // A question that still hangs is waited for, so that no second one goes beside it.
-    if (!mine.asking && feeds().get(nodeId) === mine) feeds().delete(nodeId);
+    if (!mine.asking && feeds().get(key) === mine) feeds().delete(key);
   };
 }
 

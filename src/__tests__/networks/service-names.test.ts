@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isServiceName, serviceHref, serviceNameOf } from "@/lib/networks/service-names";
+import { isServiceName, nextNumber, numberOf, serviceHref, serviceNameOf } from "@/lib/networks/service-names";
 import { SERVICE_TABS, serviceTabHref, visibleServiceTabs } from "@/lib/networks/service-tabs";
 import { networkPermissionsOf } from "@/lib/networks/permissions";
 
@@ -22,6 +22,21 @@ describe("a service's name", () => {
   });
 });
 
+describe("a service's number", () => {
+  it("is what its name adds to its task's", () => {
+    expect(numberOf("Lobby", "Lobby-12")).toEqual({ splitter: "-", number: 12 });
+    expect(numberOf("Lobby", "Lobby_#1")).toEqual({ splitter: "_#", number: 1 });
+    for (const name of ["Lobby2-1", "Lobby", "Lobby-", "Hub-1", "Lobby1", "Lobby-1x"]) expect(numberOf("Lobby", name), name).toBeNull();
+  });
+
+  it("is the lowest free one for the next, as CloudNet counts", () => {
+    expect(nextNumber("Lobby", [])).toBe(1);
+    expect(nextNumber("Lobby", ["Lobby-1", "Lobby-2", "Lobby-4"])).toBe(3);
+    expect(nextNumber("Lobby", ["Lobby-2"])).toBe(1);
+    expect(nextNumber("Lobby", ["Lobby-1", "odd"])).toBeNull();
+  });
+});
+
 describe("the tabs of a service", () => {
   it("are four, each with its permission, and the files and backups for a static one only", () => {
     expect(SERVICE_TABS.map(({ id, permission, staticOnly }) => [id, permission, staticOnly])).toEqual([
@@ -39,6 +54,7 @@ describe("the tabs of a service", () => {
 
   it("are those that are ready, and a rotating one never has a tab of kept files", () => {
     const ready = SERVICE_TABS.filter((tab) => tab.ready);
+    expect(ready.map((tab) => tab.id)).toEqual(expect.arrayContaining(["console", "logs"]));
     expect(visibleServiceTabs(networkPermissionsOf("manager"), true)).toEqual(ready.map((tab) => tab.id));
     expect(visibleServiceTabs(networkPermissionsOf("manager"), false)).toEqual(
       ready.filter((tab) => !tab.staticOnly).map((tab) => tab.id),

@@ -110,7 +110,7 @@ export function forgetConsoleLocks(): void {
  * that are over are dropped as a new one begins, so what is kept is never
  * more than who gave a command in the last one.
  */
-function withinLimit(key: string): boolean {
+export function withinLimit(key: string): boolean {
   const now = Date.now();
   const over = (minute: { since: number }) => now - minute.since >= MINUTE_MS || now < minute.since;
   const minute = counts().get(key);

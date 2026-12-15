@@ -36,6 +36,19 @@ export interface ServiceView {
   port: number | null;
   /** How many of its game mode CloudNet keeps running, at least; null when that is not known. */
   minServices: number | null;
+  /**
+   * It was told to stop and has not ended yet: CloudNet goes on saying that
+   * it runs until then. `restart`: it is started again after that; `forced`:
+   * CloudNet ends it, and kills it when it takes too long.
+   */
+  stopping: { restart: boolean; forced: boolean } | null;
+  /** CloudNet deletes it when it stops, so it cannot restart it; null when that is not known, or it is not listed. */
+  autoDelete: boolean | null;
+  /**
+   * Of one that is not listed: the name CloudNet gives the next service of
+   * its game mode. Only when that is its own can it be started from here.
+   */
+  next: string | null;
 }
 
 /** How fresh an answer is, and why it is not: as in NetworkState. */

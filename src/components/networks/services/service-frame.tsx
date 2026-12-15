@@ -16,7 +16,7 @@ import { serviceHref } from "@/lib/networks/service-names";
 import { serviceTabHref, visibleServiceTabs } from "@/lib/networks/service-tabs";
 import type { ServiceAnswer, ServiceView } from "@/lib/networks/service-types";
 import { cn } from "@/lib/utils";
-import { ServiceActions } from "./service-actions";
+import { ServiceActions, ServiceActionsNote } from "./service-actions";
 import { PhaseBadge, SERVICE_POLL_MS, StateNotice, playersText } from "./service-parts";
 
 /** What the frame of a service's page gives its tabs. */
@@ -66,9 +66,7 @@ export function ServiceFrame({
   const service = data?.service ?? null;
   const rotating = service !== null && !service.static;
 
-  useEffect(() => {
-    if (rotating && run === null) setRun(service.uniqueId);
-  }, [rotating, run, service]);
+  if (rotating && run === null) setRun(service.uniqueId);
 
   // Not in the network any more, or it was deleted: nothing here to show.
   const left = refused?.status === 404 && refused.code === "NETWORK_NOT_FOUND";
@@ -115,7 +113,7 @@ export function ServiceFrame({
   const replaced = rotating && run !== null && service.uniqueId !== run;
   if (!context || !service || replaced) {
     // Nothing that was read says that it ended: CloudNet does not answer.
-    const unread = !service && (data.readAt === null || data.stale);
+    const unread = !service && (data.readAt === null || data.stale || data.problem === "TIMEOUT");
     return (
       <>
         {crumb}
@@ -152,7 +150,7 @@ export function ServiceFrame({
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="min-w-0 break-all text-xl font-semibold tracking-tight">{service.name}</h2>
-                <PhaseBadge phase={service.phase} stale={stale} />
+                <PhaseBadge service={service} stale={stale} />
                 <Badge variant="outline">{t(service.static ? "networkServices.static" : "networkServices.rotating")}</Badge>
               </div>
               <ServiceFacts service={service} />
@@ -160,11 +158,14 @@ export function ServiceFrame({
             </div>
           </div>
           {permissions.includes("network.services") && (
-            <ServiceActions networkKey={networkKey} service={service} disabled={stale || nodeAway} onChanged={refresh} />
+            <div className="space-y-2 lg:max-w-sm lg:shrink-0">
+              <ServiceActions networkKey={networkKey} service={service} disabled={stale || nodeAway} onChanged={refresh} />
+              <ServiceActionsNote service={service} />
+            </div>
           )}
         </div>
 
-        <StateNotice stale={data.stale} problem={data.problem} read={data.readAt !== null} failed={failed} />
+        <StateNotice stale={data.stale} problem={data.problem} failed={failed} />
         {nodeAway && !stale && (
           <p role="status" className="text-sm text-warning">
             {t("networkServices.nodeAway", { node: service.node?.name ?? "" })}

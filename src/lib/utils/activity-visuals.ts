@@ -95,6 +95,10 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   NETWORK_TEMPLATE_FILE_DELETED: { Icon: FileX, className: "text-destructive" },
   NETWORK_TEMPLATE_FOLDER_CREATED: { Icon: FolderPlus, className: "text-info" },
   NETWORK_TEMPLATE_UNPACKED: { Icon: FileArchive, className: "text-warning" },
+  NETWORK_SERVICE_STARTED: { Icon: Play, className: "text-brand" },
+  NETWORK_SERVICE_STOPPED: { Icon: Square, className: "text-warning" },
+  NETWORK_SERVICE_RESTARTED: { Icon: RotateCw, className: "text-warning" },
+  NETWORK_SERVICE_COMMAND: { Icon: TerminalSquare, className: "text-info" },
   ROUTE_LIMITS_CHANGED: { Icon: Network, className: "text-warning" },
   ROUTE_HOLD_RELEASED: { Icon: Network, className: "text-warning" },
 };

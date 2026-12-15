@@ -2623,6 +2623,31 @@ export const de = {
       NETWORK_TEMPLATE_FILE_DELETED_FOLDER: "{actor} hat alle Dateien in {path} ({count}) im Template {template} des Netzwerks {network} gelöscht",
       NETWORK_TEMPLATE_FOLDER_CREATED: "{actor} hat den Ordner {path} im Template {template} des Netzwerks {network} angelegt",
       NETWORK_TEMPLATE_UNPACKED: "{actor} hat eine Zip mit {count} Dateien in das Template {template} des Netzwerks {network} entpackt",
+      NETWORK_SERVICE_STARTED: "{actor} hat {service} im Netzwerk {network} gestartet",
+      NETWORK_SERVICE_STOPPED: "{actor} hat {service} im Netzwerk {network} gestoppt",
+      NETWORK_SERVICE_RESTARTED: "{actor} hat {service} im Netzwerk {network} neu gestartet",
+      NETWORK_SERVICE_STARTED_REQUESTED: "{actor} wollte {service} im Netzwerk {network} starten",
+      NETWORK_SERVICE_STOPPED_REQUESTED: "{actor} wollte {service} im Netzwerk {network} stoppen",
+      NETWORK_SERVICE_RESTARTED_REQUESTED: "{actor} wollte {service} im Netzwerk {network} neu starten",
+      NETWORK_SERVICE_STARTED_REFUSED:
+        "{actor} konnte {service} im Netzwerk {network} nicht starten: abgelehnt, nichts wurde geändert",
+      NETWORK_SERVICE_STOPPED_REFUSED:
+        "{actor} konnte {service} im Netzwerk {network} nicht stoppen: abgelehnt, nichts wurde geändert",
+      NETWORK_SERVICE_RESTARTED_REFUSED:
+        "{actor} konnte {service} im Netzwerk {network} nicht neu starten: abgelehnt, nichts wurde geändert",
+      NETWORK_SERVICE_STARTED_UNKNOWN:
+        "{actor} wollte {service} im Netzwerk {network} starten: Ergebnis unbekannt, CloudNet hat es nicht gesagt",
+      NETWORK_SERVICE_STOPPED_UNKNOWN:
+        "{actor} wollte {service} im Netzwerk {network} stoppen: Ergebnis unbekannt, CloudNet hat es nicht gesagt",
+      NETWORK_SERVICE_RESTARTED_UNKNOWN:
+        "{actor} wollte {service} im Netzwerk {network} neu starten: Ergebnis unbekannt, CloudNet hat es nicht gesagt",
+      NETWORK_SERVICE_FORCED: "{actor} hat {service} im Netzwerk {network} hart beendet",
+      NETWORK_SERVICE_FORCED_REQUESTED: "{actor} wollte {service} im Netzwerk {network} hart beenden",
+      NETWORK_SERVICE_FORCED_REFUSED: "{actor} konnte {service} im Netzwerk {network} nicht hart beenden: abgelehnt, nichts wurde geändert",
+      NETWORK_SERVICE_FORCED_UNKNOWN: "{actor} hat versucht, {service} im Netzwerk {network} hart zu beenden: Ausgang unbekannt, CloudNet hat es nicht gesagt",
+      NETWORK_SERVICE_COMMAND: "{actor} hat „{command}“ auf {service} im Netzwerk {network} ausgeführt",
+      NETWORK_SERVICE_COMMAND_REFUSED:
+        "{actor} hat „{command}“ für {service} im Netzwerk {network} eingegeben; der Befehl wurde abgelehnt",
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "Größe unbekannt",
@@ -2744,6 +2769,10 @@ export const de = {
         NETWORK_TEMPLATE_FILE_DELETED: "Template-Datei gelöscht",
         NETWORK_TEMPLATE_FOLDER_CREATED: "Template-Ordner angelegt",
         NETWORK_TEMPLATE_UNPACKED: "Zip in Template entpackt",
+        NETWORK_SERVICE_STARTED: "Netzwerk-Service gestartet",
+        NETWORK_SERVICE_STOPPED: "Netzwerk-Service gestoppt",
+        NETWORK_SERVICE_RESTARTED: "Netzwerk-Service neu gestartet",
+        NETWORK_SERVICE_COMMAND: "Befehl an Netzwerk-Service",
       },
       nodesLog: "Nodes",
     },
@@ -2964,6 +2993,8 @@ export const de = {
       starting: "Startet",
       running: "Läuft",
       inRound: "Runde läuft",
+      stopping: "Stoppt",
+      restarting: "Startet neu",
       stopped: "Gestoppt",
       unknown: "Nicht bekannt",
     },
@@ -2974,10 +3005,17 @@ export const de = {
       start: "{name} starten",
       stop: "{name} stoppen",
       restart: "{name} neu starten",
+      force: "{name} hart beenden",
     },
+    force: "Hart beenden",
     cancel: "Abbrechen",
     ask: {
       stopTitle: "{name} stoppen?",
+      forceTitle: "{name} hart beenden?",
+      forceSlow: "Er soll schon stoppen und speichert vielleicht noch. Gib ihm erst ein, zwei Minuten.",
+      forceNoCommand: "Er nimmt gerade keinen Befehl zum Stoppen an: Er startet noch, oder das Panel kennt seine Software nicht.",
+      force:
+        "CloudNet beendet ihn und bricht ihn ab, wenn er nicht rechtzeitig fertig ist: Was er bis dahin nicht gespeichert hat, ist verloren. Bis dahin antwortet CloudNet auf {node} auf nichts anderes.",
       restartTitle: "{name} neu starten?",
       players: "Spieler darauf werden getrennt oder in eine Lobby geschickt, wenn es eine gibt.",
       proxyPlayers: "Spieler, die über diesen Proxy gekommen sind, werden getrennt.",
@@ -2991,10 +3029,19 @@ export const de = {
     },
     done: {
       start: "{name} startet",
-      stop: "{name} wurde gestoppt",
+      stop: "{name} stoppt",
       restart: "{name} startet neu",
+      force: "{name} wurde beendet",
     },
     outcomeUnknown: "CloudNet hat nicht rechtzeitig geantwortet. Schau dir den Zustand von {name} an, bevor du es noch einmal versuchst.",
+    stoppingTakesTime: "Er speichert und fährt herunter, das kann eine Minute dauern. Endet er nicht, kannst du ihn hart beenden.",
+    stoppingByForce: "CloudNet beendet ihn hart. Das kann eine Minute dauern, und CloudNet auf seinem Node antwortet bis dahin auf nichts anderes.",
+    noRestart:
+      "Neu starten geht hier nicht: CloudNet löscht diesen Service, wenn er stoppt, und er wäre weg. Stoppe ihn stattdessen.",
+    noRestartMin:
+      "Neu starten geht hier nicht: CloudNet löscht diesen Service, wenn er stoppt. Stoppe ihn stattdessen, dann startet CloudNet wieder einen, denn es hält mindestens {min} von {mode} am Laufen.",
+    startsAnother:
+      "{name} lässt sich gerade nicht starten: CloudNet gibt einem neuen Service von {mode} die kleinste freie Nummer, darum käme {other} an seiner Stelle, ohne seine Dateien. Starte zuerst {other}.",
     toList: "Zu den Services",
     tabs: {
       label: "Seiten von {name}",
@@ -3020,6 +3067,9 @@ export const de = {
     console: {
       log: "Ausgabe von {name}",
       command: "Befehl für {name}",
+      send: "Befehl senden",
+      unknown:
+        "CloudNet hat nicht rechtzeitig geantwortet, darum weiß niemand, ob {name} den Befehl bekommen hat. Schau dir die Ausgabe an, bevor du ihn noch einmal schickst.",
       placeholder: "Befehl eingeben, z. B. list",
       stopped: "Er muss laufen, um einen Befehl anzunehmen",
       away: "Gerade nicht verfügbar",
@@ -3043,9 +3093,16 @@ export const de = {
       network: "Das Panel hat nicht geantwortet. Schau dir den Zustand an, bevor du es noch einmal versuchst.",
       gone: "Diesen Service gibt es nicht mehr.",
       busy: "Dieser Service wird gerade gestartet oder gestoppt. Versuch es gleich noch einmal.",
-      notRunning: "Dieser Service läuft nicht und nimmt darum keinen Befehl an.",
+      stopping: "Dieser Service stoppt schon. Dauert es zu lange, beende ihn hart.",
+      noStopCommand: "Dieser Service nimmt gerade keinen Befehl zum Stoppen an. Beende ihn hart.",
+      notRunning: "Dieser Service läuft gerade nicht.",
       notNext: "CloudNet würde zuerst einen anderen Service dieses Spielmodus starten. Starte erst den, dann diesen.",
+      otherNode:
+        "CloudNet startet ihn vielleicht auf einem anderen Node, ohne seine Dateien. Erlaube seinem Spielmodus nur den Node mit seinen Dateien und starte ihn dann.",
+      notStarted: "CloudNet hat ihn nicht gestartet: Gerade nimmt ihn kein Node.",
+      noRestart: "CloudNet löscht diesen Service, wenn er stoppt, und kann ihn darum nicht neu starten. Stoppe ihn stattdessen.",
       nodeOffline: "Der Node ist nicht verbunden, darum ist nichts passiert.",
+      unreachable: "Der Node oder CloudNet darauf antwortet gerade nicht. Versuch es gleich noch einmal.",
       cloudnetAway: "CloudNet auf dem Node antwortet nicht.",
       cloudnet: "CloudNet hat mit einem Fehler geantwortet. Schau dir den Zustand an, bevor du es noch einmal versuchst.",
       runnerTooOld: "Der Runner dieses Nodes kann das noch nicht. Aktualisiere ihn unter Admin → Nodes.",

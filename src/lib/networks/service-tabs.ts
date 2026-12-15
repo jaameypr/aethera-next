@@ -25,8 +25,8 @@ export interface ServiceTab {
 
 /** In the order they are shown. */
 export const SERVICE_TABS: readonly ServiceTab[] = Object.freeze([
-  { id: "console", permission: "network.console", ready: false, staticOnly: false },
-  { id: "logs", permission: "network.console", ready: false, staticOnly: false },
+  { id: "console", permission: "network.console", ready: true, staticOnly: false },
+  { id: "logs", permission: "network.console", ready: true, staticOnly: false },
   { id: "files", permission: "network.files", ready: false, staticOnly: true },
   { id: "backups", permission: "network.backups", ready: false, staticOnly: true },
 ]);

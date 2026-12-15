@@ -84,7 +84,8 @@ export async function rememberStaticServices(networkId: string, services: readon
 /**
  * The record of a static service of this network, made now if this is the
  * first time it is seen. null for a rotating one, and for one that the panel
- * has never seen here.
+ * has never seen here. While nobody can say which services there are, and
+ * there is no record, it throws why (serviceOf).
  */
 export async function networkServiceRecord(networkId: string, name: string): Promise<NetworkServiceRecord | null> {
   const network = canonicalId(networkId);
