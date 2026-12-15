@@ -65,15 +65,19 @@ const NOTHING_CHANGED = new Set([
   "NOT_TEXT",
   "NO_DISK_ROOM",
   "BACKUP_BUSY",
+  "FILES_CHANGING",
+  "HELPER_BUSY",
   "FILES_HELPER_MISSING",
   "RUNNER_TOO_OLD",
   "WRONG_ROLE",
   "NODE_BUSY",
 ]);
 
+const codeIn = (err: unknown) => (isHostError(err) || err instanceof HttpError ? err.code : undefined);
+
 /** Whether a failure says that nothing was changed; any other leaves that open. */
 export function nothingChanged(err: unknown): boolean {
-  const code = isHostError(err) || err instanceof HttpError ? err.code : undefined;
+  const code = codeIn(err);
   return code !== undefined && NOTHING_CHANGED.has(code);
 }
 
@@ -98,7 +102,8 @@ function placeDetails({ access, service, node }: LoggedPlace): Record<string, un
 /**
  * `change` with its entry in the network's log: written before the change,
  * taken back when it was refused with nothing changed, and marked as unknown
- * when nobody can say (the node went away in the middle).
+ * when nobody can say (the node went away in the middle), or as done in part
+ * where a folder could not be deleted whole.
  */
 export async function withEntry<T>(
   place: LoggedPlace,
@@ -117,7 +122,7 @@ export async function withEntry<T>(
       ended = { refusal: err };
       return false;
     }
-  });
+  }, (err) => (codeIn(err) === "NOT_ALL_REMOVED" ? "partly" : "unknown"));
   const done = ended as unknown as { answer: T } | { refusal: unknown };
   if ("refusal" in done) throw done.refusal;
   return done.answer;

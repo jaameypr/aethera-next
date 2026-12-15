@@ -91,6 +91,8 @@ const HOST_CODES = new Set<HostErrorCode>([
   "FILE_CHANGED",
   "NOT_TEXT",
   "BACKUP_BUSY",
+  "FILES_CHANGING",
+  "NOT_ALL_REMOVED",
   "FILES_HELPER_MISSING",
   "UPDATE_REFUSED",
 ]);

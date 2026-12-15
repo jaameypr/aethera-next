@@ -87,6 +87,8 @@ export function plainError(err: unknown): unknown {
   }
 }
 
+const said = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
 export class ServiceFiles {
   constructor(
     /** CloudNet's folder: /opt/cloudnet. Only root can put another one in its place. */
@@ -197,7 +199,16 @@ export class ServiceFiles {
 
   async remove(service: string, parts: string[]): Promise<void> {
     await this.need(service);
-    if (!(await removeInside(this.root, this.at(service, parts)))) throw new HostError("NOT_FOUND", "There is no such file or folder");
+    const seen = await lookInside(this.root, this.at(service, parts));
+    if (!seen) throw new HostError("NOT_FOUND", "There is no such file or folder");
+    try {
+      await removeInside(this.root, this.at(service, parts));
+    } catch (err) {
+      if (seen.kind !== "folder") throw err;
+      // It went entry by entry up to there: nobody may read this as "nothing happened".
+      const why = err instanceof NotAPlainFileError ? "something writes in it all the time" : said(plainError(err));
+      throw new HostError("NOT_ALL_REMOVED", `The folder could not be removed whole, and part of it may be gone: ${why}`);
+    }
   }
 
   /** What a backup of the service would hold. */

@@ -364,6 +364,8 @@ describe("formatActivityLabel for the files and backups of a static service", ()
     expect(formatActivityLabel(t, "NETWORK_BACKUP_RESTORED", "alice", { ...details, result: "failed" })).toMatch(/Lobby net \(it failed\)$/);
     expect(formatActivityLabel(t, "NETWORK_FILE_DELETED", "alice", { ...details, result: "unknown" })).toContain("the node did not say");
     expect(formatActivityLabel(tde, "NETWORK_BACKUP_RESTORED", "alice", { ...details, result: "failed" })).toMatch(/\(fehlgeschlagen\)$/);
+    expect(formatActivityLabel(t, "NETWORK_FILE_DELETED", "alice", { ...details, result: "partly" })).toContain("part of it may be gone");
+    expect(formatActivityLabel(tde, "NETWORK_FILE_DELETED", "alice", { ...details, result: "partly" })).toContain("auf halbem Weg");
     expect(formatActivityLabel(tde, "NETWORK_FILE_DELETED", "alice", { ...details, result: "unknown" })).toContain("Der Node hat nicht gesagt");
   });
 });

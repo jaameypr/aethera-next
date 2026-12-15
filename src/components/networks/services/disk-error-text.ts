@@ -27,6 +27,8 @@ const FILE_TEXTS: Readonly<Record<string, string>> = {
   TOO_LARGE: "tooLarge",
   NO_DISK_ROOM: "noDiskRoom",
   BACKUP_BUSY: "backupBusy",
+  NOT_ALL_REMOVED: "notAllRemoved",
+  HELPER_BUSY: "refused",
   REFUSED: "refused",
   NODE_BUSY: "refused",
   NETWORK_NOT_FOUND: "forbidden",
@@ -37,6 +39,8 @@ const FILE_TEXTS: Readonly<Record<string, string>> = {
 /** Those of the backups that the files have not, or say otherwise. */
 const BACKUP_TEXTS: Readonly<Record<string, string>> = {
   BACKUP_BUSY: "busy",
+  HELPER_BUSY: "busy",
+  FILES_CHANGING: "filesChanging",
   NO_DISK_ROOM: "noDiskRoom",
   TOO_LARGE: "tooLarge",
   REFUSED: "refused",

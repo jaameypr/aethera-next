@@ -2662,7 +2662,11 @@ export const en = {
     sizeUnknown: "size not known",
     /** After the label of a change to a network whose outcome is not known. */
     outcomeUnknown: "(outcome unknown: the database did not say whether it was done)",
-    nodeOutcome: { failed: "(it failed)", unknown: "(outcome unknown: the node did not say whether it was done)" },
+    nodeOutcome: {
+      failed: "(it failed)",
+      unknown: "(outcome unknown: the node did not say whether it was done)",
+      partly: "(it stopped halfway: part of it may be gone)",
+    },
     feed: {
       title: "Activity",
       empty: "No activity yet",
@@ -3538,6 +3542,8 @@ export const en = {
       tooLarge: "That is too large.",
       noDiskRoom: "There is not enough free space on the node's disk.",
       backupBusy: "A backup of this service is being restored. Its files cannot be changed until that is done.",
+      notAllRemoved:
+        "The folder could not be deleted whole. It stopped halfway: part of what was in it may be gone. Something in it may belong to another user of the node, or the running server writes in it.",
       refused: "The node did not take it, or it is busy. Try again in a moment.",
       forbidden: "You may not change the files of this network's services any more.",
       maintenance: "The panel is in maintenance: nothing can be changed now.",
@@ -3624,6 +3630,7 @@ export const en = {
       load: "The backups could not be loaded.",
       busy: "The node is already working on a backup of this service, or on as many as it takes at once. Try again when it is done.",
       inUse: "This backup is being made, restored or downloaded.",
+      filesChanging: "A file of this service was being changed. Try again when that is done.",
       notStopped: "The service did not stop in time.",
       noDiskRoom: "There is not enough free space on the node's disk. Delete old backups or other files there.",
       tooLarge: "The service's folder holds more than a backup takes.",

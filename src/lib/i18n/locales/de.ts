@@ -2686,7 +2686,11 @@ export const de = {
     sizeUnknown: "Größe unbekannt",
     /** After the label of a change to a network whose outcome is not known. */
     outcomeUnknown: "(Ergebnis unbekannt: Die Datenbank hat nicht gesagt, ob es geschehen ist)",
-    nodeOutcome: { failed: "(fehlgeschlagen)", unknown: "(Ergebnis unbekannt: Der Node hat nicht gesagt, ob es geschehen ist)" },
+    nodeOutcome: {
+      failed: "(fehlgeschlagen)",
+      unknown: "(Ergebnis unbekannt: Der Node hat nicht gesagt, ob es geschehen ist)",
+      partly: "(auf halbem Weg stehen geblieben: Ein Teil davon kann weg sein)",
+    },
     feed: {
       title: "Aktivität",
       empty: "Noch keine Aktivität",
@@ -3571,6 +3575,8 @@ export const de = {
       tooLarge: "Das ist zu groß.",
       noDiskRoom: "Auf der Festplatte des Nodes ist nicht genug Platz frei.",
       backupBusy: "Gerade wird ein Backup dieses Services wiederhergestellt. Bis das fertig ist, lassen sich seine Dateien nicht ändern.",
+      notAllRemoved:
+        "Der Ordner ließ sich nicht ganz löschen. Das Löschen blieb auf halbem Weg stehen: Ein Teil von dem, was darin war, kann weg sein. Vielleicht gehört etwas darin einem anderen Benutzer des Nodes, oder der laufende Server schreibt hinein.",
       refused: "Der Node hat das nicht angenommen oder ist beschäftigt. Versuch es gleich noch einmal.",
       forbidden: "Du darfst die Dateien der Services in diesem Netzwerk nicht mehr ändern.",
       maintenance: "Das Panel ist in Wartung: Gerade lässt sich nichts ändern.",
@@ -3657,6 +3663,7 @@ export const de = {
       load: "Die Backups konnten nicht geladen werden.",
       busy: "Der Node arbeitet schon an einem Backup dieses Services oder an so vielen, wie er auf einmal schafft. Versuch es noch einmal, wenn das fertig ist.",
       inUse: "Dieses Backup wird gerade erstellt, wiederhergestellt oder heruntergeladen.",
+      filesChanging: "Gerade wurde eine Datei dieses Services geändert. Versuch es noch einmal, wenn das fertig ist.",
       notStopped: "Der Service hat nicht rechtzeitig gestoppt.",
       noDiskRoom: "Auf der Festplatte des Nodes ist nicht genug Platz frei. Lösche dort alte Backups oder andere Dateien.",
       tooLarge: "Der Ordner des Services enthält mehr, als in ein Backup passt.",

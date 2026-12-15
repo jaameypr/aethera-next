@@ -66,6 +66,23 @@ describe("the files of a static service", () => {
     expect(await readdir(stand.folder)).toEqual(["plugins"]);
   });
 
+  // Only a system with modes can keep CloudNet's user from a file, and root is kept from none.
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "are said to be gone in part where a folder could not be removed whole",
+    async () => {
+      await mkdir(at("world", "region"), { recursive: true });
+      await writeFile(at("world", "region", "r.0.0.mca"), "x");
+      await chmod(at("world", "region"), 0o500);
+      try {
+        await expect(client.remove(S, ["world"])).rejects.toMatchObject(refused("NOT_ALL_REMOVED"));
+        // One file is there or gone: nothing of it can be left.
+        await expect(client.remove(S, ["world", "region", "r.0.0.mca"])).rejects.not.toMatchObject(refused("NOT_ALL_REMOVED"));
+      } finally {
+        await chmod(at("world", "region"), 0o700);
+      }
+    },
+  );
+
   it("arrive in one piece, however large", async () => {
     const big = Buffer.alloc(3 * 1024 * 1024 + 5, "abc");
     await client.write(S, ["big.bin"], pieces(big));

@@ -41,6 +41,7 @@ const CODES = new Set<HostErrorCode>([
   "NOT_FOUND",
   "TOO_LARGE",
   "LINK_REFUSED",
+  "NOT_ALL_REMOVED",
   "FILE_EXISTS",
   "FILE_CHANGED",
   "BACKUP_BUSY",

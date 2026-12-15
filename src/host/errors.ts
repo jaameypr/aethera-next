@@ -62,6 +62,8 @@ export type HostErrorCode =
   | "FILE_EXISTS"
   /** A text was to be saved over a file that is another one than it was read from. */
   | "FILE_CHANGED"
+  /** A folder was to be removed and something in it could not be: the rest of it may be gone. */
+  | "NOT_ALL_REMOVED"
   /** A file opened as text that is none. */
   | "NOT_TEXT"
   /** The disk has no room for it, with a margin left free. */
