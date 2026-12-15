@@ -3252,7 +3252,7 @@ export const de = {
       title: "Warten auf CloudNet",
       text: "Noch ist nicht bekannt, ob das Bridge-Modul von CloudNet installiert ist. Diese Seite aktualisiert sich selbst.",
     },
-    search: "Nach Name, Proxy oder Server suchen",
+    search: "Name, Proxy oder Server suchen",
     online: "{count} online",
     cut: "Nur {count} davon werden aufgelistet und lassen sich suchen.",
     matching: "{shown} von {total} passen",
