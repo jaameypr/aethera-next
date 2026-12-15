@@ -1249,7 +1249,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       expect(existsSync(sys(LOCK))).toBe(false);
     });
 
-    it("takes a lock older than 5 minutes as left behind, also when its number is another process's now, or it has none", () => {
+    it("takes a lock older than any update runs as left behind, also when its number is another process's now, or it has none", () => {
       const minutesOld = (minutes: number) => {
         const at = new Date(Date.now() - minutes * 60_000);
         utimesSync(sys(LOCK), at, at);
@@ -1257,9 +1257,10 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       for (const holder of [`${process.pid}\n`, ""]) {
         writeFileSync(sys(RUNNER), OLD_RUNNER, { mode: 0o755 });
         writeFileSync(sys(LOCK), holder);
-        minutesOld(4);
-        expect(run(UPDATE).out).toContain("An update of this runner is under way");
+        // A helper its unit stops after 5 minutes has 90 s more to go back.
         minutesOld(6);
+        expect(run(UPDATE).out).toContain("An update of this runner is under way");
+        minutesOld(8);
         const res = run(UPDATE);
         expect(res.status, res.out).toBe(0);
         expect(existsSync(sys(LOCK))).toBe(false);
