@@ -4734,6 +4734,40 @@ describe("the follow-ups of a move (#69)", () => {
     expect((await moveOf(id))!.pending).toEqual([]);
   }, 90_000);
 
+  it("leaves what an admin gave up waiting for also when a try of it was still waiting for the node", async () => {
+    const setAside = flaky("setAside");
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b", setAside.tamper);
+    b.comesUp = false;
+    const { id, server, archives } = await serverOn(a, { running: true, backups: 1 });
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect(await finished(id)).toMatchObject({ state: "failed", pending: ["setAsideOnTarget"] });
+    const folder = path.join(serversDir(b), `proj-${server.identifier}`);
+    await away(b);
+
+    // The last the panel heard of the node was a moment ago: a try is given to it, which it does not take any more.
+    outbox.failOrders(b.nodeId, "The node cannot be reached");
+    presence.touch(b.nodeId);
+    const pass = moves.settleMoves();
+    const waits = () =>
+      outbox.pendingOrders(b.nodeId).some((o) => outbox.waitingOrderType(b.nodeId, o.id) === "transfer.setAside");
+    await until(waits);
+    presence.forget(b.nodeId);
+
+    const view = await moves.giveUpWait(id, await nodesAdmin());
+    expect(view.waitGivenUp).toMatchObject([{ cleanup: "setAsideOnTarget", folder: `proj-${server.identifier}` }]);
+
+    setAside.state.failing = false;
+    await back(b);
+    await pass;
+    await moves.settleMoves();
+    expect(await exists(folder)).toBe(true);
+    expect(await exists(path.join(backupsDir(b), archives[0].location))).toBe(true);
+    expect(await noMoveFolders(b)).toEqual([]);
+    expect(await moveOf(id)).toMatchObject({ pending: [] });
+    expect((await moveOf(id))!.asideOnTarget).toBeFalsy();
+  }, 90_000);
+
   // --- Round 1 of the review of #69 -----------------------------------------
 
   it("offers no backups of the host it lives on after a going back that was given up before its switch (sec 1)", async () => {
