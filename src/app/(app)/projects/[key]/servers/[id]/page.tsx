@@ -1,6 +1,7 @@
 import { notFound } from "next/navigation";
 import mongoose from "mongoose";
 import { requireSession } from "@/lib/auth/guards";
+import { canonicalParams } from "@/lib/api/object-id";
 import { getServer } from "@/lib/services/server.service";
 import { canAccessServer, getServerUserContext } from "@/lib/services/server-access";
 import { connectDB } from "@/lib/db/connection";
@@ -19,7 +20,6 @@ import { hostRouting, playersDomainOf } from "@/lib/routing/routes-sync";
 import { serverAddress } from "@/lib/routing/address";
 import { routerIsDown } from "@/lib/services/server.service";
 import { LOCAL_HOST_ID } from "@/lib/hosts";
-import { canonicalParams } from "@/lib/api/object-id";
 
 interface Props {
   params: Promise<{ key: string; id: string }>;

@@ -399,13 +399,13 @@ export async function revokeNode(nodeId: string, actorId: string): Promise<void>
 
 /** What is left on a node: its servers, and backups kept there. */
 export async function leftOnNode(nodeId: string): Promise<{ servers: number; backups: number }> {
+  if (!mongoose.Types.ObjectId.isValid(nodeId)) throw notFound("Node not found");
   // A record names its host by the id's text: one in another spelling would find nothing on the node.
-  const id = canonicalObjectId(nodeId);
-  if (!id) throw notFound("Node not found");
+  nodeId = canonicalObjectId(nodeId) ?? nodeId;
   await connectDB();
   const [servers, backups] = await Promise.all([
-    ServerModel.countDocuments({ host: id }),
-    BackupModel.countDocuments({ $or: [{ host: id }, { "copies.host": id }] }),
+    ServerModel.countDocuments({ host: nodeId }),
+    BackupModel.countDocuments({ $or: [{ host: nodeId }, { "copies.host": nodeId }] }),
   ]);
   return { servers, backups };
 }
