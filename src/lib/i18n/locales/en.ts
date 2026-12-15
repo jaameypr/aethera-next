@@ -1306,7 +1306,7 @@ export const en = {
       autopauseHardened:
         "This server does not start: server hardening is on for its host, and the image's autopause (ENABLE_AUTOPAUSE) does not work with it. Remove ENABLE_AUTOPAUSE from its environment variables, then start it.",
       proxyKindUnknown:
-        "This server does not start: the panel cannot tell which software it runs, and its folder may still have more than one PROXY switch on from earlier loaders. Set the server's type (or its pack's loader) in its settings, then start it.",
+        "This server does not start: the panel cannot tell which software it runs, and its folder may still have more than one PROXY switch on from earlier loaders. Turn those switches off in the server's folder (the PROXY entry in its Paper, Fabric or NeoForge configuration), or make it a server of a type the panel knows (Vanilla, Spigot, Paper, Purpur, Fabric, Quilt, Forge or NeoForge, not a pack whose loader it cannot read), then start it.",
       autopauseHardenedRunning:
         "This server runs, but it does not start again until ENABLE_AUTOPAUSE is removed: server hardening is on for its host, and the image's autopause (ENABLE_AUTOPAUSE) does not work with it. Remove ENABLE_AUTOPAUSE from its environment variables before its next start.",
       hardeningPending:

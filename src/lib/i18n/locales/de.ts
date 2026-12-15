@@ -1315,7 +1315,7 @@ export const de = {
       autopauseHardened:
         "Dieser Server startet nicht: Auf seinem Host ist die Server-Härtung an, und die Autopause des Images (ENABLE_AUTOPAUSE) funktioniert damit nicht. Entferne ENABLE_AUTOPAUSE aus seinen Umgebungsvariablen und starte ihn dann.",
       proxyKindUnknown:
-        "Dieser Server startet nicht: Das Panel kann nicht erkennen, welche Software er nutzt, und in seinem Ordner kann noch mehr als ein PROXY-Schalter früherer Loader an sein. Stell in seinen Einstellungen den Typ des Servers (oder den Loader seines Packs) ein und starte ihn dann.",
+        "Dieser Server startet nicht: Das Panel kann nicht erkennen, welche Software er nutzt, und in seinem Ordner kann noch mehr als ein PROXY-Schalter früherer Loader an sein. Schalte diese Schalter im Ordner des Servers aus (der PROXY-Eintrag in seiner Paper-, Fabric- oder NeoForge-Konfiguration) oder mach ihn zu einem Server eines Typs, den das Panel kennt (Vanilla, Spigot, Paper, Purpur, Fabric, Quilt, Forge oder NeoForge, kein Pack, dessen Loader es nicht lesen kann), und starte ihn dann.",
       autopauseHardenedRunning:
         "Dieser Server läuft, startet aber erst wieder, wenn ENABLE_AUTOPAUSE entfernt ist: Auf seinem Host ist die Server-Härtung an, und die Autopause des Images (ENABLE_AUTOPAUSE) funktioniert damit nicht. Entferne ENABLE_AUTOPAUSE vor seinem nächsten Start aus seinen Umgebungsvariablen.",
       hardeningPending:

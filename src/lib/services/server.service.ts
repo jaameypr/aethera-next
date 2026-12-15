@@ -567,6 +567,12 @@ export async function updateServer(
   if (patch.rconPort != null && !isPortNumber(patch.rconPort)) {
     throw badRequest("A port must be a whole number between 1 and 65535");
   }
+  // One port is never published twice (as for a name's game port, server-routing).
+  const gameAfter = patch.port ?? server.port;
+  const rconAfter = patch.rconPort !== undefined ? patch.rconPort : server.rconPort;
+  if (touchesPorts && rconAfter != null && rconAfter === gameAfter) {
+    throw badRequest("The game port and the RCON port must differ");
+  }
   const routed = !!server.route?.name;
   const before = publishedPorts({ port: server.port, rconPort: server.rconPort, routed });
   const after = publishedPorts({

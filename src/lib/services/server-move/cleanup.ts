@@ -11,6 +11,24 @@ import { ROUTER_PORT } from "@/host/rules/routing";
 import { playersDomainOf } from "@/lib/routing/routes-sync";
 import { MoveError, moveFailure, unreachable, notThere, messageOf, PORT_TAKEN, ROUTER_PORT_TAKEN } from "./failures";
 import { hostOf, reachable, targetFolder, archiveReferenced } from "./hosts";
+import { keysOn, ownPorts } from "@/lib/services/port-reservations";
+
+/**
+ * The keys of the server's ports on the host it is on, that another server
+ * holds. Asked when it is about to start, not remembered from the switch: the
+ * switch's note (portsLeftOut) can be lost with a failed write, or be stale.
+ */
+export async function portsHeldByOthers(serverId: IServerMove["serverId"]): Promise<string[]> {
+  const server = await ServerModel.findById(serverId).select("host port rconPort route").lean<IServer>();
+  if (!server) return [];
+  const keys = keysOn(server.host, ownPorts(server));
+  if (!keys.length) return [];
+  const others = await ServerModel.find({ _id: { $ne: serverId }, portKeys: { $in: keys } })
+    .select("portKeys")
+    .lean<{ portKeys?: string[] }[]>();
+  const held = new Set(others.flatMap((other) => other.portKeys ?? []));
+  return keys.filter((key) => held.has(key));
+}
 
 /** What a move leaves on its hosts: put back, set aside or removed, as far as it is the move's own. */
 
@@ -108,10 +126,11 @@ export async function restartOnSource(
     if (await routerHasItsPort(move)) {
       return { owed: false, error: `port ${ROUTER_PORT} is the router's there now`, code: ROUTER_PORT_TAKEN };
     }
-    if (move.portsLeftOut?.length) {
+    const taken = await portsHeldByOthers(move.serverId);
+    if (taken.length) {
       return {
         owed: false,
-        error: `a port of it is another server's there now (${move.portsLeftOut.join(", ")})`,
+        error: `a port of it is another server's there now (${taken.join(", ")})`,
         code: PORT_TAKEN,
       };
     }

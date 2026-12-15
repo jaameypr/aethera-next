@@ -15,7 +15,7 @@ import { assertProjectAdmin } from "@/lib/services/project-access";
 import { assertNoAutopauseWhenHardened } from "@/lib/servers/hardening";
 import type { MoveView } from "@/lib/moves/types";
 import { speaksRouting } from "@/lib/routing/routes-sync";
-import { proxyKindsOn } from "@/lib/routing/proxy";
+import { assertProxyKindKnown, proxyKindsOn } from "@/lib/routing/proxy";
 import { assertRouteQuota, assertRouteRoom } from "@/lib/routing/server-routing.service";
 import { moves } from "./state";
 import { MOVE_PENDING, MOVE_SAME_HOST } from "./failures";
@@ -81,6 +81,8 @@ export async function beginMove(
   if (proxyKindsOn(server).length && !(await speaksRouting(target))) throw routingNeedsUpdate();
   // It would be started on the target: not with the image's autopause where the target hardens.
   await assertNoAutopauseWhenHardened(server, target);
+  // Its start on the target would be refused for a PROXY kind it cannot tell: not after everything is copied.
+  assertProxyKindKnown(server);
   if (await openMoveOf(server._id)) {
     throw new HttpError(
       409,

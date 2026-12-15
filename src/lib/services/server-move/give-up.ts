@@ -49,15 +49,16 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
   await connectDB();
   if (!(await checkPermission(userId, "nodes.manage"))) throw new HttpError(403, "Forbidden");
   const move = await latestMove(serverId);
+  const giving = givingUp();
+  // Asked again while a give-up of this process runs (another tab, another
+  // admin): that one ends it, also when the move has ended meanwhile (it
+  // holds it until it has let go). Held from here, before the first wait, so
+  // two never both take the move.
+  if (move && giving.has(move._id.toString())) return (await viewOf(move._id, userId))!;
   if (!move || (move.state !== "reverting" && move.state !== "confirming") || !move.error) {
     throw new HttpError(409, "There is no confirmation or going back that keeps failing", NOTHING_TO_GIVE_UP);
   }
   const id = move._id.toString();
-  // Asked again while a give-up of this process runs (another tab, another
-  // admin): that one ends it. Held from here, before the first wait, so two
-  // never both take the move.
-  const giving = givingUp();
-  if (giving.has(id)) return (await viewOf(move._id, userId))!;
   const token = `${GIVING_UP}${randomUUID()}`;
   giving.set(id, token);
   const letGo = () => {

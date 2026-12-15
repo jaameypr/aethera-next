@@ -1553,6 +1553,21 @@ describe("server.properties and the start of a server", () => {
     ).toBe(false);
   });
 
+  it("refuses a game port equal to the RCON port and an RCON port equal to the game port (N2)", async () => {
+    const server = await createTestServer();
+    type Patch = Parameters<typeof serverService.updateServer>[1];
+    await ServerModel.updateOne({ _id: server._id }, { $set: { port: 25571, rconPort: 25575 } });
+
+    await expect(serverService.updateServer(String(server._id), { port: 25575 } as Patch)).rejects.toMatchObject({
+      statusCode: 400,
+      message: expect.stringMatching(/RCON port must differ/),
+    });
+    await expect(serverService.updateServer(String(server._id), { rconPort: 25571 } as Patch)).rejects.toMatchObject({
+      statusCode: 400,
+      message: expect.stringMatching(/RCON port must differ/),
+    });
+  });
+
   it("is no setting of the container: the file is changed, not the server record", async () => {
     const server = await createTestServer();
     type Patch = Parameters<typeof serverService.updateServer>[1];
@@ -1839,6 +1854,13 @@ describe("starting a server reached by name", () => {
     const kept = (await ServerModel.findById(serverId).lean())!;
     expect(kept.proxySetUp).toBe("paper");
     expect(kept.proxyStillOn).toEqual(["fabric"]);
+    // Said before the 202 and before anything is stopped or backed up (N3).
+    const { assertStartAllowed } = await import("@/lib/servers/hardening");
+    await expect(assertStartAllowed(serverId)).rejects.toMatchObject({ statusCode: 409, code: "PROXY_KIND_UNKNOWN" });
+    await expect(serverService.beginStartServer(serverId, ACTOR_ID)).rejects.toMatchObject({
+      statusCode: 409,
+      code: "PROXY_KIND_UNKNOWN",
+    });
   });
 
   it("turns off a kind still owed before it starts a kept container: it deploys anew (#93)", async () => {
