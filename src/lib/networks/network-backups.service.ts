@@ -10,20 +10,28 @@ import {
 } from "@/host/protocol/cloudnet-files";
 import { TRANSFER_MAX_BYTES } from "@/host/protocol/messages";
 import { HttpError, publicError } from "@/lib/api/errors";
-import { networkLogKey } from "@/lib/constants/nodes";
 import { connectDB } from "@/lib/db/connection";
 import { NetworkModel, type INetwork } from "@/lib/db/models/network";
 import { NetworkBackupModel, type INetworkBackup } from "@/lib/db/models/network-backup";
 import { NodeModel } from "@/lib/db/models/node";
-import { ProjectLogModel, type ProjectLogAction } from "@/lib/db/models/project-log";
 import { UserModel } from "@/lib/db/models/user";
 import { assertCloudnetReachable, cloudnetDiskOrder } from "@/lib/nodes/cloudnet.service";
 import { isOnline } from "@/lib/nodes/presence";
 import { assertTransferRoom, receiveForOrder, type TransferPurpose } from "@/lib/nodes/transfer";
+import { endUnmade, endUnseen, markBackupEntry, settleBackupsOfNode } from "./backups-of-node";
 import { canonicalId, objectIdOf } from "./ids";
-import { BACKUP_DAYS_MAX, BACKUP_KEEP_MAX, type BackupProblem, type BackupRow, type BackupRule, type BackupsAnswer } from "./network-backup-types";
+import {
+  BACKUP_DAYS_MAX,
+  BACKUP_KEEP_MAX,
+  type BackupProblem,
+  type BackupRow,
+  type BackupRule,
+  type BackupsAnswer,
+  type BackupsElsewhere,
+} from "./network-backup-types";
 import { assertStillHolding, whileHolding, type NetworkAccess } from "./network-access";
 import { changeWithEntry } from "./network-log";
+import { listServiceRecords } from "./service-records";
 import { loggedOrder, nothingChanged, servicePlace, withEntry, type LoggedPlace, type ServicePlace } from "./service-disk";
 
 /**
@@ -44,6 +52,8 @@ const NODE_LIST_FRESH_MS = 8_000;
 const LEARN_WAIT_MS = 4_000;
 /** Records in one answer. */
 export const BACKUP_ROWS_MAX = 1000;
+/** Records a node's word alone makes (adopt), per node: it names the ids. */
+export const ADOPTED_PER_NODE_MAX = 200;
 
 interface Working {
   /** Backups whose order this process waits for: how it ends is told to it, not learned. */
@@ -52,6 +62,8 @@ interface Working {
   downloads: Map<string, number>;
   /** By node: when its list was last asked for, what came of it, and the asking under way. */
   nodes: Map<string, { at: number; problem: string | null; now: Promise<void> | null }>;
+  /** Nodes that named more unknown backups than are taken over: said once. */
+  overfull: Set<string>;
 }
 
 declare global {
@@ -60,7 +72,7 @@ declare global {
 
 // The panel is one process; its routes may each have a copy of this module.
 function working(): Working {
-  return (globalThis.aetheraNetworkBackups ??= { orders: new Set(), downloads: new Map(), nodes: new Map() });
+  return (globalThis.aetheraNetworkBackups ??= { orders: new Set(), downloads: new Map(), nodes: new Map(), overfull: new Set() });
 }
 
 /** For tests: as after a restart of the panel. */
@@ -74,23 +86,14 @@ const codeOf = (err: unknown): string => (publicError(err).code ?? "FAILED").sli
 
 type BackupDoc = Pick<
   INetworkBackup,
-  "_id" | "network" | "service" | "node" | "createdBy" | "state" | "error" | "size" | "bytes" | "entries" | "skipped" | "saved" | "restore" | "createdAt"
+  "_id" | "network" | "service" | "node" | "createdBy" | "state" | "error" | "size" | "bytes" | "entries" | "skipped" | "cut" | "saved" | "restore" | "createdAt"
 >;
-
-/** Says in the entry of a backup's making, or of its last restore, how that ended where it did not end well. */
-async function markEntry(networkId: string, action: ProjectLogAction, backup: string, result: "failed" | "unknown", error?: string): Promise<void> {
-  await ProjectLogModel.findOneAndUpdate(
-    { projectKey: networkLogKey(networkId), action, "details.backup": backup },
-    { $set: { "details.result": result, ...(error ? { "details.error": error } : {}) } },
-    { sort: { _id: -1 } },
-  ).catch((err: unknown) => console.warn(`[networks] An entry (${action}) could not be marked:`, err));
-}
 
 // ---------------------------------------------------------------------------
 // What the nodes say
 // ---------------------------------------------------------------------------
 
-const facts = ({ size, bytes, entries, skipped, saved }: BackupMade) => ({ size, bytes, entries, skipped, saved });
+const facts = ({ size, bytes, entries, skipped, cut, saved }: BackupMade) => ({ size, bytes, entries, skipped, cut, saved });
 
 /**
  * Brings the records of a node's backups in line with the node's own list.
@@ -107,6 +110,7 @@ async function learn(networkId: string, nodeId: string): Promise<BackupList> {
   const list = await cloudnetDiskOrder<BackupList>(nodeId, "cloudnet.backups.list", {});
   const kept = new Map(list.backups.map((b) => [b.backup, b]));
   const running = new Map(list.running.map((r) => [r.backup, r.work]));
+  const left = new Map(list.left.map((l) => [l.backup, l]));
 
   for (const record of records) {
     const id = record._id.toString();
@@ -114,36 +118,57 @@ async function learn(networkId: string, nodeId: string): Promise<BackupList> {
     if (waited.has(id) || working().orders.has(id)) continue;
     const there = kept.get(id);
     if (record.state !== "ready" && there?.service === record.service) {
-      const done = await NetworkBackupModel.updateOne(
+      const ready = await NetworkBackupModel.findOneAndUpdate(
         { _id: record._id, state: record.state },
         { $set: { state: "ready", error: null, ...facts(there) } },
-      );
-      if (record.state === "creating" && done.modifiedCount === 1) await applyRule(networkId, record);
+        { new: true },
+      ).lean<BackupDoc>();
+      if (record.state === "creating" && ready) await applyRule(networkId, ready);
     } else if (record.state === "creating" && running.get(id) !== "create") {
-      const done = await NetworkBackupModel.updateOne({ _id: record._id, state: "creating" }, { $set: { state: "failed", error: "INTERRUPTED" } });
-      if (done.modifiedCount === 1) await markEntry(networkId, "NETWORK_BACKUP_CREATED", id, "failed", "INTERRUPTED");
+      await endUnmade(record);
+    } else if (isAdopted(record) && !there) {
+      // The node's word alone made this record, and the node's word ends it.
+      await NetworkBackupModel.deleteOne({ _id: record._id, createdBy: null });
+      continue;
     } else if (record.state === "ready" && !there) {
       await NetworkBackupModel.updateOne({ _id: record._id, state: "ready" }, { $set: { state: "missing" } });
     }
-    if (record.restore?.state === "running" && running.get(id) !== "restore") {
-      const done = await NetworkBackupModel.updateOne(
-        { _id: record._id, "restore.state": "running", "restore.at": record.restore.at },
-        { $set: { "restore.state": "unknown" } },
-      );
-      if (done.modifiedCount === 1) await markEntry(networkId, "NETWORK_BACKUP_RESTORED", id, "unknown");
+    if (record.restore?.state === "running" && running.get(id) !== "restore") await endUnseen(record);
+    const open = left.get(id);
+    const todo = open?.service === record.service ? { start: open.start, maintenance: open.maintenance } : null;
+    const known = record.restore?.left ?? null;
+    if (record.restore && (todo?.start !== known?.start || todo?.maintenance !== known?.maintenance)) {
+      await NetworkBackupModel.updateOne({ _id: record._id, "restore.at": record.restore.at }, { $set: { "restore.left": todo } });
     }
   }
   const mine = new Set(records.map((r) => r._id.toString()));
-  await adopt(network, node, list.backups.filter((b) => !mine.has(b.backup)));
+  const adopted = records.filter((r) => isAdopted(r) && kept.has(r._id.toString())).length;
+  await adopt(network, node, list.backups.filter((b) => !mine.has(b.backup)), ADOPTED_PER_NODE_MAX - adopted);
   return list;
 }
+
+/** Nobody made it through this panel: all that is known of it is the node's word (adopt). */
+const isAdopted = (record: Pick<BackupDoc, "createdBy">) => !record.createdBy;
 
 /**
  * Records for backups the node keeps and the panel knows nothing of (its
  * database is older than they are): without one, nobody could delete them.
- * An id that is another network's is left alone.
+ * Only those of services it knows on that node, and only so many: what a
+ * node says is not to fill the database. An id that is another network's is
+ * left alone.
  */
-async function adopt(network: mongoose.Types.ObjectId, node: mongoose.Types.ObjectId, unknown: BackupKept[]): Promise<void> {
+async function adopt(network: mongoose.Types.ObjectId, node: mongoose.Types.ObjectId, named: BackupKept[], room: number): Promise<void> {
+  if (named.length === 0) return;
+  const here = new Set((await listServiceRecords(network.toString())).filter((s) => s.nodeId === node.toString()).map((s) => s.name));
+  const ofHere = named.filter((b) => here.has(b.service)).sort((a, b) => b.createdAt - a.createdAt);
+  const unknown = ofHere.slice(0, Math.max(0, room));
+  const { overfull } = working();
+  if (ofHere.length > unknown.length && !overfull.has(node.toString())) {
+    overfull.add(node.toString());
+    console.warn(
+      `[networks] Node ${node} names more backups the panel knows nothing of than the ${ADOPTED_PER_NODE_MAX} it takes over: the others are not shown.`,
+    );
+  }
   if (unknown.length === 0) return;
   const ids = unknown.map((b) => new mongoose.Types.ObjectId(b.backup));
   const found = await NetworkBackupModel.find({ _id: { $in: ids } }).select("_id").lean<Pick<INetworkBackup, "_id">[]>();
@@ -251,7 +276,29 @@ export async function listNetworkBackups(access: NetworkAccess, service?: string
     more: docs.length > BACKUP_ROWS_MAX,
     rule: ruleOf(await NetworkModel.findById(network).select("backupRule").lean<RuleDoc>()),
     problems,
+    elsewhere: await elsewhereOf(access.id, shown, nodes),
   };
+}
+
+/**
+ * The services that are on another node now than backups of them: one that
+ * CloudNet started elsewhere began with an empty folder there, and neither
+ * its files nor its backups came along. Without those on a node that is
+ * removed: nothing can be done with them.
+ */
+async function elsewhereOf(networkId: string, backups: BackupDoc[], nodes: Map<string, NodeFacts>): Promise<BackupsElsewhere[]> {
+  if (nodes.size < 2) return [];
+  const on = new Map<string, Set<string>>();
+  for (const { service, node, state } of backups) {
+    const id = node.toString();
+    if (state !== "ready" || (nodes.get(id) ?? GONE_NODE).removed) continue;
+    on.set(service, (on.get(service) ?? new Set()).add(id));
+  }
+  return (await listServiceRecords(networkId)).flatMap(({ name, nodeId }): BackupsElsewhere[] => {
+    const now = nodeId !== null && nodes.get(nodeId);
+    const others = [...(on.get(name) ?? [])].filter((id) => id !== nodeId).map((id) => nodes.get(id)!.name);
+    return now && others.length > 0 ? [{ service: name, node: now.name, backupsOn: others.sort() }] : [];
+  });
 }
 
 function toRow(d: BackupDoc, node: NodeFacts, users: Map<string, string>): BackupRow {
@@ -263,12 +310,19 @@ function toRow(d: BackupDoc, node: NodeFacts, users: Map<string, string>): Backu
     size: d.size,
     bytes: d.bytes,
     skipped: d.skipped,
+    cut: d.cut ?? 0,
     saved: d.saved ?? null,
     createdAt: new Date(d.createdAt).toISOString(),
     createdBy: (d.createdBy && users.get(d.createdBy.toString())) || null,
     node: { name: node.name, reachable: node.reachable, removed: node.removed },
     restore: d.restore
-      ? { state: d.restore.state, at: new Date(d.restore.at).toISOString(), started: d.restore.started ?? null, error: d.restore.error ?? null }
+      ? {
+          state: d.restore.state,
+          at: new Date(d.restore.at).toISOString(),
+          started: d.restore.started ?? null,
+          error: d.restore.error ?? null,
+          left: d.restore.left ? { start: d.restore.left.start, maintenance: d.restore.left.maintenance ?? null } : null,
+        }
       : null,
   };
 }
@@ -322,14 +376,27 @@ async function make({ access, node, service }: ServicePlace, id: string): Promis
     made = await cloudnetDiskOrder<BackupMade>(node.id, "cloudnet.backups.create", { service: service.name, backup: id });
   } catch (err) {
     const error = codeOf(err);
-    // The line broke: the node may still be making it, and says so once it is back.
-    if (error === "HOST_UNREACHABLE") return;
+    if (error === "HOST_UNREACHABLE") return endIfGone(node.id);
     await NetworkBackupModel.updateOne({ _id: id, state: "creating" }, { $set: { state: "failed", error } });
-    await markEntry(access.id, "NETWORK_BACKUP_CREATED", id, "failed", error);
+    await markBackupEntry(access.id, "NETWORK_BACKUP_CREATED", id, "failed", error);
     return;
   }
-  const record = await NetworkBackupModel.findOneAndUpdate({ _id: id, state: "creating" }, { $set: { state: "ready", ...facts(made) } }).lean<BackupDoc>();
-  if (record) await applyRule(access.id, record);
+  const ready = await NetworkBackupModel.findOneAndUpdate(
+    { _id: id, state: "creating" },
+    { $set: { state: "ready", ...facts(made) } },
+    { new: true },
+  ).lean<BackupDoc>();
+  if (ready) await applyRule(access.id, ready);
+}
+
+/**
+ * The line broke in the middle of a job: the node may still be at it, and
+ * says so once it is back. Not one whose key was taken away just then: it
+ * never comes back, and its records may have been settled before this one was
+ * written.
+ */
+async function endIfGone(nodeId: string): Promise<void> {
+  if (!(await NodeModel.exists({ _id: nodeId, state: "active" }))) await settleBackupsOfNode(nodeId);
 }
 
 // ---------------------------------------------------------------------------
@@ -384,7 +451,7 @@ export async function restoreNetworkBackup(access: NetworkAccess, backupId: stri
     await withEntry(place, "NETWORK_BACKUP_RESTORED", userId, { backup: id, madeAt: doc.createdAt }, async () => {
       const { modifiedCount } = await NetworkBackupModel.updateOne(
         { _id: doc._id, state: "ready", "restore.state": { $ne: "running" } },
-        { $set: { restore: { state: "running", at, by: objectIdOf(userId), started: null, error: null } } },
+        { $set: { restore: { state: "running", at, by: objectIdOf(userId), started: null, error: null, left: null } } },
       );
       if (modifiedCount !== 1) throw busy("This backup is being restored, or is not there any more");
     });
@@ -404,9 +471,9 @@ async function restore({ access, node, service }: ServicePlace, id: string, at: 
     await NetworkBackupModel.updateOne(same, { $set: { "restore.state": "done", "restore.started": started } });
   } catch (err) {
     const error = codeOf(err);
-    if (error === "HOST_UNREACHABLE") return;
+    if (error === "HOST_UNREACHABLE") return endIfGone(node.id);
     await NetworkBackupModel.updateOne(same, { $set: { "restore.state": "failed", "restore.error": error } });
-    await markEntry(access.id, "NETWORK_BACKUP_RESTORED", id, "failed", error);
+    await markBackupEntry(access.id, "NETWORK_BACKUP_RESTORED", id, "failed", error);
   }
 }
 
@@ -431,7 +498,8 @@ async function removeBoth(nodeId: string, id: string): Promise<void> {
  */
 export async function removeNetworkBackup(access: NetworkAccess, backupId: string, userId: string): Promise<void> {
   const { doc, id, node } = await backupOf(access, backupId);
-  if (doc.state === "creating" || inUse(doc)) throw busy("This backup is being made, restored or downloaded");
+  // A removed node makes and restores nothing any more, whatever the record says.
+  if (!node.removed && (doc.state === "creating" || inUse(doc))) throw busy("This backup is being made, restored or downloaded");
   const place: LoggedPlace = { access, service: { name: doc.service }, node };
   const details = { backup: id, madeAt: doc.createdAt };
   if (doc.state === "ready" && !node.removed) {
@@ -450,6 +518,12 @@ export async function removeNetworkBackup(access: NetworkAccess, backupId: strin
  * over the number kept go, and those that are too old. Only of this service,
  * so one nobody backs up any more keeps the last it has. Never the one just
  * made, and none that is being restored or downloaded.
+ *
+ * Only those on the node it was made on: after CloudNet started the service
+ * on another node, with an empty folder, the good ones are on the one before.
+ * And no node's word deletes anything on another, nor does a record that is
+ * a node's word alone (adopt) count among those kept. While the server did
+ * not confirm that it saved, the last one it did confirm stays as well.
  */
 async function applyRule(networkId: string, made: BackupDoc): Promise<void> {
   type Doc = Pick<INetwork, "key" | "name" | "owner" | "backupRule">;
@@ -457,21 +531,28 @@ async function applyRule(networkId: string, made: BackupDoc): Promise<void> {
   const { keep, days } = ruleOf(network);
   if (!network || (keep === null && days === null)) return;
   const oldest = days === null ? 0 : Date.now() - days * 24 * 3600_000;
-  const ready = await NetworkBackupModel.find({ network: made.network, service: made.service, state: "ready" })
+  const ready = await NetworkBackupModel.find({ network: made.network, service: made.service, node: made.node, state: "ready" })
     .sort({ createdAt: -1, _id: -1 })
     .lean<BackupDoc[]>();
+  const confirmed = [made, ...ready].find((b) => !isAdopted(b) && b.saved !== "unconfirmed");
   // The one just made counts as one of those kept.
+  let newer = 1;
   const over = ready
     .filter((b) => !b._id.equals(made._id))
-    .filter((b, i) => (keep !== null && i >= keep - 1) || new Date(b.createdAt).getTime() < oldest);
+    .filter((b) => {
+      const goes = (keep !== null && newer >= keep) || new Date(b.createdAt).getTime() < oldest;
+      if (!isAdopted(b)) newer++;
+      return goes && !b._id.equals(confirmed?._id);
+    });
   if (over.length === 0) return;
-  const nodes = await nodesOf(networkId);
-  for (const { _id, node: nodeRef, createdAt } of over) {
+  const nodeId = made.node.toString();
+  const node = { id: nodeId, ...((await nodesOf(networkId)).get(nodeId) ?? GONE_NODE) };
+  // What cannot be reached now goes after a later backup, and so does what is in use.
+  if (!node.reachable) return;
+  for (const { _id, createdAt } of over) {
     const id = _id.toString();
-    const node = { id: nodeRef.toString(), ...(nodes.get(nodeRef.toString()) ?? GONE_NODE) };
     const now = await NetworkBackupModel.findById(_id).select("restore").lean<Pick<BackupDoc, "_id" | "restore">>();
-    // What is in use, or cannot be reached, goes after a later backup.
-    if (!node.reachable || !now || inUse(now)) continue;
+    if (!now || inUse(now)) continue;
     const place: LoggedPlace = { access: { id: networkId, key: network.key, name: network.name }, service: { name: made.service }, node };
     const actor = (made.createdBy ?? network.owner).toString();
     await loggedOrder(place, "NETWORK_BACKUP_DELETED", actor, { backup: id, madeAt: createdAt, byRule: true }, () => removeBoth(node.id, id)).catch(

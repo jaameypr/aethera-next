@@ -3586,7 +3586,8 @@ export const de = {
     title: "Backups",
     subtitle: "Backups der statischen Services des Netzwerks. Sie liegen auf dem Node des Services, wo weder CloudNet noch ein Plugin an sie herankommt.",
     subtitleService: "Backups dieses Services. Sie liegen auf seinem Node, wo weder CloudNet noch ein Plugin an sie herankommt.",
-    leftOut: "Nicht im Backup: die eigenen Dateien von CloudNet, libraries, versions, Caches und Links. Der Server legt sie neu an.",
+    leftOut:
+      "Nicht im Backup: Links, die eigenen Dateien von CloudNet und bei einem Paper-Server libraries, versions und cache, die er neu holt. Bei anderen Servern sind diese Ordner dabei.",
     create: "Backup erstellen",
     creating: "Wird gestartet",
     chooseService: "Service",
@@ -3604,7 +3605,7 @@ export const de = {
     elsewhere:
       "{name} ist jetzt auf {node}, es gibt aber Backups davon auf: {others}. Du kannst sie herunterladen, aber nicht auf {node} wiederherstellen.",
     elsewhereFiles:
-      "Das sind die Dateien auf {node}, wo {name} jetzt ist. Backups davon gibt es auf: {others}. Fehlen hier Dateien, dann liegen sie dort.",
+      "Das sind die Dateien auf {node}, wo {name} jetzt ist. Backups davon gibt es auf: {others}. Sehen die Dateien hier neu aus, stecken die alten in diesen Backups.",
     leaving: "Backups statischer Services auf diesem Node: {count}. Ist er entfernt, kann das Panel sie weder wiederherstellen noch herunterladen. Lade vorher herunter, was du noch brauchst.",
     leave: "Auf jener Maschine lassen. Ihre Einträge bleiben in den Backups des Netzwerks und lassen sich dort nur noch löschen.",
     by: "von {user}",
@@ -3621,6 +3622,7 @@ export const de = {
       none: "Erstellt, während er lief. Er ist kein Server mit Welten zum Speichern.",
     },
     skipped: "{count} Links oder besondere Dateien sind nicht darin.",
+    cut: "Dateien, die sich beim Lesen geändert haben: {count}. Sie sind darin, aber ihr Ende fehlt.",
     missing: "Dieses Backup liegt nicht mehr auf seinem Node.",
     restored: {
       running: "Wird gerade zurückgespielt. Der Service ist dafür gestoppt.",
@@ -3628,6 +3630,8 @@ export const de = {
       doneStopped: "Zuletzt wiederhergestellt: {when}. Der Service läuft gerade nicht.",
       failed: "Wiederherstellen fehlgeschlagen, {when}: {why}",
       unknown: "Wie das Wiederherstellen von {when} ausging, hat niemand gesehen. Sieh dir den Service an, bevor du es noch einmal versuchst.",
+      leftStart: "Die Dateien sind an ihrem Platz, aber CloudNet hat den Service nicht wieder gestartet. Starte ihn selbst.",
+      leftMaintenance: "{mode} wurde dafür in Wartung gesetzt, und CloudNet hat die Wartung nicht wieder beendet. Ein Admin des Netzwerks kann es im Tab Konsole: tasks task {mode} set maintenance false",
     },
     download: "Backup von {name} vom {when} herunterladen",
     restore: "Backup von {name} vom {when} wiederherstellen",
@@ -3638,6 +3642,7 @@ export const de = {
       restoreTitle: "{name} wiederherstellen?",
       restoreText:
         "Die Dateien von {name} werden durch die vom {when} ersetzt. Alles, was seitdem geändert oder gebaut wurde, ist weg. Brauchst du es vielleicht noch, erstelle vorher ein Backup.",
+      restoreUnconfirmed: "Bei diesem Backup hat der Server nicht bestätigt, dass er die Welt gespeichert hat. Die letzten Minuten davor können fehlen.",
       restoreStop: "Der Service wird dafür gestoppt und danach wieder gestartet, wenn er jetzt läuft. Spieler darauf werden verschoben oder getrennt.",
       restoreMaintenance:
         "CloudNet hält mindestens {min} Services von {mode} am Laufen. Damit es nicht mittendrin einen startet, ist {mode} so lange in Wartung: Normale Spieler kommen dann auf keinen seiner Services.",
@@ -3651,7 +3656,7 @@ export const de = {
     },
     rule: {
       title: "Was behalten wird",
-      text: "Gilt für einen Service jedes Mal, wenn ein Backup von ihm erstellt wurde. Das gerade erstellte bleibt immer, ebenso eins, das gerade wiederhergestellt oder heruntergeladen wird.",
+      text: "Gilt für einen Service jedes Mal, wenn ein Backup von ihm erstellt wurde, und nur für seine Backups auf demselben Node. Das gerade erstellte bleibt immer, ebenso eins, das gerade wiederhergestellt oder heruntergeladen wird. Hat der Server nicht bestätigt, dass er die Welt gespeichert hat, bleibt auch das letzte Backup, bei dem er es bestätigt hat.",
       keep: "Backups je Service",
       keepHint: "Die neuesten. Leer: alle.",
       days: "Tage",

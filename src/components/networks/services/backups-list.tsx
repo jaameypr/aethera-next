@@ -40,8 +40,8 @@ export function absoluteTime(iso: string, locale: string): string {
 
 /** A backup's state, or that it is being put back. */
 export const isRestoring = (b: BackupRow) => b.restore?.state === "running";
-/** It is being made or put back: its service takes no other backup meanwhile. */
-export const isWorking = (b: BackupRow) => b.state === "creating" || isRestoring(b);
+/** It is being made or put back: its service takes no other backup meanwhile. A removed node does neither any more. */
+export const isWorking = (b: BackupRow) => !b.node.removed && (b.state === "creating" || isRestoring(b));
 
 function StateBadge({ backup }: { backup: BackupRow }) {
   const { t } = useLocale();
@@ -213,7 +213,7 @@ function Row({
 /** What is worth knowing of a backup before it is used, and what became of its last restore. */
 function Notes({ backup }: { backup: BackupRow }) {
   const { t, locale } = useLocale();
-  const { state, restore, saved, skipped } = backup;
+  const { state, restore, saved, skipped, cut } = backup;
   const when = restore ? absoluteTime(restore.at, locale) : "";
   const quiet = "text-xs text-muted-foreground";
   return (
@@ -224,6 +224,7 @@ function Notes({ backup }: { backup: BackupRow }) {
       {state === "ready" && saved === "unconfirmed" && <p className="text-xs text-warning">{t("networkBackups.saved.unconfirmed")}</p>}
       {state === "ready" && (saved === "stopped" || saved === "none") && <p className={quiet}>{t(`networkBackups.saved.${saved}`)}</p>}
       {state === "ready" && skipped > 0 && <p className={quiet}>{t("networkBackups.skipped", { count: skipped })}</p>}
+      {state === "ready" && cut > 0 && <p className="text-xs text-warning">{t("networkBackups.cut", { count: cut })}</p>}
       {restore?.state === "running" && <p className="text-xs text-info">{t("networkBackups.restored.running")}</p>}
       {restore?.state === "done" && (
         <p className={quiet}>{t(restore.started === false ? "networkBackups.restored.doneStopped" : "networkBackups.restored.done", { when })}</p>
@@ -238,6 +239,10 @@ function Notes({ backup }: { backup: BackupRow }) {
         </p>
       )}
       {restore?.state === "unknown" && <p className="text-xs text-warning">{t("networkBackups.restored.unknown", { when })}</p>}
+      {restore?.left?.start && <p className="text-xs text-warning">{t("networkBackups.restored.leftStart")}</p>}
+      {restore?.left?.maintenance && (
+        <p className="break-words text-xs text-warning">{t("networkBackups.restored.leftMaintenance", { mode: restore.left.maintenance })}</p>
+      )}
     </>
   );
 }

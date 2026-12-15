@@ -192,6 +192,7 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/services/backups-list.tsx": ["network-backup-types", "service-names", "service-tabs"],
   "src/components/networks/services/network-backups.tsx": ["network-backup-types", "service-names", "service-types"],
   "src/components/networks/services/service-file-source.ts": ["service-names"],
+  "src/components/networks/services/service-files.tsx": ["network-backup-types"],
   "src/components/networks/services/service-frame.tsx": ["permissions", "service-names", "service-tabs", "service-types"],
   "src/components/networks/services/service-parts.tsx": ["service-types", "state-types"],
   "src/components/networks/services/services-panel.tsx": ["service-names", "service-types"],

@@ -3553,7 +3553,8 @@ export const en = {
     title: "Backups",
     subtitle: "Backups of the network's static services. They are kept on the service's node, where neither CloudNet nor a plugin can reach them.",
     subtitleService: "Backups of this service. They are kept on its node, where neither CloudNet nor a plugin can reach them.",
-    leftOut: "Not in a backup: CloudNet's own files, libraries, versions, caches and links. The server makes them anew.",
+    leftOut:
+      "Not in a backup: links, CloudNet's own files, and the libraries, versions and cache of a Paper server, which it fetches anew. Other servers keep theirs in it.",
     create: "Create backup",
     creating: "Starting",
     chooseService: "Service",
@@ -3571,7 +3572,7 @@ export const en = {
     elsewhere:
       "{name} is on {node} now, but there are backups of it on: {others}. They can be downloaded, but not restored on {node}.",
     elsewhereFiles:
-      "These are the files on {node}, where {name} is now. There are backups of it on: {others}. If files are missing here, they are there.",
+      "These are the files on {node}, where {name} is now. There are backups of it on: {others}. If the files here look new, the old ones are in those backups.",
     leaving: "Backups of static services on this node: {count}. Once it is removed, the panel can neither restore nor download them. Download what you still need first.",
     leave: "Leave them on that machine. Their entries stay in the network's backups and can only be deleted there.",
     by: "by {user}",
@@ -3588,6 +3589,7 @@ export const en = {
       none: "Made while it ran. It is not a server with worlds to save.",
     },
     skipped: "{count} links or special files are not in it.",
+    cut: "Files that changed while they were read: {count}. They are in it, but their end is missing.",
     missing: "This backup is not on its node any more.",
     restored: {
       running: "Is being put back. The service is stopped for it.",
@@ -3595,6 +3597,8 @@ export const en = {
       doneStopped: "Last restored {when}. The service is not running now.",
       failed: "Restoring failed {when}: {why}",
       unknown: "Nobody saw how the restore ended that was started {when}. Look at the service before you try again.",
+      leftStart: "The files are in place, but CloudNet did not start the service again. Start it yourself.",
+      leftMaintenance: "{mode} was put in maintenance for this, and CloudNet did not take it out again. An admin of the network can, in the Console tab: tasks task {mode} set maintenance false",
     },
     download: "Download the backup of {name} from {when}",
     restore: "Restore the backup of {name} from {when}",
@@ -3605,6 +3609,7 @@ export const en = {
       restoreTitle: "Restore {name}?",
       restoreText:
         "The files of {name} are replaced by those of {when}. Everything that was changed or built since then is gone. If you may need it, create a backup first.",
+      restoreUnconfirmed: "For this backup, the server did not confirm that it saved the world. The last minutes before it may be missing.",
       restoreStop: "The service is stopped for it and started again afterwards, if it runs now. Players on it are moved or disconnected.",
       restoreMaintenance:
         "CloudNet keeps at least {min} services of {mode} running. So that it does not start one in the middle, {mode} is in maintenance until this is done: normal players cannot join any of its services.",
@@ -3618,7 +3623,7 @@ export const en = {
     },
     rule: {
       title: "What is kept",
-      text: "Applied to a service each time a backup of it was made. The one just made always stays, and so does one that is being restored or downloaded.",
+      text: "Applied to a service each time a backup of it was made, and only to its backups on the same node. The one just made always stays, and so does one that is being restored or downloaded. If the server did not confirm that it saved the world, the last backup for which it did stays as well.",
       keep: "Backups per service",
       keepHint: "The newest ones. Empty: all of them.",
       days: "Days",
