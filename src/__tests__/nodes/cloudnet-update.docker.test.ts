@@ -345,7 +345,9 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
       expect(after.configuration.serviceId.uniqueId).toBe(before.configuration.serviceId.uniqueId);
       expect(there("/var/lib/aethera/cloudnet-helper/cloudnet-update")).toBe(false);
       expect((await updates.networkCloudnetView(network.id, true)).version).toBe(OLD);
-      const logged = (await ProjectLogModel.find({ action: "NETWORK_CLOUDNET_UPDATED", "details.networkId": network.id }).sort({ _id: 1 }).lean()).map(
+      // Without the one of row 1: the network was made at this panel's version, and its node then said the one before.
+      const asked = { action: "NETWORK_CLOUDNET_UPDATED", "details.networkId": network.id, "details.byHand": { $ne: true } };
+      const logged = (await ProjectLogModel.find(asked).sort({ _id: 1 }).lean()).map(
         (entry) => (entry.details as { result?: string }).result,
       );
       expect(logged).toEqual(["started", "failed"]);

@@ -2475,6 +2475,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         expect(read(`${at}/${file}`)).toBe(text);
         expect(mode(sys(`${at}/${file}`)) & 0o077, file).toBe(0);
         expect(read(`${at}/${NOTE}`)).toContain("The CloudNet node of Aethera on this machine was removed on ");
+        expect(mode(sys(`${at}/${NOTE}`))).toBe(0o600);
         expect(res.calls).toContain(`chown -h root:root ${sys(at)}\n`);
         expect(res.calls).toContain(`chown -hR root:root ${sys(at)}\n`);
       }
