@@ -40,6 +40,13 @@ const NETWORK_CHANGES = new Set([
 /** A node console command that got a hint, or was refused, instead of being sent: its own label. */
 const CONSOLE_OUTCOMES: Record<string, string> = { hint: "NETWORK_CONSOLE_COMMAND_HINT", refused: "NETWORK_CONSOLE_COMMAND_REFUSED" };
 
+/** NODE_ENROLL_REFUSED's `reason`, for a runner that said it is on the panel's own machine: its own label. */
+const LOCAL_REFUSALS: Record<string, string> = {
+  "local-proof": "NODE_ENROLL_REFUSED_LOCAL_PROOF",
+  "local-taken": "NODE_ENROLL_REFUSED_LOCAL_TAKEN",
+  "local-ports": "NODE_ENROLL_REFUSED_LOCAL_PORTS",
+};
+
 /** SERVER_RESTART_DROPPED's `reason`: the label that says why. */
 const DROP_REASONS: Record<string, string> = { maintenance: "MAINTENANCE", panelStopped: "PANEL_STOPPED" };
 
@@ -145,6 +152,15 @@ export function activityLabelParts(
     return t(`activity.actions.${key}`)
       .split("{command}")
       .flatMap((text, i) => [...(i > 0 ? [{ command }] : []), ...(text ? [{ text: interpolate(text, vars) }] : [])]);
+  }
+  // A CloudNet node on the panel's own machine, and why a runner that said it is there was refused.
+  if (action === "NODE_ADDED" && details.local === true) key = "NODE_ADDED_LOCAL";
+  if (
+    action === "NODE_ENROLL_REFUSED" &&
+    typeof details.reason === "string" &&
+    Object.hasOwn(LOCAL_REFUSALS, details.reason)
+  ) {
+    key = LOCAL_REFUSALS[details.reason];
   }
   // A server switched to a name (the plain label), renamed, or switched back to its own port.
   if (action === "SERVER_ROUTING_CHANGED") {

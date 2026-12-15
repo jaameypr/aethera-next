@@ -39,6 +39,23 @@ describe("the label of an entry", () => {
     expect(container.innerHTML).toBe("ada created network Hub");
   });
 
+  it("says when a node was added on the panel's machine, and why one that said so was refused", () => {
+    const text = (action: string, details: Record<string, unknown>) => {
+      const { container, unmount } = render(<ActivityLabel action={action} actor="ada" details={{ nodeName: "lobby", ...details }} />);
+      const said = container.textContent;
+      unmount();
+      return said;
+    };
+    expect(text("NODE_ADDED", { local: true })).toBe("ada added node lobby on the panel's machine");
+    expect(text("NODE_ADDED", {})).toBe("ada added node lobby");
+    expect(text("NODE_ENROLL_REFUSED", { reason: "local-proof" })).toContain("could not prove it");
+    expect(text("NODE_ENROLL_REFUSED", { reason: "local-taken" })).toContain("runs on the panel's machine already");
+    expect(text("NODE_ENROLL_REFUSED", { reason: "local-ports", port: 44960 })).toContain("port 44960");
+    for (const reason of ["role", "constructor"]) {
+      expect(text("NODE_ENROLL_REFUSED", { reason })).toBe("A runner was refused as node lobby");
+    }
+  });
+
   it("is what every place that shows entries uses", () => {
     for (const file of ["src/components/admin/audit-log-panel.tsx", "src/components/layout/NotificationBell.tsx"]) {
       const source = readFileSync(file, "utf-8");

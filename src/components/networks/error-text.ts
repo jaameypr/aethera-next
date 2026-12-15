@@ -25,6 +25,7 @@ const CODE_KEYS: Readonly<Record<string, string>> = {
   NODE_BEING_ADDED: "networks.errors.nodeBeingAdded",
   WAITING_OTHER_ROLE: "networks.errors.waitingOtherRole",
   NODE_NOT_FOUND: "networks.errors.nodeNotFound",
+  LOCAL_NODE_EXISTS: "nodes.local.exists",
   // Members
   MEMBER_CHANGED: "networks.members.errors.memberChanged",
   ALREADY_MEMBER: "networks.members.errors.alreadyMember",

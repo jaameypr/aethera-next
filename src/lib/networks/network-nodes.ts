@@ -4,6 +4,7 @@ import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { NodeModel, type INode } from "@/lib/db/models/node";
 import { HttpError } from "@/lib/api/errors";
+import { localNode } from "@/lib/nodes/local-node";
 import type { NodeRow } from "@/lib/nodes/node.service";
 import { isOnline } from "@/lib/nodes/presence";
 import { canonicalId } from "./ids";
@@ -21,11 +22,13 @@ export interface NetworkNodeRow {
   online: boolean;
   /** The CloudNet version the node's runner said; null until it said one. */
   cloudnetVersion: string | null;
+  /** Whether it is the one on the panel's own machine (#64); what it may use there is the node admins'. */
+  local: boolean;
 }
 
 type NodeDoc = Pick<INode, "_id" | "name" | "state" | "lastSeenAt" | "cloudnetVersion">;
 
-function toRow(n: NodeDoc): NetworkNodeRow {
+function toRow(n: NodeDoc, here: string | undefined): NetworkNodeRow {
   const id = n._id.toString();
   return {
     id,
@@ -33,6 +36,7 @@ function toRow(n: NodeDoc): NetworkNodeRow {
     state: n.state,
     online: n.state === "active" && isOnline(id, n.lastSeenAt),
     cloudnetVersion: n.cloudnetVersion ?? null,
+    local: id === here,
   };
 }
 
@@ -44,9 +48,10 @@ export async function listNodesOfNetwork(networkId: string): Promise<NetworkNode
   const docs = await NodeModel.find({ network: id, role: "cloudnet", state: { $ne: "removed" } })
     .select("_id name state lastSeenAt cloudnetVersion")
     .lean<NodeDoc[]>();
+  const here = (await localNode())?.id;
   const order: Record<string, number> = { active: 0, pending: 1, revoked: 2 };
   return docs
-    .map(toRow)
+    .map((n) => toRow(n, here))
     .sort((a, b) => (order[a.state] ?? 3) - (order[b.state] ?? 3) || a.name.localeCompare(b.name));
 }
 
@@ -68,7 +73,7 @@ export async function nodeOfNetwork(access: NetworkAccess, nodeId: string): Prom
     .select("_id name state lastSeenAt cloudnetVersion")
     .lean<NodeDoc>();
   if (!doc) throw new HttpError(404, "Node not found", "NODE_NOT_FOUND");
-  return toRow(doc);
+  return toRow(doc, (await localNode())?.id);
 }
 
 /** Per network id: its live nodes (pending or active), and how many of them are online. */

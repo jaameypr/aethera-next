@@ -604,6 +604,8 @@ export const de = {
           WRONG_ROLE: "Das ist kein CloudNet-Node.",
           OPEN_OUTSIDE_PANEL:
             "Dieser Port ist schon außerhalb des Panels offen: Jemand hat ihn von Hand in ufw geöffnet. Das Panel lässt ihn, wie er ist; schließ ihn in ufw, wenn du ihn hier verwalten willst.",
+          FIREWALL_NOT_OURS:
+            "Dieser Node läuft auf der Maschine des Panels. Ihre Firewall gehört dir: Öffne oder schließe den Port dort selbst.",
           BUSY: "Portänderungen für diesen Node laufen noch. Versuch es gleich noch einmal.",
         },
         retry: "Noch einmal versuchen",
@@ -2557,6 +2559,13 @@ export const de = {
       NODE_REMOVED: "{actor} hat den Node {node} entfernt",
       NODE_CHANGED: "{actor} hat die Einstellungen des Nodes {node} geändert",
       NODE_ENROLL_REFUSED: "Ein Runner wurde als Node {node} abgewiesen",
+      NODE_ADDED_LOCAL: "{actor} hat den Node {node} auf der Maschine des Panels hinzugefügt",
+      NODE_ENROLL_REFUSED_LOCAL_PROOF:
+        "Ein Runner wurde als Node {node} abgewiesen: Er gab an, auf der Maschine des Panels zu sein, und konnte es nicht beweisen",
+      NODE_ENROLL_REFUSED_LOCAL_TAKEN:
+        "Ein Runner wurde als Node {node} abgewiesen: Auf der Maschine des Panels läuft schon ein CloudNet-Node",
+      NODE_ENROLL_REFUSED_LOCAL_PORTS:
+        "Ein Runner wurde als Node {node} abgewiesen: Port {port} auf der Maschine des Panels hat schon ein Server oder der Router",
       PANEL_MOVE_PREPARED: "{actor} hat einen Umzug des Panels vorbereitet",
       PANEL_MAINTENANCE_ENDED: "{actor} hat die Wartung des Panels beendet",
       SERVER_MOVED: "{actor} hat Server {server} von {from} nach {to} umgezogen",
@@ -2908,6 +2917,44 @@ export const de = {
       failed: "Der Befehl konnte nicht gesendet werden.",
       failedCode: "Der Befehl konnte nicht gesendet werden ({code}).",
       network: "Das Panel hat nicht geantwortet. Der Befehl wurde vielleicht gesendet: Prüfe die Ausgabe, bevor du ihn noch einmal sendest.",
+    },
+  },
+  nodes: {
+    local: {
+      badge: "Auf der Maschine des Panels",
+      badgeTitle:
+        "Dieser CloudNet-Node läuft auf derselben Maschine wie das Panel, von ihm abgeschottet und mit einer Grenze für seinen Speicher.",
+      switch: "Auf der Maschine des Panels",
+      switchHint: "Für ein Panel ohne zweite Maschine. CloudNet läuft dann neben dem Panel und seinen Servern.",
+      taken: "Auf der Maschine des Panels läuft schon ein CloudNet-Node. Mehr als einen gibt es dort nicht.",
+      runIt:
+        "Führe den Befehl selbst auf der Maschine aus, auf der das Panel läuft: Das Panel installiert dort nichts von sich aus.",
+      mayUse:
+        "CloudNet bekommt einen Teil des Arbeitsspeichers und die Ports {from} bis {to} und den des Proxys. Die Installation zeigt beides und fragt dich, bevor sie etwas ändert.",
+      cannotReach:
+        "CloudNet kommt nicht an das Panel, seine Datenbank, seine Dateien, Docker oder deine anderen Server. Die Festplatte teilen sie sich: Behalte ihren freien Platz im Blick.",
+      portHint: "Hier lauscht der Proxy für den Router des Panels, nicht für Spieler von außen.",
+      portRule: "Ein Port von 1024 bis 65535, keiner von 1410, 2812 und 51820 und keiner von {from} bis {to}.",
+      rootWarning:
+        "Die Installation läuft als root auf der Maschine des Panels und richtet CloudNet neben dem Panel ein. CloudNet führt Plugins aus: Nimm nur solche, denen du vertraust.",
+      exists:
+        "Auf der Maschine des Panels läuft schon ein CloudNet-Node. Entferne ihn zuerst oder füge diesen auf einer anderen Maschine hinzu.",
+      figures: "Proxy auf Port {proxy}, Services auf {from} bis {to}, höchstens {memory} Arbeitsspeicher",
+      leaves:
+        "CloudNet läuft auf der Maschine des Panels weiter, bis du es dort deinstallierst: Führe das Installationsskript mit --role cloudnet --uninstall aus.",
+      uninstall: "CloudNet und seinen Runner deinstallieren; der Ordner von CloudNet bleibt",
+      purge: "Deinstallieren und auch den Ordner von CloudNet mit seinen Services und Welten löschen",
+      ports: {
+        description: "Die Ports, die {name} auf der Maschine des Panels benutzt.",
+        notOurs:
+          "Das Panel fasst die Firewall dieser Maschine nicht an. Du musst keinen dieser Ports öffnen: Spieler kommen über den Router des Panels herein.",
+        proxy: "Für den Proxy reserviert",
+        services: "Für die Services reserviert",
+        address: "Der Router erreicht den Proxy unter {address}.",
+        noAddress: "Docker hat auf dieser Maschine kein Bridge-Netz, deshalb erreicht der Router des Panels den Proxy nicht.",
+        outside:
+          "CloudNet lauscht auch auf {ports}, außerhalb seiner Ports. Einer deiner Server könnte einen davon brauchen. Lass die Ports deiner Tasks zwischen {from} und {to}.",
+      },
     },
   },
 } satisfies TranslationDict;

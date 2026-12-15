@@ -17,6 +17,7 @@ import {
 import { EmptyState } from "@/components/ui/empty-state";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { CloudnetResidue } from "@/components/admin/cloudnet-residue";
+import { LocalNodeBadge } from "@/components/admin/local-node-badge";
 import { NodePortsDialog } from "@/components/admin/node-ports-dialog";
 import { useLocale } from "@/context/locale-context";
 import { cn } from "@/lib/utils";
@@ -31,12 +32,16 @@ interface NetworkNodeView {
   state: "pending" | "active" | "revoked" | "removed";
   online: boolean;
   cloudnetVersion: string | null;
+  /** It runs on the panel's own machine (#64). */
+  local?: boolean;
 }
 
 interface NodesAnswer {
   nodes: NetworkNodeView[];
   canManage: boolean;
   setup: CloudnetSetupView;
+  /** Whether a CloudNet node may still be added on the panel's own machine; only for who may add one. */
+  localPlace?: "free" | "taken";
 }
 
 /**
@@ -211,6 +216,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                   ) : (
                     <StatusBadge variant="disabled">{t("networks.nodes.offline")}</StatusBadge>
                   )}
+                  {node.local && <LocalNodeBadge />}
                 </div>
                 {node.cloudnetVersion && (
                   <p className="text-sm text-muted-foreground">
@@ -274,6 +280,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
             networkKey={networkKey}
             open={adding !== null}
             fixedName={adding?.fixedName}
+            localPlace={data?.localPlace}
             onAdded={() => void load(true)}
             onClose={(changed) => {
               setAdding(null);
@@ -297,7 +304,8 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                 </DialogTitle>
                 <DialogDescription>{t("networks.nodes.revokeDesc")}</DialogDescription>
               </DialogHeader>
-              {revoking && (
+              {revoking?.local && <p className="text-sm text-muted-foreground">{t("nodes.local.leaves")}</p>}
+              {revoking && !revoking.local && (
                 <CloudnetResidue node={revoking} portsUrl={`/api/networks/${networkKey}/nodes/${revoking.id}/ports`} />
               )}
               {armed && (

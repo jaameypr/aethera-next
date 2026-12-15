@@ -39,7 +39,15 @@ export function NodeRemoveDialog({
   node,
   onClose,
 }: {
-  node: { id: string; name: string; role?: "servers" | "cloudnet"; state?: string; online?: boolean } | null;
+  node: {
+    id: string;
+    name: string;
+    role?: "servers" | "cloudnet";
+    state?: string;
+    online?: boolean;
+    /** It runs on the panel's own machine (#64): CloudNet has an uninstall there. */
+    local?: object | null;
+  } | null;
   onClose: (changed: boolean) => void;
 }) {
   const { t } = useLocale();
@@ -103,8 +111,14 @@ export function NodeRemoveDialog({
             </DialogHeader>
             {removed.uninstall && removed.purge ? (
               <div className="space-y-3">
-                <CopyableField value={removed.uninstall} label={t("admin.nodes.removal.uninstall")} />
-                <CopyableField value={removed.purge} label={t("admin.nodes.removal.purge")} />
+                <CopyableField
+                  value={removed.uninstall}
+                  label={t(node?.local ? "nodes.local.uninstall" : "admin.nodes.removal.uninstall")}
+                />
+                <CopyableField
+                  value={removed.purge}
+                  label={t(node?.local ? "nodes.local.purge" : "admin.nodes.removal.purge")}
+                />
                 <p className="text-xs text-muted-foreground">{t("admin.nodes.removal.purgeHint")}</p>
               </div>
             ) : (
@@ -131,7 +145,8 @@ export function NodeRemoveDialog({
               </p>
             )}
             {failed && <p className="text-sm text-destructive">{t("admin.nodes.errors.load")}</p>}
-            {node?.role === "cloudnet" && <CloudnetResidue node={node} />}
+            {node?.local && <p className="text-sm text-muted-foreground">{t("nodes.local.leaves")}</p>}
+            {node?.role === "cloudnet" && !node.local && <CloudnetResidue node={node} />}
             {holds && (
               <div className="space-y-3 rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-sm">
                 <p className="flex items-start gap-2 text-foreground">

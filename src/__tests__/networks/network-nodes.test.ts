@@ -140,6 +140,65 @@ describe("adding a node to a network", () => {
     expect((await res.json()).command).toMatch(/--role cloudnet --proxy-port 25570$/);
   });
 
+  it("makes the command for the panel's own machine, with that machine's default port, and changes nothing else (#64)", async () => {
+    const f = await networkFixture();
+    await grantNodesManage(f.users.admin);
+    const command = async (body: object) => {
+      const res = await add(f, f.users.admin, { name: "cn1", ...body });
+      expect(res.status).toBe(201);
+      return ((await res.json()).command as string).split(" -- ")[1].replace(/--token \S+ /, "");
+    };
+    expect(await command({ local: true })).toBe("--role cloudnet --force-local");
+    expect(await command({ local: true, proxyPort: 44950 })).toBe("--role cloudnet --force-local");
+    expect(await command({ local: true, proxyPort: 25565 })).toBe("--role cloudnet --force-local --proxy-port 25565");
+    expect(await command({ local: false, proxyPort: 44950 })).toBe("--role cloudnet --proxy-port 44950");
+    expect(await command({})).toBe("--role cloudnet");
+    // A wish only: the node is marked once its runner proved to be there.
+    expect((await NodeModel.findOne({ name: "cn1" }).lean())?.local).toBeUndefined();
+    for (const body of [{ local: "true" }, { local: 1 }, { local: true, proxyPort: 45000 }]) {
+      expect((await add(f, f.users.admin, { name: "cn1", ...body })).status).toBe(400);
+    }
+  });
+
+  it("refuses the panel's own machine while a node has the place, in whichever network (#64)", async () => {
+    const { f, otherNode } = await twoNetworks();
+    await grantNodesManage(f.users.admin);
+    const { panelEngineId } = await import("@/lib/hosts");
+    await NodeModel.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(otherNode) },
+      {
+        $set: {
+          state: "active",
+          // Where no Docker says which it is, every mark counts.
+          local: {
+            engine: (await panelEngineId()) ?? "unknown",
+            hosts: ["local"],
+            proxyPort: 44950,
+            servicePorts: [44955, 45954],
+            memoryMaxMb: 4096,
+            at: new Date(),
+          },
+        },
+      },
+    );
+    const res = await add(f, f.users.admin, { name: "cn1", local: true });
+    expect(res.status).toBe(409);
+    expect((await res.json()).code).toBe("LOCAL_NODE_EXISTS");
+    expect(await NodeModel.countDocuments()).toBe(1);
+    // On a machine of its own it can be added.
+    expect((await add(f, f.users.admin, { name: "cn1" })).status).toBe(201);
+    const list = async (key: string, user: string) =>
+      (await callRoute(nodesRoute.GET, { method: "GET", user, params: { key } })).json();
+    expect(await list(f.key, f.users.admin)).toMatchObject({ localPlace: "taken", nodes: [{ name: "cn1", local: false }] });
+    // Its own network's members see the mark, not what it may use there.
+    const own = await list("other", f.users.outsider);
+    expect(own.nodes).toEqual([expect.objectContaining({ name: "other-node", local: true })]);
+    expect(JSON.stringify(own)).not.toMatch(/memoryMaxMb|44950|unknown/);
+    await NodeModel.updateOne({ _id: otherNode }, { $set: { state: "revoked" } });
+    expect((await list(f.key, f.users.admin)).localPlace).toBe("free");
+    expect((await list("other", f.users.outsider)).nodes[0].local).toBe(false);
+  });
+
   it("refuses a bad name and a body that is no object with 400", async () => {
     const f = await networkFixture();
     await grantNodesManage(f.users.admin);
@@ -201,9 +260,10 @@ describe("the nodes of a network", () => {
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");
     const body = await res.json();
-    expect(Object.keys(body.nodes[0]).sort()).toEqual(["cloudnetVersion", "id", "name", "online", "state"]);
-    expect(body.nodes[0]).toMatchObject({ name: "cn1", state: "active", online: true });
+    expect(Object.keys(body.nodes[0]).sort()).toEqual(["cloudnetVersion", "id", "local", "name", "online", "state"]);
+    expect(body.nodes[0]).toMatchObject({ name: "cn1", state: "active", online: true, local: false });
     expect(body.canManage).toBe(false);
+    expect(body).not.toHaveProperty("localPlace");
     expect(body.setup).toEqual({ ready: true });
   });
 

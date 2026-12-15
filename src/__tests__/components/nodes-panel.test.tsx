@@ -524,6 +524,20 @@ describe("a CloudNet node in the list", () => {
     expect(within(rows[1]).getByRole("button", { name: /Settings berlin/ })).toBeTruthy();
   });
 
+  it("is marked when it runs on the panel's machine, with its ports and its memory (#64)", () => {
+    const here = { ...CN_NODE, local: { proxyPort: 44950, servicePorts: [44955, 45954] as [number, number], memoryMaxMb: 4096 } };
+    const { unmount } = render(<NodesPanel initialLocal={LOCAL} initialNodes={[here]} setup={{ ready: true }} />);
+    const row = screen.getAllByTestId("node-row").at(-1)!;
+    expect(within(row).getByText("On the panel's machine")).toBeTruthy();
+    expect(within(row).getByText("Proxy on port 44950, services on 44955 to 45954, at most 4 GB of memory")).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Revoke lobby" }));
+    expect(within(screen.getByRole("dialog")).getByText(/--role cloudnet --uninstall/)).toBeTruthy();
+    expect(calls.filter((c) => c.endsWith("/ports"))).toEqual([]);
+    unmount();
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[{ ...CN_NODE, local: null }]} setup={{ ready: true }} />);
+    expect(screen.queryByText("On the panel's machine")).toBeNull();
+  });
+
   it("asks before it restarts CloudNet, then orders the restart", async () => {
     routes[`POST /api/nodes/${CN_NODE.id}/cloudnet/restart`] = () => ({ status: 200, body: { state: "restarting" } });
     render(<NodesPanel initialLocal={LOCAL} initialNodes={[CN_NODE]} setup={{ ready: true }} />);
@@ -680,6 +694,23 @@ describe("removing a CloudNet node", () => {
     await waitFor(() => expect(screen.getByText(/A CloudNet node is taken off its machine by hand for now/)).toBeTruthy());
     expect(screen.getByText(/CloudNet keeps running there, and the ports opened from the panel stay open/)).toBeTruthy();
     expect(screen.queryByText(/--uninstall/)).toBeNull();
+  });
+
+  it("shows the uninstall of the one on the panel's machine, in words of its own (#64)", async () => {
+    const base = `/api/nodes/${CN_NODE.id}/remove`;
+    const here = { ...CN_NODE, local: { proxyPort: 44950, servicePorts: [44955, 45954] as [number, number], memoryMaxMb: 4096 } };
+    routes[`GET ${base}`] = () => ({ status: 200, body: { servers: 0, backups: 0 } });
+    routes[`POST ${base}`] = () => ({
+      status: 200,
+      body: { servers: 0, backups: 0, uninstall: "x --role cloudnet --uninstall", purge: "x --role cloudnet --uninstall --purge" },
+    });
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[here]} setup={{ ready: true }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Remove lobby" }));
+    const confirm = within(screen.getByRole("dialog")).getByRole("button", { name: "Remove" }) as HTMLButtonElement;
+    await waitFor(() => expect(confirm.disabled).toBe(false));
+    fireEvent.click(confirm);
+    await waitFor(() => expect(screen.getByText("Uninstall CloudNet and its runner; CloudNet's own folder stays")).toBeTruthy());
+    expect(screen.queryByText(/server containers/)).toBeNull();
   });
 
   it("says before removal that CloudNet keeps running and lists the ports opened from the panel, to close first (S-M5)", async () => {

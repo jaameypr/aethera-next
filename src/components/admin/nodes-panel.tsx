@@ -36,8 +36,10 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { HardeningBadge } from "./hardening-badge";
+import { LocalNodeBadge } from "./local-node-badge";
 import { PageHeader } from "@/components/layout/page-header";
 import { useLocale } from "@/context/locale-context";
+import { formatBytes } from "@/lib/formatters";
 import { cn, copyToClipboard } from "@/lib/utils";
 import type { TFunction } from "@/lib/i18n/index";
 import type { FirewallState } from "@/host/types";
@@ -113,6 +115,8 @@ export interface NodeView {
   cloudnetVersion?: string | null;
   /** Whether it hardens its servers' containers, as its runner said last; null: its runner did not say. */
   serverHardening?: boolean | null;
+  /** The CloudNet node on the panel's own machine (#64): its ports and its memory there. */
+  local?: { proxyPort: number; servicePorts: [number, number]; memoryMaxMb: number } | null;
 }
 
 /** Whether a node runs CloudNet (no servers of the panel, no router, no runner image). */
@@ -662,6 +666,7 @@ export function NodesPanel({
                   <StatusBadge variant="default" hideDot>
                     {isCloudnet(node) ? t("admin.nodes.role.cloudnet") : t("admin.nodes.role.servers")}
                   </StatusBadge>
+                  {node.local && <LocalNodeBadge />}
                   {stateBadge(node, t)}
                   <RunnerBadge node={node} t={t} />
                   {node.state === "active" && !isCloudnet(node) && (
@@ -679,6 +684,16 @@ export function NodesPanel({
                     {node.cloudnetVersion && t("admin.nodes.cloudnet.version", { version: node.cloudnetVersion })}
                     {node.cloudnetVersion && node.network && " · "}
                     {node.network && t("admin.nodes.cloudnet.network", { name: node.network.name })}
+                  </p>
+                )}
+                {node.local && (
+                  <p className="text-xs text-muted-foreground">
+                    {t("nodes.local.figures", {
+                      proxy: node.local.proxyPort,
+                      from: node.local.servicePorts[0],
+                      to: node.local.servicePorts[1],
+                      memory: formatBytes(node.local.memoryMaxMb * 1024 * 1024, 1),
+                    })}
                   </p>
                 )}
                 {node.keyFingerprint && (
@@ -867,7 +882,9 @@ export function NodesPanel({
               {t("admin.nodes.revokeServers", { count: String(revoking?.serverCount ?? 0) })}
             </p>
           )}
-          {revoking && isCloudnet(revoking) ? (
+          {revoking?.local ? (
+            <p className="text-sm text-muted-foreground">{t("nodes.local.leaves")}</p>
+          ) : revoking && isCloudnet(revoking) ? (
             <CloudnetResidue node={revoking} />
           ) : (
             <p className="text-sm text-muted-foreground">{t("admin.nodes.revokeMoves")}</p>

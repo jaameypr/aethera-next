@@ -599,6 +599,7 @@ export const en = {
           WRONG_ROLE: "This is not a CloudNet node.",
           OPEN_OUTSIDE_PANEL:
             "This port is already open outside the panel: someone opened it in ufw by hand. The panel leaves it as it is; close it in ufw if you want to manage it here.",
+          FIREWALL_NOT_OURS: "This node is on the panel's own machine. Its firewall is yours: open or close the port there yourself.",
           BUSY: "Port changes for this node are still under way. Try again in a moment.",
         },
         retry: "Try again",
@@ -2540,6 +2541,13 @@ export const en = {
       NODE_REVOKED: "{actor} revoked node {node}",
       NODE_CHANGED: "{actor} changed the settings of node {node}",
       NODE_ENROLL_REFUSED: "A runner was refused as node {node}",
+      NODE_ADDED_LOCAL: "{actor} added node {node} on the panel's machine",
+      NODE_ENROLL_REFUSED_LOCAL_PROOF:
+        "A runner was refused as node {node}: it said it is on the panel's machine, and could not prove it",
+      NODE_ENROLL_REFUSED_LOCAL_TAKEN:
+        "A runner was refused as node {node}: a CloudNet node runs on the panel's machine already",
+      NODE_ENROLL_REFUSED_LOCAL_PORTS:
+        "A runner was refused as node {node}: port {port} on the panel's machine is in use by a server or the router",
       NODE_UPDATED: "{actor} updated the runner of node {node} from {from} to {to}",
       NODE_UPDATED_FAILED: "{actor} tried to update the runner of node {node} from {from}: the update failed",
       NODE_UPDATED_BY_HAND: "The runner of node {node} was updated on the node from {from} to {to}",
@@ -2890,6 +2898,41 @@ export const en = {
       failed: "The command could not be sent.",
       failedCode: "The command could not be sent ({code}).",
       network: "The panel did not answer. The command may have been sent: check the output before you send it again.",
+    },
+  },
+  nodes: {
+    local: {
+      badge: "On the panel's machine",
+      badgeTitle: "This CloudNet node runs on the same machine as the panel, walled off from it and with a limit on its memory.",
+      switch: "On the panel's machine",
+      switchHint: "For a panel with no second machine. CloudNet then runs next to the panel and its servers.",
+      taken: "A CloudNet node runs on the panel's machine already. There can be one.",
+      runIt: "Run the command yourself on the machine the panel runs on: the panel installs nothing there on its own.",
+      mayUse:
+        "CloudNet gets a share of the memory and the ports {from} to {to} and the proxy's. The install shows both and asks you before it changes anything.",
+      cannotReach:
+        "CloudNet cannot get at the panel, its database, its files, Docker or your other servers. The disk is shared: watch its free space.",
+      portHint: "The proxy listens here for the panel's router, not for players from outside.",
+      portRule: "A port from 1024 to 65535, none of 1410, 2812 and 51820, and none from {from} to {to}.",
+      rootWarning:
+        "The install runs as root on the panel's machine and sets up CloudNet next to the panel. CloudNet runs plugins: only add ones you trust.",
+      exists: "A CloudNet node runs on the panel's machine already. Remove it first, or add this one on another machine.",
+      figures: "Proxy on port {proxy}, services on {from} to {to}, at most {memory} of memory",
+      leaves:
+        "CloudNet keeps running on the panel's machine until you uninstall it there: run the install script with --role cloudnet --uninstall.",
+      uninstall: "Uninstall CloudNet and its runner; CloudNet's own folder stays",
+      purge: "Uninstall, and delete CloudNet's folder with its services and worlds as well",
+      ports: {
+        description: "The ports {name} uses on the panel's machine.",
+        notOurs:
+          "The panel does not touch this machine's firewall. You do not need to open any of these ports: players come in through the panel's router.",
+        proxy: "Kept for the proxy",
+        services: "Kept for the services",
+        address: "The router reaches the proxy at {address}.",
+        noAddress: "Docker has no bridge network on this machine, so the panel's router cannot reach the proxy.",
+        outside:
+          "CloudNet also listens on {ports}, outside its ports. One of your servers may need one of them. Keep the ports of your tasks between {from} and {to}.",
+      },
     },
   },
 } as const;
