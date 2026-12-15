@@ -140,8 +140,18 @@ export const de = {
       },
       sharedFolders: "Server mit demselben Ordnernamen",
       sharedFoldersDesc:
-        "Diese Server eines Hosts haben denselben Ordnernamen, aus der Zeit, bevor das Panel das verhindert hat. Es wurde nichts umbenannt. Verschiebe oder lösche alle bis auf einen; ab seinem nächsten Start hält das Panel diesen Namen eindeutig.",
+        "Diese Server eines Hosts haben denselben Ordnernamen, aus der Zeit, bevor das Panel das verhindert hat. Sie nutzen also einen Ordner und eine Welt: Geschrieben hat sie der, der zuletzt lief. Es wurde nichts umbenannt.",
+      sharedFoldersKeep: "Stoppe sie alle und behalte dann den Server, dessen Welt der Ordner enthält.",
+      sharedFoldersOthers:
+        "Erstelle für jeden anderen einen neuen Server mit einem anderen Bezeichner, stelle dort eines seiner Backups wieder her, wenn du seine Welt brauchst, und lösche dann den alten. Das Löschen eines Servers entfernt seinen Eintrag, nicht den Ordner und nicht seine Backups. Ab seinem nächsten Start hält das Panel den Namen eindeutig.",
+      sharedFoldersNoMove:
+        "Verschiebe keinen von ihnen auf einen anderen Host: Die Verschiebung nimmt den Ordner mit, und die Server, die bleiben, verlieren ihre Welt.",
+      sharedFoldersRunning: "läuft gerade: nutzt den Ordner",
       sharedFoldersOn: "auf {host}",
+      keylessServers: "Server ohne ihren Ordnerschlüssel",
+      keylessServersDesc:
+        "Eine Verschiebung hat diese Server auf ihren Host gebracht, während ein anderer Server ihren Ordnerschlüssel hielt. Solange ein Server seinen Schlüssel nicht hat, hält das Panel keinen anderen Server von seinem Ordnernamen fern. Starte das Panel neu: Bei seinem Start bekommt jeder Server den Schlüssel, der zu ihm passt.",
+      keylessServersHeldBy: "Sein Schlüssel liegt bei {server}",
     },
     users: {
       title: "Benutzer",

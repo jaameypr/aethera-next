@@ -137,8 +137,18 @@ export const en = {
       },
       sharedFolders: "Servers that share a folder name",
       sharedFoldersDesc:
-        "These servers of one host have the same folder name, from before the panel refused that. Nothing was renamed. Move or delete all but one of each; from its next start the panel keeps that name unique.",
+        "These servers of one host have the same folder name, from before the panel refused that, so they use one folder and one world: the one that ran last wrote it. Nothing was renamed.",
+      sharedFoldersKeep: "Stop them all, then keep the server whose world the folder holds.",
+      sharedFoldersOthers:
+        "For each of the others, create a new server with another identifier, restore one of its backups there if you need its world, then delete the old one. Deleting a server removes its record, not the folder and not its backups. From its next start the panel keeps the name unique.",
+      sharedFoldersNoMove:
+        "Do not move one of them to another host: the move takes the folder with it, and the servers that stay lose their world.",
+      sharedFoldersRunning: "runs now: uses the folder",
       sharedFoldersOn: "on {host}",
+      keylessServers: "Servers without their folder key",
+      keylessServersDesc:
+        "A move put these servers on their host while another server held their folder key. Until a server has its key, the panel does not keep another server from its folder name. Restart the panel: at its start every server gets the key that fits it.",
+      keylessServersHeldBy: "Its key is held by {server}",
     },
     users: {
       title: "Users",

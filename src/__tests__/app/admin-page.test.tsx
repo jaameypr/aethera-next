@@ -18,7 +18,8 @@ const nodes = vi.hoisted(() => ({
   listNodes: vi.fn(async () => [{ id: "n1", name: "berlin", state: "active", online: true, capacity: null, serverCount: 1 }]),
   localHostRow: vi.fn(async () => ({ id: "local", capacity: null, serverCount: 2 })),
 }));
-const sharedFolderNames = vi.hoisted(() => vi.fn(async () => []));
+const sharedFolderNames = vi.hoisted(() => vi.fn(async (): Promise<unknown[]> => []));
+const serversWithoutFolderKey = vi.hoisted(() => vi.fn(async (): Promise<unknown[]> => []));
 const getMaintenanceNotice = vi.hoisted(() => vi.fn(() => null));
 
 vi.mock("next/navigation", () => ({
@@ -33,7 +34,7 @@ vi.mock("@/lib/services/user.service", () => ({
 vi.mock("@/lib/services/role.service", () => ({ listAllRoles: async () => [] }));
 vi.mock("@/lib/hosts", () => ({ getLocalHost: () => host, LOCAL_HOST_ID: "local" }));
 vi.mock("@/lib/nodes/node.service", () => nodes);
-vi.mock("@/lib/services/server-folders.service", () => ({ sharedFolderNames }));
+vi.mock("@/lib/services/server-folders.service", () => ({ sharedFolderNames, serversWithoutFolderKey }));
 vi.mock("@/lib/services/maintenance", () => ({ getMaintenanceNotice }));
 vi.mock("@/lib/i18n/server", () => ({ getServerT: async () => ({ t: (key: string) => key }) }));
 vi.mock("@/components/layout/page-header", () => ({ PageHeader: () => null }));
@@ -86,6 +87,7 @@ describe("Admin → System", () => {
     expect(host.containers.list).not.toHaveBeenCalled();
     expect(nodes.listNodes).not.toHaveBeenCalled();
     expect(sharedFolderNames).not.toHaveBeenCalled();
+    expect(serversWithoutFolderKey).not.toHaveBeenCalled();
     expect(JSON.stringify(props)).not.toContain("secret-container");
   });
 
@@ -125,6 +127,49 @@ describe("Admin → System", () => {
       if (before === undefined) delete process.env.AETHERA_SERVER_HARDENING;
       else process.env.AETHERA_SERVER_HARDENING = before;
     }
+  });
+
+  it("gives a system admin the servers that share a folder name and those without their key, each with its page", async () => {
+    user.permissions = allow("admin.system");
+    sharedFolderNames.mockResolvedValueOnce([
+      {
+        host: "n1",
+        folder: "a-b-c",
+        servers: [
+          { id: "s1", name: "One", projectKey: "a", identifier: "b-c", running: true },
+          { id: "s2", name: "Two", projectKey: "a-b", identifier: "c", running: false },
+        ],
+      },
+    ]);
+    serversWithoutFolderKey.mockResolvedValueOnce([
+      {
+        host: "local",
+        folder: "p-x",
+        server: { id: "s3", name: "Three", projectKey: "p", identifier: "x", running: false },
+        heldBy: { projectKey: "q", identifier: "y" },
+      },
+    ]);
+
+    const props = await dashboardProps();
+
+    expect(props.sharedFolders).toEqual([
+      {
+        hostName: "berlin",
+        folder: "a-b-c",
+        servers: [
+          { name: "One", label: "a/b-c", href: "/projects/a/servers/s1", running: true },
+          { name: "Two", label: "a-b/c", href: "/projects/a-b/servers/s2", running: false },
+        ],
+      },
+    ]);
+    expect(props.keylessServers).toEqual([
+      {
+        hostName: null,
+        folder: "p-x",
+        server: { name: "Three", label: "p/x", href: "/projects/p/servers/s3", running: false },
+        heldBy: "q/y",
+      },
+    ]);
   });
 
   it("shows the system and the routing card to an admin who has both", async () => {
