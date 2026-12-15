@@ -11,6 +11,7 @@ import {
   JAVA_PACKAGES,
   NODE_JAVA_PACKAGE,
 } from "./cloudnet-pins";
+import { CLOUDNET_FILES_FUNCTIONS } from "./install-cloudnet-files";
 
 /**
  * The install script's CloudNet part (`--role cloudnet`): one command turns a
@@ -33,6 +34,9 @@ import {
  *   cn_undo, which takes away what the steps made, puts ufw's files back as
  *   they were once ufw is off, and says what it could not undo.
  *
+ * - cn_files_units and cn_files_add (install-cloudnet-files.ts) are the
+ *   files helper and the backups' folder, at the install and for a node from
+ *   before there were any.
  * - cn_update (--role cloudnet --update) replaces the runner of a CloudNet
  *   node with this panel's, by hand; cn_update_undo puts the one before
  *   back. The panel orders the same of the node (host/cloudnet/update.ts),
@@ -189,6 +193,7 @@ cn_leftovers() {
   cn_left=
   for cn_path in "$CN_ETC" "$CN_STATE" "$CN_HELPER_STATE" "$CN_DIR" "$CN_BIN/aethera-runner" \\
     "$UNIT_DIR/cloudnet.service" "$UNIT_DIR/aethera-runner.service" \\
+    "$UNIT_DIR/aethera-cloudnet-files.socket" "$UNIT_DIR/aethera-cloudnet-files@.service" "$CN_BACKUPS" \\
     "$UNIT_DIR/aethera-cloudnet-helper.socket" "$UNIT_DIR/aethera-cloudnet-helper@.service"; do
     if [ -e "$cn_path" ] || [ -L "$cn_path" ]; then cn_left="$cn_left, $cn_path"; fi
   done
@@ -587,6 +592,7 @@ cn_unit() {
   cat > "$UNIT_DIR/$1" && chmod 0644 "$UNIT_DIR/$1" || fail "$CN_FAILED"
 }
 
+${CLOUDNET_FILES_FUNCTIONS}
 cn_install() {
   umask 022
 
@@ -731,7 +737,7 @@ LockPersonality=yes
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallArchitectures=native
-InaccessiblePaths=-/var/run/docker.sock -$DOCKER_SOCKET -$CN_STATE
+InaccessiblePaths=-/var/run/docker.sock -$DOCKER_SOCKET -$CN_STATE -$CN_BACKUPS
 
 [Install]
 WantedBy=multi-user.target
@@ -757,7 +763,7 @@ UMask=0077
 MemoryMax=256M
 NoNewPrivileges=yes
 ProtectSystem=strict
-ReadWritePaths=$CN_STATE
+ReadWritePaths=$CN_STATE -$CN_BACKUPS
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
@@ -825,7 +831,10 @@ CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_READ_SEARCH
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 SystemCallArchitectures=native
 AETHERA_UNIT
+  cn_files_units
   systemctl daemon-reload || fail "$CN_FAILED"
+  systemctl enable --now aethera-cloudnet-files.socket >/dev/null 2>&1 ||
+    fail "The files helper's socket did not start (journalctl -u aethera-cloudnet-files.socket). $CN_FAILED"
   systemctl enable --now cloudnet.service aethera-cloudnet-helper.socket >/dev/null 2>&1 ||
     fail "CloudNet did not start (journalctl -a -u cloudnet). $CN_FAILED"
   say "CloudNet starts for the first time and fetches its libraries (up to 5 minutes)..."
@@ -905,7 +914,11 @@ cn_undo() {
   for cn_unit_name in aethera-runner.service cloudnet.service aethera-cloudnet-helper.socket; do
     systemctl disable --now "$cn_unit_name" >/dev/null 2>&1
   done
-  systemctl stop 'aethera-cloudnet-helper@*.service' >/dev/null 2>&1
+  systemctl disable --now aethera-cloudnet-files.socket >/dev/null 2>&1
+  systemctl stop 'aethera-cloudnet-helper@*.service' 'aethera-cloudnet-files@*.service' >/dev/null 2>&1
+  rm -f "$UNIT_DIR/aethera-cloudnet-files.socket" "$UNIT_DIR/aethera-cloudnet-files@.service"
+  # Nothing is in it: the install found no such folder (cn_check), and this node took no order yet.
+  rm -rf "$CN_BACKUPS"
   rm -f "$UNIT_DIR/aethera-runner.service" "$UNIT_DIR/cloudnet.service" \\
     "$UNIT_DIR/aethera-cloudnet-helper.socket" "$UNIT_DIR/aethera-cloudnet-helper@.service"
   systemctl daemon-reload >/dev/null 2>&1
@@ -969,6 +982,10 @@ cn_update() {
   [ -f "$CN_BIN/aethera-runner" ] && [ ! -L "$CN_BIN/aethera-runner" ] && [ -d "$CN_HELPER_STATE" ] ||
     fail "The runner of this CloudNet node is not as the install left it ($CN_BIN/aethera-runner, $CN_HELPER_STATE). $CN_FAILED"
   if [ "$(sha256sum "$CN_BIN/aethera-runner" | cut -d' ' -f1)" = "$CN_RUNNER_SHA256" ]; then
+    if cn_files_missing; then
+      cn_files_update
+      return 0
+    fi
     say "The runner is this panel's already ($CN_RUNNER_VERSION): nothing to update."
     return 0
   fi
@@ -983,6 +1000,9 @@ cn_update() {
   say "Replacing the runner. CloudNet and its services keep running..."
   cn_stopped=1
   systemctl stop aethera-runner.service || fail "The runner did not stop. $CN_FAILED"
+  # What the new runner needs of the machine, where the node is from before
+  # it. The runner before runs with it too, should it come back.
+  cn_files_add
   # The runner before gets its second name first; the new one then takes the
   # first in one step.
   rm -f "$CN_BIN/aethera-runner.old" && ln "$CN_BIN/aethera-runner" "$CN_BIN/aethera-runner.old" || fail "$CN_FAILED"
