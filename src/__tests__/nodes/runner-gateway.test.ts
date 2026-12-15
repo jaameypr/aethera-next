@@ -780,6 +780,19 @@ describe("orders and sessions", () => {
     }
   });
 
+  it("lets only so many orders wait for a node that does not answer, and none of them for another", async () => {
+    const { nodeId } = await enrolled("node-a");
+    const { nodeId: other } = await enrolled("node-b");
+    const given = Array.from({ length: 257 }, () => outbox.sendOrder(nodeId, "node.version", {}, 60_000).then(() => "done", (err) => err.code));
+    expect(await given[256]).toBe("BUSY");
+    expect(outbox.pendingOrders(nodeId)).toHaveLength(256);
+    const last = outbox.sendOrder(other, "node.version", {}, 60_000).catch(() => {});
+    await vi.waitFor(() => expect(outbox.pendingOrders(other)).toHaveLength(1));
+    outbox.dropNode(nodeId, "test");
+    outbox.dropNode(other, "test");
+    await Promise.all([...given, last]);
+  });
+
   it("signs every order for the session that fetches it", async () => {
     const { key, nodeId, enrollment } = await enrolled();
     const token = await session(nodeId, key);
