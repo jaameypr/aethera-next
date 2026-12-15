@@ -100,7 +100,8 @@ export async function containerHoldsDroppedEnv(server: IServer, containerId: str
  * `server`: made from these settings (its stamp), hardened if its host hardens
  * now (AETHERA_SERVER_HARDENING: one made before it was turned on is made
  * anew, not started as it is), and holding no env key the panel now drops.
- * Null when it is gone.
+ * Never while a PROXY kind is to be turned off in its folder (proxyOff): only
+ * a deploy does that. Null when it is gone.
  */
 export async function isCurrentContainer(server: IServer, containerId: string): Promise<boolean | null> {
   const seen = await hostFor(server).containers.inspect(containerId);
@@ -109,7 +110,9 @@ export async function isCurrentContainer(server: IServer, containerId: string): 
 
   let wanted: string | undefined;
   try {
-    wanted = deployConfigFromDoc(server, fingerprintDataDir(server)).labels?.[CONFIG_LABEL];
+    const config = deployConfigFromDoc(server, fingerprintDataDir(server));
+    if (config.proxyOff) return false;
+    wanted = config.labels?.[CONFIG_LABEL];
   } catch {
     // What the panel would make cannot be told: not this one, then.
     return false;

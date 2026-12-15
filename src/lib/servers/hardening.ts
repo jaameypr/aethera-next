@@ -6,6 +6,7 @@ import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { serverEnvFromDoc } from "@/lib/docker/helpers";
 import { EnvKeysError } from "@/lib/api/errors";
 import { LOCAL_HOST_ID } from "@/lib/hosts";
+import { assertProxyKindKnown } from "@/lib/routing/proxy";
 import {
   AUTOPAUSE_HARDENED,
   AUTOPAUSE_HARDENED_TEXT,
@@ -77,5 +78,8 @@ export async function assertNoAutopauseWhenHardened(server: Partial<IServer>, ho
 export async function assertStartAllowed(serverId: string): Promise<void> {
   await connectDB();
   const server = await ServerModel.findById(serverId).lean<IServer>();
-  if (server) await assertNoAutopauseWhenHardened(server);
+  if (!server) return;
+  await assertNoAutopauseWhenHardened(server);
+  // The deploy refuses a PROXY kind it cannot tell too (#93): said now, before the 202 and before anything is stopped or backed up.
+  assertProxyKindKnown(server);
 }

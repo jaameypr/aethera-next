@@ -7,7 +7,7 @@ import { publishedPorts } from "@/host/rules/ports";
 import { CONFIG_LABEL, fingerprintConfig } from "./config-fingerprint";
 import { STOP_TIMEOUT_SECONDS } from "./lifecycle-ops";
 import { getDockerType } from "@/lib/config/server-types";
-import { routingEnv } from "@/lib/routing/proxy";
+import { proxyOffOf, routingEnv } from "@/lib/routing/proxy";
 import { GAME_USER_ENV, isServerEnvKey } from "./reserved-env";
 import type { ProxyKind } from "../db/models/server";
 
@@ -218,7 +218,7 @@ export function deployConfigFromDoc(
   config.labels = { ...config.labels, [CONFIG_LABEL]: fingerprintConfig(withoutGameUser(config)) };
 
   // What is to be turned off first is no part of the container: after the stamp.
-  const kindNow = server.route?.proxy && server.route.proxy !== "none" ? server.route.proxy : undefined;
-  if (server.proxySetUp && server.proxySetUp !== kindNow) config.proxyOff = server.proxySetUp;
+  const off = proxyOffOf(server);
+  if (off) config.proxyOff = off;
   return config;
 }

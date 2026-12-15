@@ -153,8 +153,10 @@ export async function register() {
     // Not awaited: a server a move had stopped is started again on its
     // source, which takes a while; the boot start leaves a moved server alone.
     // The moves are watched first (settled now, and whenever a node
-    // connects): ending the runs of "empty this host" waits for that same
-    // settling, and never holds up a node that connects meanwhile.
+    // connects). Ending the runs of "empty this host" settles the moves too:
+    // asked while that first pass runs, it waits for the pass after it
+    // (settleMoves), so the panel's start settles them twice. It never holds
+    // up a node that connects meanwhile.
     void (async () => {
       const { watchMoves } = await import("@/lib/services/server-move.service");
       watchMoves();

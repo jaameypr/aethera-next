@@ -54,6 +54,7 @@ Pack-driven servers resolve Minecraft version, loader, and loader version automa
 
 ### 📦 Mod & Content Management
 - **Additional mods** — add mods from Modrinth or CurseForge on top of any pack server; they are injected via `MODRINTH_PROJECTS` / `CURSEFORGE_FILES` on every start
+- **Mods of a server reached by hostname** — for Fabric and NeoForge the panel adds the mod that reads the router's PROXY header itself, and drops it from `MODRINTH_PROJECTS` if it is listed there too. It does not read a file given to the image with `@` (`MODRINTH_PROJECTS=@/path`): do not list that mod in such a file, or it is installed twice and the server does not start
 - **Exclude pack mods** — suppress specific mods bundled with a modpack without modifying the pack itself
 - **Plugins** — dedicated endpoint for Bukkit/Spigot/Paper plugin management
 - **Datapacks** — upload and manage vanilla datapacks per-world

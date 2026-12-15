@@ -61,7 +61,11 @@ export function drive(moveId: string): Promise<void> {
       } catch (err) {
         if (err instanceof Abandoned) return;
         const stop = await onFailure(moveId, err, me).catch((failure) => {
-          if (!(failure instanceof Abandoned)) console.error(`[move] ${moveId}: handling a failure failed:`, failure);
+          if (failure instanceof Abandoned) return true;
+          console.error(`[move] ${moveId}: handling a failure failed:`, failure);
+          // Ended by the settling (settleMoves): one before the switch fails
+          // there, never goes on (a stop it began may have been undone).
+          scheduleSettle();
           return true;
         });
         if (stop) return;
@@ -158,12 +162,19 @@ export async function switched(move: IServerMove): Promise<boolean> {
   return !!server && hostIdOf(server) === move.to;
 }
 
-/** A failure before the switch: the server is where it was, and runs again if it ran. */
+/**
+ * A failure before the switch: the server is where it was, and runs again if
+ * it ran. Its reason is written first: should the end not be written (the
+ * database away), the settling ends the move with it, as it never drives a
+ * move on that failed before the switch (settleMoves).
+ */
 export async function failBeforeSwitch(move: IServerMove, err: unknown): Promise<void> {
   const pending = new Set<MoveCleanup>(move.pending);
   const failure = failureOf(err);
+  await save(move, failureFields(failure));
   let error = failure.error;
   let notRestarted = false;
+  let notRestartedCode: string | undefined;
   if (reachable(move.to)) {
     await hostOf(move.to)
       .transfer.discardReceived(move._id.toString())
@@ -178,13 +189,22 @@ export async function failBeforeSwitch(move: IServerMove, err: unknown): Promise
     if (restarted.owed) pending.add("restartOnSource");
     if (restarted.error) {
       notRestarted = true;
+      notRestartedCode = restarted.code;
       error += ` (it could not be started again: ${restarted.error})`;
     }
   }
   await settleKeys(move.serverId, move._id);
   await save(
     move,
-    { state: "failed", ...failureFields(failure), error, notRestarted, pending: [...pending], finishedAt: new Date() },
+    {
+      state: "failed",
+      ...failureFields(failure),
+      error,
+      notRestarted,
+      ...(notRestartedCode ? { notRestartedCode } : {}),
+      pending: [...pending],
+      finishedAt: new Date(),
+    },
     { $unset: { waitingFor: 1 } },
   );
   if (!HOLDS_MARK.some((p) => pending.has(p))) await clearMark(move);

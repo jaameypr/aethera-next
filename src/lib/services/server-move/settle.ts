@@ -4,9 +4,9 @@ import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { ServerMoveModel, type IServerMove, type MoveCleanup } from "@/lib/db/models/server-move";
 import { onNodeConnected } from "@/lib/nodes/presence";
-import { unmark } from "@/lib/services/port-reservations";
+import { settleKeys, unmark } from "@/lib/services/port-reservations";
 import { moveTiming, ACTIVE, PRE_SWITCH, HOLDS_MARK, moves } from "./state";
-import { MoveError, moveFailure, messageOf } from "./failures";
+import { MoveError, moveFailure, messageOf, MOVE_FAILED } from "./failures";
 import { hostOf, reachable, hostRevoked, refOf } from "./hosts";
 import { clearMark, AWAITING, leftOn } from "./record";
 import { drive, switched, failBeforeSwitch } from "./drive";
@@ -59,11 +59,13 @@ async function runPending(move: IServerMove): Promise<void> {
   });
   await tryOn("removeCopies", move.to, () => removeCopies(move));
   let notRestarted = move.notRestarted ?? false;
+  let notRestartedCode = move.notRestartedCode;
   if (pending.has("restartOnSource") && !pending.has("removeTargetContainer") && reachable(move.from)) {
     const restarted = await restartOnSource(move);
     if (!restarted.owed) pending.delete("restartOnSource");
     if (restarted.error) {
       notRestarted = true;
+      notRestartedCode = restarted.code;
       console.warn(`[move] ${id}: the server could not be started again: ${restarted.error}`);
     }
   }
@@ -82,6 +84,9 @@ async function runPending(move: IServerMove): Promise<void> {
     aside = true;
   });
 
+  // The ports of the host it left go once no container of it may run there (see finishReturn).
+  await settleKeys(move.serverId, move._id, pending.has("removeTargetContainer") ? [move.to] : []);
+
   await ServerMoveModel.updateOne(
     { _id: move._id },
     {
@@ -90,6 +95,7 @@ async function runPending(move: IServerMove): Promise<void> {
         asideOnSource: aside,
         asideOnTarget,
         notRestarted,
+        ...(notRestartedCode ? { notRestartedCode } : {}),
         ...(leftBytes !== undefined ? { leftBytes } : {}),
       },
     },
@@ -142,13 +148,22 @@ async function settleAll(): Promise<boolean> {
     if (taken.matchedCount === 0) continue;
     const mine = (await ServerMoveModel.findById(move._id))!;
     const interrupted = move.driver !== s.driver;
+    // Before the switch a move fails that a restart cut, and one of this
+    // process whose failure began (its reason is written first) and was not
+    // written to its end. That one is never driven on: the failure may have
+    // started the server on its source again, and a copy of a running server
+    // would follow. One of this process without a reason is only between its
+    // record and its first drive (beginMove), or retries a step: driven.
     if (
-      interrupted &&
+      (interrupted || !!mine.error) &&
       mine.state === "moving" &&
       (PRE_SWITCH.includes(mine.step) || (mine.step === "switching" && !(await switched(mine))))
     ) {
+      const reason = interrupted
+        ? moveFailure("The panel restarted during the move", "PANEL_RESTARTED")
+        : new MoveError(409, mine.error!, mine.errorCode ?? MOVE_FAILED, mine.errorParams ?? undefined);
       work.push(
-        failBeforeSwitch(mine, moveFailure("The panel restarted during the move", "PANEL_RESTARTED")).catch((err) =>
+        failBeforeSwitch(mine, reason).catch((err) =>
           console.error(`[move] ${id}: ending an interrupted move failed:`, err),
         ),
       );
