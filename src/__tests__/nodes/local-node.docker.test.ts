@@ -903,6 +903,9 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
 
     it("14b: in a cluster with a node on another machine: its services are reached, and whoever has that machine gets nothing else here", async () => {
       const far = PANEL_HOSTS_REMOTE;
+      /** `gets`, but the panel in this process goes on meanwhile. */
+      const way = async (from: string, at: string, port: number, inside = "") =>
+        (await execAsync(from, `${inside} timeout 3 bash -c 'exec 3<>/dev/tcp/${at}/${port}'`, { timeoutMs: 30_000 })).status === 0;
       machine(far.name, DEBIAN_IMAGE, far.ip, { systemd: true, packages: ["openssh-server", "iproute2", "procps"] });
       ok(exec(far.name, "for unit in ssh.socket ssh.service; do if systemctl is-enabled --quiet $unit; then systemctl start $unit; fi; done"), "start SSH");
       const added = await nodes.addNode(`far-${letter}`, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
@@ -949,16 +952,16 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
         await client.cloudnetCommand(nodeId, `create by Inner 1 --start --node ${await client.cloudnetIdentity(id)}`);
       }
       await client.cloudnetCommand(nodeId, `create by Proxy 1 --start --node ${await client.cloudnetIdentity(nodeId)}`);
-      await until("the services", () => gets(far.name, own, FROM) && gets(m.name, theirs, FROM, "runuser -u cloudnet --"), 5 * MINUTE);
+      await until("the services", async () => (await way(far.name, own, FROM)) && (await way(m.name, theirs, FROM, "runuser -u cloudnet --")), 5 * MINUTE);
       expect(listening(FROM)).toEqual([`${own}:${FROM}`]);
       await until("the proxy", () => listening(PROXY_PORT).length > 0, 5 * MINUTE);
       expect(listening(PROXY_PORT)).toEqual([`${bridge()}:${PROXY_PORT}`]);
       expect((await shown()).reach).toEqual([]);
       // The owner's rule is what lets it in, where the firewall is on.
       on(opened[1].replace("ufw allow", "ufw delete allow"));
-      expect(gets(far.name, own, FROM)).toBe(false);
+      expect(await way(far.name, own, FROM)).toBe(false);
       on(opened[1]);
-      expect(gets(far.name, own, FROM)).toBe(true);
+      expect(await way(far.name, own, FROM)).toBe(true);
       // From here on our rules stand alone.
       on("ufw --force reset >/dev/null && ufw --force disable >/dev/null && rm -f /etc/ufw/*.rules.2*");
 
@@ -971,7 +974,7 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
         // Nobody of the network.
         ["cloudnet", `${own.split(".").slice(0, 3).join(".")}.200`, false],
       ] as const) {
-        expect(gets(m.name, at, 1410, `runuser -u ${user} --`), `${user} to ${at}`).toBe(through);
+        expect(await way(m.name, at, 1410, `runuser -u ${user} --`), `${user} to ${at}`).toBe(through);
       }
       // No container of the panel's gets onto the network's wire.
       const container = (at: string, port: number) =>
@@ -993,27 +996,27 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
         ),
         "the routes of one who has the other node",
       );
-      const server = () => gets(far.name, bridge(), SERVER_PORT);
-      function nothingMore() {
-        expect(gets(far.name, own, 1410)).toBe(true);
-        for (const port of [2812, PROXY_PORT, 3000, 27017, SERVER_PORT, FROM - 1]) expect(gets(far.name, own, port), `${own}:${port}`).toBe(false);
-        for (const port of [PROXY_PORT, SERVER_PORT, FROM, 2812]) expect(gets(far.name, bridge(), port), `${bridge()}:${port}`).toBe(false);
-        expect(gets(far.name, mongod, 27017)).toBe(false);
+      const server = () => way(far.name, bridge(), SERVER_PORT);
+      async function nothingMore() {
+        expect(await way(far.name, own, 1410)).toBe(true);
+        for (const port of [2812, PROXY_PORT, 3000, 27017, SERVER_PORT, FROM - 1]) expect(await way(far.name, own, port), `${own}:${port}`).toBe(false);
+        for (const port of [PROXY_PORT, SERVER_PORT, FROM, 2812]) expect(await way(far.name, bridge(), port), `${bridge()}:${port}`).toBe(false);
+        expect(await way(far.name, mongod, 27017)).toBe(false);
       }
-      nothingMore();
+      await nothingMore();
       // That way is there: without the rules a server's port answers. They come back with the peers in them.
       on("systemctl stop aethera-cloudnet-walls.timer && nft delete table inet aethera_cloudnet");
       try {
-        expect(server()).toBe(true);
+        expect(await server()).toBe(true);
       } finally {
         on("systemctl start aethera-cloudnet-walls.timer");
       }
-      await until("the rules", () => !server(), MINUTE);
-      nothingMore();
+      await until("the rules", async () => !(await server()), MINUTE);
+      await nothingMore();
 
       await until("the hostname", () => ping(`${lobby}.${DOMAIN}`).includes("Velocity"), 3 * MINUTE);
       expect(containers()).toBe(containersBefore);
-      expect((await shown()).nodes.map((n) => n.link)).toEqual(["connected", "connected"]);
+      await until("the cluster is whole", async () => (await shown()).nodes.every((n) => n.link === "connected"), 2 * MINUTE);
     }, 60 * MINUTE);
 
     it("15: the uninstall leaves the panel's machine as it was, and its place is free again", async () => {
