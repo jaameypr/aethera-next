@@ -1,10 +1,12 @@
-import { describe, it, expect, beforeAll, vi } from "vitest";
+import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import mongoose from "mongoose";
 import { callRoute, makeUser, networkFixture, setUpNetworkDb } from "./fixture";
 
 // Deleting an account (#57): one that owns a network stays, since nobody
 // could take the network over (its key stays taken, its node runs on); one
 // that is a member leaves its networks.
+
+const ACTOR = "65f000000000000000000001";
 
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
 vi.mock("@/lib/auth/guards", async (importOriginal) => ({
@@ -28,6 +30,18 @@ beforeAll(async () => {
   networks = await import("@/lib/networks/network.service");
   NetworkModel = (await import("@/lib/db/models/network")).NetworkModel;
   UserModel = (await import("@/lib/db/models/user")).UserModel;
+});
+
+// Who deletes through the actions: an account that exists, and holds what the deleted ones do.
+beforeEach(async () => {
+  await UserModel.create({
+    _id: ACTOR,
+    username: "actor",
+    email: "actor@test.com",
+    passwordHash: "x",
+    roles: [],
+    permissions: [{ name: "*", allow: true }],
+  });
 });
 
 const there = async (id: string) => !!(await UserModel.exists({ _id: id }));
@@ -78,7 +92,7 @@ describe("an id that is none", () => {
     const f = await networkFixture();
     const before = await UserModel.countDocuments();
     await expect(users.deleteUser(id as string)).rejects.toMatchObject({ statusCode: 400 });
-    await expect(actions.deleteUserAction(id as string)).rejects.toMatchObject({ statusCode: 400 });
+    await expect(actions.deleteUserAction(id as string)).rejects.toThrow("Invalid user id");
     expect(await UserModel.countDocuments()).toBe(before);
     expect(await memberIds(f.id)).toHaveLength(3);
   });
