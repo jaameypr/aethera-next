@@ -3021,4 +3021,30 @@ export const de = {
         "Das wäre ein Befehl für CloudNet selbst, nicht für diesen Service. Befehle für CloudNet gehören in den Konsolen-Tab des Netzwerks.",
     },
   },
+  networkTemplates: {
+    // Was der Dateimanager für jede Quelle sagt, die nicht der Ordner eines Docker-Servers ist.
+    manager: {
+      newFile: "Neue Datei",
+      newFolder: "Neuer Ordner",
+      newFileHere: "Neue Datei hier",
+      newFolderHere: "Neuer Ordner hier",
+      newIn: "Im Ordner {folder}.",
+      newAtTop: "Ganz oben.",
+      name: "Name",
+      make: "Anlegen",
+      badName: "Ein Name ist ein Teil ohne / oder \\ und nicht . oder ..",
+      nameTaken: "Es gibt schon einen Eintrag mit diesem Namen.",
+      makeFailed: "Das konnte nicht angelegt werden.",
+      notText: "Diese Datei ist kein reiner Text und wird hier nicht geöffnet. Lade sie stattdessen herunter.",
+      searchOpened: "Gesucht wird nur in Ordnern, die du geöffnet hast.",
+      clearSearch: "Suche leeren",
+      emptyFolder: "Leer",
+      deleteEntry: "{path} löschen",
+      changedTitle: "Die Datei wurde geändert",
+      changedText:
+        "Jemand hat {path} gespeichert, nachdem du sie geöffnet hast. Deine Fassung wurde deshalb nicht gespeichert. Lade die andere Fassung und verliere deine Änderungen, oder überschreibe sie mit deiner.",
+      changedLoad: "Andere Fassung laden",
+      changedOverwrite: "Mit meiner überschreiben",
+    },
+  },
 } satisfies TranslationDict;

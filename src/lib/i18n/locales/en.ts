@@ -3003,6 +3003,32 @@ export const en = {
         "This would be a command for CloudNet itself, not for this service. CloudNet's commands belong into the Console tab of the network.",
     },
   },
+  networkTemplates: {
+    // What the file manager says for every source that is not a Docker server's folder.
+    manager: {
+      newFile: "New file",
+      newFolder: "New folder",
+      newFileHere: "New file here",
+      newFolderHere: "New folder here",
+      newIn: "In the folder {folder}.",
+      newAtTop: "At the top.",
+      name: "Name",
+      make: "Create",
+      badName: "A name is one part without / or \\, and not . or ..",
+      nameTaken: "There is already an entry with this name.",
+      makeFailed: "It could not be created.",
+      notText: "This file is not plain text, so it is not opened here. Download it instead.",
+      searchOpened: "Only folders you have opened are searched.",
+      clearSearch: "Clear search",
+      emptyFolder: "Empty",
+      deleteEntry: "Delete {path}",
+      changedTitle: "The file has changed",
+      changedText:
+        "Someone else saved {path} after you opened it, so yours was not saved. Load their version and lose your changes, or overwrite it with yours.",
+      changedLoad: "Load their version",
+      changedOverwrite: "Overwrite with mine",
+    },
+  },
 } as const;
 
 type StringifyValues<T> = T extends string
