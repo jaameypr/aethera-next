@@ -1,7 +1,7 @@
 import type { TFunction } from "@/lib/i18n/index";
-import { uploadTo, type UploadPlace } from "@/lib/utils/server-upload";
-import { UploadError } from "@/lib/utils/upload-chunked";
+import type { UploadPlace } from "@/lib/utils/server-upload";
 import { FileChangedError, FileNotOpenedError, type FileEntry, type FileSource } from "@/components/files/file-source";
+import { uploadFile } from "@/components/files/upload-file";
 import { templateErrorText, templateUploadText } from "./template-error-text";
 
 export interface TemplateAt {
@@ -42,13 +42,15 @@ export async function templateDownload(at: TemplateAt, t: TFunction, path?: stri
  *
  * `reads` counts up to have the manager read the files anew: a template may
  * change under an open page. `onListed` hears how many files have names the
- * panel cannot open, or why the list did not come.
+ * panel cannot open, or why the list did not come, `onChanged` that something
+ * was changed here.
  */
 export function templateFileSource(
   at: TemplateAt,
   t: TFunction,
   reads: number,
   onListed: (found: { leftOut: number; problem: string | null }) => void,
+  onChanged: () => void,
 ): FileSource {
   const files = (query?: Record<string, string>) => templateUrl(at, "files", query);
 
@@ -74,6 +76,7 @@ export function templateFileSource(
       listsByFolder: false,
     },
     rowsAtOnce: 300,
+    folderDropHint: t("networkTemplates.folderDropHint"),
     folderDelete: { ask: (path) => t("networkTemplates.folderDeleteAsk", { path }), done: t("networkTemplates.folderDeleted") },
 
     async list() {
@@ -100,29 +103,25 @@ export function templateFileSource(
 
     async write(path, content, seen) {
       const res = await send("PUT", { path, content, ...(seen !== undefined ? { seen } : {}) });
+      onChanged();
       return (await res.json()) as { version: string };
     },
 
     async remove(path, isDirectory) {
       await ask(files({ path, kind: isDirectory ? "folder" : "file" }), { method: "DELETE" });
+      onChanged();
     },
 
     async makeFolder(path) {
       await send("POST", { folder: path });
+      onChanged();
     },
 
-    async upload(path, file, { signal, onProgress, onAccepted, onFinishing }) {
-      try {
-        await uploadTo(templateUploadPlace(at), file, "template-file", { path }, {
-          signal,
-          onProgress: (p) => onProgress(p.percent),
-          onJobAccepted: onAccepted,
-          onFinishing: (job) => onFinishing(Math.round(job.progress ?? 0)),
-        });
-      } catch (err) {
-        if (err instanceof UploadError && err.kind === "cancelled") throw err;
-        throw new Error(templateUploadText(err, t, t("networkTemplates.errors.generic")));
-      }
+    async upload(path, file, options) {
+      await uploadFile(templateUploadPlace(at), file, "template-file", path, options, (err) =>
+        templateUploadText(err, t, t("networkTemplates.errors.generic")),
+      );
+      onChanged();
     },
 
     async download(path) {

@@ -1,13 +1,24 @@
 import type { OverviewMachine, OverviewNetwork, Overview } from "./overview";
+import type { Tone } from "./picture";
 import { countText, servicesText, whenText, type Words } from "./texts";
 
 const K = "networkDiagram.overview";
+
+export const CONNECTION_TONES: Record<OverviewMachine["connection"], Tone> = {
+  connected: "running",
+  unserved: "inRound",
+  silent: "inRound",
+  away: "away",
+  waiting: "starting",
+};
 
 /** What a machine's runner connection is like. */
 export function connectionWords(machine: OverviewMachine, { t, locale }: Words): string {
   switch (machine.connection) {
     case "connected":
       return t("networkDiagram.connected");
+    case "silent":
+      return t(`${K}.silent`);
     case "unserved":
       return t(`${K}.unserved`);
     case "waiting":
@@ -19,10 +30,13 @@ export function connectionWords(machine: OverviewMachine, { t, locale }: Words):
   }
 }
 
+/** A number that may be the last that was known: then it says so. */
+const maybeOld = (text: string, old: boolean, t: Words["t"]) => (old ? t(`${K}.lastKnown`, { what: text }) : text);
+
 /** How many run on it; empty when nobody knows. */
 export function countWords(machine: OverviewMachine | Overview["local"], { t }: Words): string {
   if (machine.servers === null) return "";
-  if ("cloudnet" in machine && machine.cloudnet) return servicesText(machine.servers, t);
+  if ("cloudnet" in machine && machine.cloudnet) return maybeOld(servicesText(machine.servers, t), machine.old, t);
   return machine.servers === 1 ? t(`${K}.serversOne`) : t(`${K}.serversMany`, { count: machine.servers });
 }
 
@@ -39,5 +53,5 @@ export function machineLine(machine: OverviewMachine, words: Words): string {
 export function networkLine(network: OverviewNetwork, { t }: Words): string {
   const count = network.machines.length;
   const nodes = count === 0 ? t(`${K}.nodesNone`) : count === 1 ? t(`${K}.nodesOne`) : t(`${K}.nodesMany`, { count });
-  return network.players === null ? nodes : `${nodes} · ${countText(network.players, t)}`;
+  return network.players === null ? nodes : `${nodes} · ${maybeOld(countText(network.players, t), network.old, t)}`;
 }

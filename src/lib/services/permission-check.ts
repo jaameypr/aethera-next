@@ -35,12 +35,17 @@ export async function rolesInOrder(names?: string[]): Promise<RoleRecord[]> {
     .lean<RoleRecord[]>();
 }
 
-/** The permissions `userId` holds, or null when there is no such user, or their account is disabled. */
-export async function heldPermissions(userId: string): Promise<HeldPermissions | null> {
+/**
+ * The permissions `userId` holds, or null when there is no such user, or their
+ * account is disabled. For a session, with the `epoch` its token carries: null
+ * also once it is over (see auth/account).
+ */
+export async function heldPermissions(userId: string, epoch?: number): Promise<HeldPermissions | null> {
   await connectDB();
 
-  const user = await UserModel.findById(userId).select("roles permissions enabled").lean();
+  const user = await UserModel.findById(userId).select("roles permissions enabled sessionEpoch").lean();
   if (!user || user.enabled === false) return null;
+  if (epoch !== undefined && epoch !== (user.sessionEpoch ?? 0)) return null;
 
   const roles = await rolesInOrder(user.roles ?? []);
   return {

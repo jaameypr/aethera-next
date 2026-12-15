@@ -15,6 +15,7 @@ export const CLOUDNET_FILES_FUNCTIONS = `# ── The files and backups of stati
 # The backups: the runner's alone, outside CloudNet's folder, and beside the
 # runner's own, so that an uninstall takes its key and they stay.
 CN_BACKUPS=/var/lib/aethera/cloudnet-backups
+CN_FILES_SOCKET=/run/aethera-cloudnet-files.sock
 
 # The folder of the backups and the files helper's two units.
 cn_files_units() {
@@ -24,7 +25,7 @@ cn_files_units() {
 Description=Aethera CloudNet files helper socket
 
 [Socket]
-ListenStream=/run/aethera-cloudnet-files.sock
+ListenStream=$CN_FILES_SOCKET
 SocketUser=root
 SocketGroup=aethera-runner
 SocketMode=0660

@@ -283,7 +283,7 @@ describe("enrolling", () => {
 describe("the channel", () => {
   it("refuses to run when the runner is not enrolled, before it sets anything up", async () => {
     const orders = vi.fn();
-    await expect(runChannel({ stateDir: dir, orders, log: () => {} })).rejects.toThrow(/not enrolled/);
+    await expect(runChannel({ stateDir: dir, orders, takeOff: "take it off", log: () => {} })).rejects.toThrow(/not enrolled/);
     expect(orders).not.toHaveBeenCalled();
   });
 
@@ -310,6 +310,7 @@ describe("the channel", () => {
       throw new TypeError("fetch failed");
     };
     await runChannel({
+      takeOff: "take it off",
       stateDir: dir,
       fetch: panelFetch,
       signal: stop.signal,

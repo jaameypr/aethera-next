@@ -196,7 +196,8 @@ describe("adding a node to a network", () => {
     expect(JSON.stringify(own)).not.toMatch(/memoryMaxMb|44950|unknown/);
     await NodeModel.updateOne({ _id: otherNode }, { $set: { state: "revoked" } });
     expect((await list(f.key, f.users.admin)).localPlace).toBe("free");
-    expect((await list("other", f.users.outsider)).nodes[0].local).toBe(false);
+    // It is on that machine still, until it is removed.
+    expect((await list("other", f.users.outsider)).nodes[0].local).toBe(true);
   });
 
   it("refuses a bad name and a body that is no object with 400", async () => {

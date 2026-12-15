@@ -31,8 +31,9 @@ export const GET = withNetwork("network.node-console", async (req, { session, ac
   if (node.state !== "active") throw new HttpError(404, "Node not found", "NODE_NOT_FOUND");
 
   return guardedStream(req, {
-    userId: session.userId,
+    session,
     of: node.id,
+    networkId: access.id,
     check: async () => {
       try {
         return (await assertConsoleAccess(access, session.userId, node.id)).state === "active" ? null : "node";

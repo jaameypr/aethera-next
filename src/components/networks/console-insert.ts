@@ -5,19 +5,23 @@
  *
  * Where no console of that network is on the page, the command waits for the
  * next one, so that a page can put it there and then go to the console. It
- * is kept in this tab's memory, not in an address: a link could otherwise
+ * waits for that way only: who went elsewhere and comes to the console later
+ * does not find a command there they have long forgotten. It is kept in this tab's memory, not in an address: a link could otherwise
  * fill the console of whoever opens it.
  */
 type Taker = (command: string) => void;
 
 /** The consoles on the page, by the network's key; the newest last. */
 const takers = new Map<string, Taker[]>();
-let waiting: { networkKey: string; command: string } | null = null;
+let waiting: { networkKey: string; command: string; since: number } | null = null;
+
+/** How long a command waits for the console it is meant for. */
+export const INSERT_WAIT_MS = 30_000;
 
 /** Puts `command` into the console of the network; false: it waits for one. */
 export function insertIntoConsole(networkKey: string, command: string): boolean {
   const taker = takers.get(networkKey)?.at(-1);
-  waiting = taker ? null : { networkKey, command };
+  waiting = taker ? null : { networkKey, command, since: Date.now() };
   taker?.(command);
   return taker !== undefined;
 }
@@ -26,9 +30,9 @@ export function insertIntoConsole(networkKey: string, command: string): boolean 
 export function takeConsoleInserts(networkKey: string, taker: Taker): () => void {
   takers.set(networkKey, [...(takers.get(networkKey) ?? []), taker]);
   if (waiting) {
-    const { networkKey: meant, command } = waiting;
+    const { networkKey: meant, command, since } = waiting;
     waiting = null;
-    if (meant === networkKey) taker(command);
+    if (meant === networkKey && Math.abs(Date.now() - since) < INSERT_WAIT_MS) taker(command);
   }
   return () => {
     const left = (takers.get(networkKey) ?? []).filter((one) => one !== taker);

@@ -8,7 +8,7 @@ import { CLOUDNET_NODE_ID } from "./cloudnet";
  * node for it, and what the node answers.
  *
  * Each network with more than one node has a range of its own, a /24 out of
- * CLUSTER_BLOCK, and each node one address in it. A node takes no free-form
+ * CLUSTER_BLOCKS, and each node one address in it. A node takes no free-form
  * configuration: only its own address, the range, and a list of peers, each
  * a public key, a literal IP address with a port, and one address of the
  * range. The node's root helper makes WireGuard's configuration of it
@@ -18,8 +18,11 @@ import { CLOUDNET_NODE_ID } from "./cloudnet";
  * with the same rules, and the helper is the one that counts.
  */
 
-/** Every network's range is a /24 in here. */
-export const CLUSTER_BLOCK = "10.64.0.0/10";
+/**
+ * Every network's range is a /24 in one of these, the first that has one
+ * none of the machines uses: many a provider routes all of 10.0.0.0/8.
+ */
+export const CLUSTER_BLOCKS = ["10.64.0.0/10", "172.16.0.0/12", "192.168.0.0/16"] as const;
 export const CLUSTER_PREFIX = 24;
 /** Nodes in one cluster, at most: every one of them is a peer of every other. */
 export const CLUSTER_NODES_MAX = 16;
@@ -34,8 +37,8 @@ export const USED_RANGES_MAX = 128;
  * counts upwards. A node's root-owned config can name others.
  */
 export const SERVICE_PORTS: readonly [number, number] = [44955, 65535];
-/** A range a machine uses that is at least this small is never covered by a cluster's. */
-const USED_PREFIX_MIN = 16;
+/** A larger net than the largest private one is a default route, or one half of it, as some VPNs write theirs. */
+const USED_PREFIX_MIN = 8;
 
 /** A Curve25519 key in base64: 32 bytes, so the last character holds four bits. */
 export const WIREGUARD_KEY = /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/;
@@ -73,14 +76,22 @@ export function isIpv4(value: unknown): value is string {
   return typeof value === "string" && IPV4.test(value) && isIPv4(value);
 }
 
-/** Whether `value` is a range a network may have: a /24 in CLUSTER_BLOCK, written by its first address. */
+const inBlocks = (s: { first: number; last: number }) =>
+  CLUSTER_BLOCKS.some((one) => {
+    const block = span(one)!;
+    return s.first >= block.first && s.last <= block.last;
+  });
+
+/** Whether `value` is a range a network may have: a /24 in one of CLUSTER_BLOCKS, written by its first address. */
 export function isClusterRange(value: unknown): value is string {
   if (typeof value !== "string") return false;
   const s = span(value);
-  const block = span(CLUSTER_BLOCK)!;
-  return (
-    s !== null && s.prefix === CLUSTER_PREFIX && s.first >= block.first && s.last <= block.last && value === `${toAddress(s.first)}/24`
-  );
+  return s !== null && s.prefix === CLUSTER_PREFIX && inBlocks(s) && value === `${toAddress(s.first)}/24`;
+}
+
+/** Whether `value` can be a node's address in some network's range. */
+export function isClusterAddress(value: unknown): value is string {
+  return isIpv4(value) && inBlocks(span(`${value}/32`)!);
 }
 
 /** The address of host `n` (1 to 254) in `range`. */
@@ -99,12 +110,11 @@ export function inRange(address: string, range: string): boolean {
 }
 
 /**
- * Whether the range `range` would cover what a machine uses already (`used`:
- * the networks it is in or has a route to). A network larger than a /16
- * around it (a provider's 10.0.0.0/8) does not count: the cluster's /24 is
- * the closer route and takes 254 addresses of it, no more. So `used` also
- * names, as /32, each address in there the machine is known to talk to: one
- * of them in the range, and it is taken.
+ * Whether the range `range` shares an address with what a machine uses
+ * already (`used`: the networks it is in or has a route to, and addresses it
+ * talks to). However large that net is: the cluster's /24 would be the
+ * closer route, and take what goes to those addresses. Only a default route
+ * does not count, as it is no net of anyone's.
  */
 export function rangeTaken(range: string, used: readonly string[]): boolean {
   const s = span(range);
@@ -115,22 +125,23 @@ export function rangeTaken(range: string, used: readonly string[]): boolean {
   });
 }
 
-/** Whether `range` and any of `used` share an address, however large. */
-export function rangeTouches(range: string, used: readonly string[]): boolean {
-  const s = span(range);
-  if (!s) return true;
-  return used.some((one) => {
-    const u = span(one);
-    return u !== null && u.first <= s.last && u.last >= s.first;
-  });
+/** Those of `used` that can be in the way of a cluster's range, the largest net first. */
+export function usedOfBlocks(used: readonly string[]): string[] {
+  const prefix = (one: string) => Number(one.split("/")[1]);
+  return used.filter((one) => CLUSTER_BLOCKS.some((block) => rangeTaken(block, [one]))).sort((a, b) => prefix(a) - prefix(b));
 }
 
-/** Every range of CLUSTER_BLOCK: 16384 of them. */
-export function clusterRangeAt(index: number): string {
-  const block = span(CLUSTER_BLOCK)!;
-  return `${toAddress(block.first + index * 256)}/24`;
+/** The ranges of `block` that share no address with any of `used` (rangeTaken). */
+export function freeRanges(block: string, used: readonly string[]): string[] {
+  const { first, last } = span(block)!;
+  const taken = new Uint8Array((last - first + 1) / 256);
+  const indexOf = (n: number) => Math.max(0, Math.floor((n - first) / 256));
+  for (const one of used) {
+    const u = span(one);
+    if (u !== null && u.prefix >= USED_PREFIX_MIN && u.last >= first) taken.fill(1, indexOf(u.first), indexOf(u.last) + 1);
+  }
+  return [...taken].flatMap((is, i) => (is ? [] : [`${toAddress(first + i * 256)}/24`]));
 }
-export const CLUSTER_RANGES = 2 ** (CLUSTER_PREFIX - 10);
 
 // ---------------------------------------------------------------------------
 // Endpoints
@@ -204,7 +215,7 @@ function peer(value: unknown, range: string): WireguardPeer {
   const host = endpointHost(o.host);
   // Only its plain form: the helper compares endpoints as text.
   if (host === null || host !== o.host) fail("Not an address a peer is reached at");
-  if (rangeTouches(range, [`${host}/32`]) && isIpv4(host)) {
+  if (inRange(host, range)) {
     fail("A peer is not reached at an address of the network's own range");
   }
   return {
@@ -218,7 +229,7 @@ function peer(value: unknown, range: string): WireguardPeer {
 /** The peers of a node: nothing but these fields, each peer with one address of the range, and no more. */
 export function parseWireguardSpec(value: unknown): WireguardSpec {
   const o = object(value, ["address", "range", "peers"]);
-  if (!isClusterRange(o.range)) fail(`Not a range of a network: a /24 in ${CLUSTER_BLOCK}`);
+  if (!isClusterRange(o.range)) fail(`Not a range of a network: a /24 in ${CLUSTER_BLOCKS.join(" or ")}`);
   const range = o.range;
   const address = memberAddress(o.address, range);
   const peers = list(o.peers, CLUSTER_PEERS_MAX, "peers").map((one) => peer(one, range));
@@ -234,7 +245,7 @@ export type PeerName = Pick<WireguardPeer, "publicKey" | "address">;
 export function parsePeerNames(value: unknown): PeerName[] {
   return list(value, CLUSTER_PEERS_MAX, "peers").map((one): PeerName => {
     const o = object(one, ["publicKey", "address"]);
-    if (!isIpv4(o.address) || !rangeTouches(CLUSTER_BLOCK, [`${o.address}/32`])) fail("Not an address of a network's range");
+    if (!isClusterAddress(o.address)) fail("Not an address of a network's range");
     return { publicKey: key(o.publicKey), address: o.address };
   });
 }
@@ -263,7 +274,7 @@ function nodeId(value: unknown): string {
 function members(value: unknown, self: string | null): ClusterMember[] {
   const nodes = list(value, CLUSTER_PEERS_MAX, "nodes").map((one): ClusterMember => {
     const m = object(one, ["id", "address"]);
-    if (!isIpv4(m.address) || !rangeTouches(CLUSTER_BLOCK, [`${m.address}/32`])) fail("Not an address of a network's range");
+    if (!isClusterAddress(m.address)) fail("Not an address of a network's range");
     return { id: nodeId(m.id), address: m.address };
   });
   distinct(

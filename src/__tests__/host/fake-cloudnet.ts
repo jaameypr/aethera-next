@@ -49,6 +49,10 @@ export class FakeCloudnet {
   node = "Node-1";
   /** Makes no service from a configuration. */
   refuseConfiguration = false;
+  /** What a service was made from over REST, as it was sent. */
+  posted: unknown[] = [];
+  /** A plugin that switches a game mode's maintenance back on at once. */
+  stuckMaintenance = false;
   onCommand: (command: string) => void | Promise<void> = () => {};
   private ids = 0;
 
@@ -137,6 +141,11 @@ export class FakeCloudnet {
     return s.running ? 1 : 0;
   }
 
+  /** A service's configuration as CloudNet gives it, the fields included that may hold a secret. */
+  configuration(s: FakeService) {
+    return this.body(s).configuration;
+  }
+
   private body(s: FakeService) {
     return {
       lifeCycle: s.running ? "RUNNING" : "PREPARED",
@@ -144,6 +153,12 @@ export class FakeCloudnet {
       configuration: {
         staticService: s.static,
         autoDeleteOnStop: s.autoDelete,
+        environmentVariables: { DB_PASSWORD: "hunter2" },
+        includes: [{ url: "https://user:hunter2@example.org/a.jar", destination: "a.jar" }],
+        deployments: [],
+        // What it says of a service without any, and takes from nobody (asCloudnetTakesIt).
+        retryConfiguration: { maxRetries: 0, backoffStrategy: [], eventReceivers: {} } as { maxRetries: number } | null,
+        processConfig: { environment: s.environment, maxHeapMemorySize: 512, jvmOptions: ["-Dtoken=hunter2"], processParameters: ["nogui"] },
         serviceId: {
           taskName: s.task,
           nameSplitter: "-",
@@ -177,7 +192,7 @@ export class FakeCloudnet {
       const set = /^tasks task (\S+) set maintenance (true|false)$/.exec(line);
       const create = /^create by (\S+) 1 --id (\d+) --node (\S+)$/.exec(line);
       if (set) {
-        this.tasks.get(set[1])!.maintenance = set[2] === "true";
+        this.tasks.get(set[1])!.maintenance = this.stuckMaintenance || set[2] === "true";
         this.switched.push(`${set[1]} ${set[2]}`);
       } else if (create && create[3] === this.node && this.tasks.has(create[1])) {
         this.add(`${create[1]}-${create[2]}`, { running: false, autoDelete: true, node: create[3] });
@@ -185,8 +200,9 @@ export class FakeCloudnet {
       return answer(200, { lines: [] });
     }
     if (name === "create") {
-      const id = (c.body as ReturnType<FakeCloudnet["body"]>["configuration"]).serviceId;
-      if (this.refuseConfiguration) return answer(400);
+      this.posted.push(c.body);
+      const { serviceId: id, retryConfiguration: retries } = c.body as ReturnType<FakeCloudnet["body"]>["configuration"];
+      if (this.refuseConfiguration || retries?.maxRetries === 0) return answer(400);
       const made = this.add(`${id.taskName}-${id.taskServiceId}`, { running: false, autoDelete: true, node: id.nodeUniqueId });
       return answer(201, { state: "CREATED", creationId: "x", serviceInfo: this.body(made) });
     }

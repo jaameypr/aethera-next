@@ -112,7 +112,7 @@ describe("the create-network wizard", () => {
     render(<NetworkWizard canAddNode setup={READY} />);
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Lobby" } });
     fireEvent.change(screen.getByLabelText("Key"), { target: { value: "Not A Key" } });
-    expect(screen.getByText(/2 to 32 lower-case letters and digits/)).toBeTruthy();
+    expect(screen.getByText(/2 to 32 characters: lower-case letters, digits/)).toBeTruthy();
     expect((screen.getByRole("button", { name: "Create network" }) as HTMLButtonElement).disabled).toBe(true);
   });
 

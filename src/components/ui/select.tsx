@@ -40,7 +40,7 @@ const SelectContent = React.forwardRef<
       ref={ref}
       sideOffset={sideOffset}
       className={cn(
-        "glass-thick relative z-50 max-h-96 min-w-[8rem] origin-[var(--radix-select-content-transform-origin)] overflow-hidden rounded-lg text-popover-foreground data-[state=closed]:animate-out data-[state=open]:animate-in",
+        "glass-thick relative z-50 max-h-96 min-w-[8rem] max-w-[var(--radix-select-content-available-width)] origin-[var(--radix-select-content-transform-origin)] overflow-hidden rounded-lg text-popover-foreground data-[state=closed]:animate-out data-[state=open]:animate-in",
         className,
       )}
       position={position}
@@ -67,7 +67,7 @@ const SelectItem = React.forwardRef<
   <SelectPrimitive.Item
     ref={ref}
     className={cn(
-      "relative flex w-full cursor-pointer select-none items-center rounded-sm py-2 pl-8 pr-2.5 text-sm outline-none transition-colors duration-100 focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
+      "relative flex w-full cursor-pointer select-none items-center rounded-sm py-2 pl-8 pr-2.5 text-sm wrap-anywhere outline-none transition-colors duration-100 focus:bg-accent focus:text-accent-foreground data-[disabled]:pointer-events-none data-[disabled]:opacity-50",
       className,
     )}
     {...props}

@@ -8,6 +8,7 @@ import { onNodeConnected } from "@/lib/nodes/presence";
 import { canonicalId } from "./ids";
 import { listNodesOfNetwork } from "./network-nodes";
 import { isLocal, lastHeardOf, NOTHING_KNOWN, readNetwork, type Known } from "./network-state-read";
+import { isAway, playersOnline } from "./state-facts";
 import { EMPTY_NETWORK_STATE, type NetworkOverview, type NetworkServiceState, type NetworkState } from "./state-types";
 
 /**
@@ -38,6 +39,8 @@ interface Feed {
   known: Known;
   /** When the last read ended; 0 before the first. */
   readAt: number;
+  /** The panel changed something in the network since the last read began. */
+  changed: boolean;
   reading: Promise<void> | null;
   timer: ReturnType<typeof setTimeout> | null;
 }
@@ -53,7 +56,7 @@ function feeds(): Map<string, Feed> {
 function feedOf(id: string): Feed {
   let feed = feeds().get(id);
   if (!feed) {
-    feed = { listeners: new Set(), known: NOTHING_KNOWN, readAt: 0, reading: null, timer: null };
+    feed = { listeners: new Set(), known: NOTHING_KNOWN, readAt: 0, changed: false, reading: null, timer: null };
     feeds().set(id, feed);
   }
   return feed;
@@ -78,7 +81,7 @@ function plan(id: string, feed: Feed): void {
     feeds().delete(id);
     return;
   }
-  feed.timer = setTimeout(() => void read(id, feed), watched ? STATE_POLL_MS : STATE_SLOW_MS);
+  feed.timer = setTimeout(() => void read(id, feed), !watched ? STATE_SLOW_MS : feed.changed ? 0 : STATE_POLL_MS);
   feed.timer.unref?.();
 }
 
@@ -87,6 +90,7 @@ function read(id: string, feed: Feed): Promise<void> {
   feed.reading ??= (async () => {
     if (feed.timer) clearTimeout(feed.timer);
     feed.timer = null;
+    feed.changed = false;
     try {
       feed.known = await readNetwork(id, feed.known);
     } catch (err) {
@@ -101,7 +105,26 @@ function read(id: string, feed: Feed): Promise<void> {
   return feed.reading;
 }
 
-const isFresh = (feed: Feed) => Date.now() - feed.readAt < STATE_FRESH_MS;
+const isFresh = (feed: Feed) => !feed.changed && Date.now() - feed.readAt < STATE_FRESH_MS;
+
+/** A read that began after the last change: the one under way may have begun before it. */
+async function readNew(id: string, feed: Feed): Promise<void> {
+  await read(id, feed);
+  if (feed.changed) await read(id, feed);
+}
+
+/**
+ * The panel changed something in this network: what is known is no answer to
+ * whoever looks next, however new, and who watches it is told at once. Where
+ * nobody ever looked there is nothing to do.
+ */
+export function networkChanged(networkId: string): void {
+  const id = canonicalId(networkId);
+  const feed = id && feeds().get(id);
+  if (!feed) return;
+  feed.changed = true;
+  if (feed.listeners.size > 0) plan(id, feed);
+}
 
 /**
  * The newest state of a network: as it is known if that is a few seconds old
@@ -118,7 +141,7 @@ export async function getNetworkState(networkId: string): Promise<NetworkState> 
   const late = new Promise<true>((resolve) => {
     timer = setTimeout(() => resolve(true), STATE_WAIT_MS);
   });
-  const tooLate = await Promise.race([read(id, feed), late]);
+  const tooLate = await Promise.race([readNew(id, feed), late]);
   clearTimeout(timer);
   return tooLate ? { ...feed.known.state, problem: "TIMEOUT" } : feed.known.state;
 }
@@ -146,8 +169,9 @@ export function watchNetworkState(networkId: string, listener: (state: NetworkSt
  * The service of this network with this name, and the connected node to ask
  * about it: the one it runs on, or, while that one is away, another of its
  * cluster (which has none of its files). null: there is no such service.
- * While that cannot be known (no node is connected, or CloudNet does not
- * answer), it throws HOST_UNREACHABLE.
+ * While that cannot be known (no node is connected, CloudNet does not
+ * answer, or its node is away and the others list it no more), it throws
+ * HOST_UNREACHABLE.
  */
 export async function serviceOf(
   networkId: string,
@@ -160,7 +184,9 @@ export async function serviceOf(
   if (!service || connected.length === 0) {
     throw new HostError("HOST_UNREACHABLE", "No node of this network can say right now which services there are");
   }
-  return { service, nodeId: (connected.find((node) => node.id === service.nodeId) ?? connected[0]).id };
+  if (service.old) throw new HostError("HOST_UNREACHABLE", "The node of this service is away: nobody can say what it does");
+  const there = connected.filter((node) => node.cloudnetAlive !== false);
+  return { service, nodeId: (there.find((node) => node.id === service.nodeId) ?? there[0] ?? connected[0]).id };
 }
 
 /**
@@ -205,25 +231,24 @@ export async function getNetworksOverview(): Promise<NetworkOverview[]> {
         id,
         key,
         name,
-        players: known ? playerCount(known) : null,
-        nodes: rows.map((node) => ({
-          id: node.id,
-          name: node.name,
-          connected: node.online,
-          disconnectedSince: node.online ? null : (heard.get(node.id) ?? null),
-          local: isLocal(node),
-          services: known ? known.services.filter((service) => service.nodeId === node.id).length : null,
-        })),
+        players: known && playersOnline(known),
+        old: known?.stale ?? false,
+        nodes: rows.map((node) => {
+          const cloudnetAlive = known?.nodes.find((one) => one.id === node.id)?.cloudnetAlive ?? null;
+          return {
+            id: node.id,
+            name: node.name,
+            connected: node.online,
+            disconnectedSince: node.online ? null : (heard.get(node.id) ?? null),
+            cloudnetAlive,
+            local: isLocal(node),
+            services: known && known.services.filter((service) => service.nodeId === node.id).length,
+            old: known !== null && (known.stale || isAway({ connected: node.online, cloudnetAlive })),
+          };
+        }),
       };
     }),
   );
-}
-
-/** Online in the network: as many as are listed, or as its proxies count where the list is cut. */
-function playerCount(state: NetworkState): number | null {
-  if (!state.players) return null;
-  const proxies = state.services.filter((service) => service.kind === "proxy");
-  return Math.max(state.players.length, proxies.reduce((sum, proxy) => sum + (proxy.players ?? 0), 0));
 }
 
 /** Nothing more is asked, told or kept of a network that was deleted. */

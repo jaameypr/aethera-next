@@ -5,9 +5,9 @@ import { useLocale } from "@/context/locale-context";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import type { NetworkState } from "@/lib/networks/state-types";
-import { isOld, machineSubject, machinesOf, nodeOf, playersByWay, playersOnline, serviceSubject, taskSubject, tasksOf, type TaskView } from "./model";
+import { isAway, isOld, machineSubject, machinesOf, nodeOf, playersByWay, playersOnline, serviceSubject, taskSubject, tasksOf, type TaskView } from "./model";
 import type { Tone } from "./picture";
-import { connectionText, countText, fillText, loadText, phaseText, servicesText, taskText, toneOf, type Words } from "./texts";
+import { connectionText, countText, fillText, linkTexts, loadText, phaseText, servicesText, taskText, toneOf, type Words } from "./texts";
 
 /**
  * What both diagrams show, as plain lists (#58): the machines, then the
@@ -30,10 +30,11 @@ export function Dot({ tone }: { tone: Tone }) {
   return <span aria-hidden className={cn("inline-block h-2 w-2 shrink-0 rounded-full", DOT[tone])} />;
 }
 
-function Name({ id, onOpen, children }: { id: string; onOpen: (id: string) => void; children: ReactNode }) {
+function Name({ id, onOpen, children }: { id: string; onOpen: (id: string) => void; children: string }) {
   return (
     <button
       type="button"
+      title={children}
       onClick={() => onOpen(id)}
       className="focus-ring max-w-full cursor-pointer truncate rounded-sm text-left font-medium hover:underline"
     >
@@ -46,7 +47,7 @@ function Section({ title, count, children }: { title: string; count: string; chi
   return (
     <section className="space-y-2">
       <div className="flex flex-wrap items-baseline gap-x-3">
-        <h3 className="text-base font-semibold">{title}</h3>
+        <h2 className="text-base font-semibold">{title}</h2>
         <span className="text-sm text-muted-foreground">{count}</span>
       </div>
       {children}
@@ -56,6 +57,8 @@ function Section({ title, count, children }: { title: string; count: string; chi
 
 const ROWS = "material divide-y divide-border overflow-hidden rounded-xl";
 const ROW = "flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2.5 text-sm";
+/** The dot stays with its name, also where a long one takes the whole line. */
+const NAMED = "flex min-w-0 max-w-full items-center gap-3";
 
 export function NetworkList({ state, onOpen }: { state: NetworkState; onOpen: (id: string) => void }) {
   const words = useLocale();
@@ -92,20 +95,27 @@ export function NetworkList({ state, onOpen }: { state: NetworkState; onOpen: (i
         <ul className={ROWS}>
           {machines.map((machine) => {
             const { node } = machine;
-            const away = node?.connected === false;
+            const away = node !== null && isAway(node);
             const load = node ? loadText(node, words) : null;
             return (
               <li key={machine.id} className={ROW}>
-                <Dot tone={node?.connected ? "running" : "away"} />
-                <Name id={machineSubject(machine.id)} onOpen={onOpen}>
-                  {machine.name}
-                </Name>
+                <span className={NAMED}>
+                  <Dot tone={node && !away ? "running" : "away"} />
+                  <Name id={machineSubject(machine.id)} onOpen={onOpen}>
+                    {machine.name}
+                  </Name>
+                </span>
                 {node?.local && <Badge variant="outline">{t(`${K}.local`)}</Badge>}
                 {node?.draining && <Badge variant="outline">{t(`${K}.draining`)}</Badge>}
                 <span className={away ? "text-warning" : "text-muted-foreground"}>
                   {node ? connectionText(node, words) : t(`${K}.unknownNode`)}
                 </span>
                 {load && <span className="text-muted-foreground">{load}</span>}
+                {node && linkTexts(node.id, state, t).map((text) => (
+                  <span key={text} className="break-words text-muted-foreground">
+                    {text}
+                  </span>
+                ))}
                 <span className="text-muted-foreground sm:ml-auto">{servicesText(machine.proxies.length + machine.servers.length, t)}</span>
               </li>
             );
@@ -140,11 +150,11 @@ function taskRows(task: TaskView, through: string[], state: NetworkState, words:
   return (
     <>
       <div className={cn(ROW, "bg-muted")}>
-        <h4 className="min-w-0">
+        <h3 className="min-w-0">
           <Name id={taskSubject(task.name)} onOpen={onOpen}>
             {task.name}
           </Name>
-        </h4>
+        </h3>
         <span className="text-muted-foreground">{taskText(task, t)}</span>
         {task.maintenance && <Badge variant="outline">{t(`${K}.maintenance`)}</Badge>}
         {task.players !== null && <span className="tabular-nums text-muted-foreground sm:ml-auto">{countText(task.players, t)}</span>}
@@ -158,15 +168,17 @@ function taskRows(task: TaskView, through: string[], state: NetworkState, words:
             const node = nodeOf(service, state);
             const fill = fillText(service);
             return (
-              <li key={service.name} className={cn(ROW, isOld(service, state) && "text-muted-foreground")}>
-                <Dot tone={node?.connected === false ? "away" : toneOf(service)} />
-                <Name id={serviceSubject(service.name)} onOpen={onOpen}>
-                  {service.name}
-                </Name>
+              <li key={service.name} className={cn(ROW, (service.letGo || isOld(service, state)) && "text-muted-foreground")}>
+                <span className={NAMED}>
+                  <Dot tone={service.old || (node && isAway(node)) ? "away" : toneOf(service)} />
+                  <Name id={serviceSubject(service.name)} onOpen={onOpen}>
+                    {service.name}
+                  </Name>
+                </span>
                 <span className="text-muted-foreground">{phaseText(service, state, t)}</span>
                 {fill && <span className="tabular-nums">{t(`${K}.playersFill`, { fill })}</span>}
                 <span className="text-muted-foreground sm:ml-auto">
-                  {node === null ? service.cloudnetNode : node.connected ? node.name : `${node.name}, ${connectionText(node, words)}`}
+                  {node === null ? service.cloudnetNode : isAway(node) ? `${node.name}, ${connectionText(node, words)}` : node.name}
                 </span>
               </li>
             );

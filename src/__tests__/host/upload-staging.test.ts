@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from "vitest";
 import os from "node:os";
 import path from "node:path";
 import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
@@ -193,16 +193,20 @@ describe("piece uploads", () => {
 
     // The whole declared size (100) is to come.
     free = 100 + margin - 1;
+    // Silenced to the end of the test: the second refusal below is logged as well.
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
     const refused = roomy.append(A, ID, 0, bytes(10), rec, limits);
     // A refusal as any other of the host's, named for the page that says it.
     await expect(refused).rejects.toMatchObject({ code: "REFUSED", reason: "NO_DISK_ROOM" });
     // How much the panel's disk holds is not the user's to know: the numbers go to the log.
     await expect(refused).rejects.toThrow(/^Not enough free space for this upload$/);
+    const figures = await refused.catch((err) => err);
+    expect(figures.room).toEqual({ unit: "bytes", needed: 100 + margin, free: 100 + margin - 1, promised: 0 });
+    expect(JSON.stringify(figures)).not.toMatch(/needed|room/);
     expect(warn).toHaveBeenCalledWith(
       expect.stringMatching(/Not enough free space for this upload: 257 MiB needed \(with room to spare\), 256 MiB free/),
     );
-    warn.mockRestore();
     expect(await readdir(dir)).toEqual([]);
     free = 100 + margin;
     expect(await roomy.append(A, ID, 0, bytes(10), rec, limits)).toBe(10);

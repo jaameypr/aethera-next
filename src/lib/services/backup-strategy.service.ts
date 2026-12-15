@@ -34,7 +34,9 @@ import {
   holdRestoreCopy,
   needsCopy,
   readInOrder,
+  RestoreSourceMoved,
   restoreSource,
+  stillTheSource,
 } from "@/lib/services/backup-copy";
 import { isInsideDir } from "@/lib/utils/backup-paths";
 import { SHARE_RUNNING, SHARE_RUNNING_CODE } from "@/lib/utils/backup-share";
@@ -716,6 +718,7 @@ export async function restoreBackupViaWorker(
   serverId: string,
   components: BackupComponent[],
   actorId: string,
+  attempt = 1,
 ): Promise<IAsyncJob> {
   await connectDB();
 
@@ -729,11 +732,22 @@ export async function restoreBackupViaWorker(
   // An archive is unpacked on the server's host; one kept elsewhere is copied
   // there first, in the job. Neither host may be away.
   assertHostReachable(found);
-  return restoreArchiveViaWorker(restoreSource(backup, found), serverId, components, actorId, {
-    ...(backup.sha256 ? { sha256: backup.sha256 } : {}),
-    // As its record names it (lower-case hex), whatever case it was asked with: looked up by it.
-    payload: { backupId: backup._id.toString() },
-  });
+  const source = restoreSource(backup, found);
+  try {
+    return await restoreArchiveViaWorker(source, serverId, components, actorId, {
+      ...(backup.sha256 ? { sha256: backup.sha256 } : {}),
+      // As its record names it (lower-case hex), whatever case it was asked with: looked up by it.
+      payload: { backupId: backup._id.toString() },
+      // Asked once the server is held: the record may have moved since it was read (the target's backups moved back).
+      stillTheSource: () => stillTheSource(backup._id, source, found),
+    });
+  } catch (err) {
+    // Moved in that moment: once more, from the record as it is now.
+    if (err instanceof RestoreSourceMoved && attempt < 3) {
+      return restoreBackupViaWorker(backupId, serverId, components, actorId, attempt + 1);
+    }
+    throw err;
+  }
 }
 
 /**
@@ -755,6 +769,8 @@ export async function restoreArchiveViaWorker(
   options: {
     sha256?: string;
     payload?: Record<string, unknown>;
+    /** Asked once the server is held: false when the archive is not where it was read from (RestoreSourceMoved). */
+    stillTheSource?: () => Promise<boolean>;
     afterCopy?: () => void;
     ended?: (done: boolean) => void | Promise<void>;
   } = {},
@@ -780,7 +796,12 @@ async function startRestore(
   serverId: string,
   components: BackupComponent[],
   actorId: string,
-  options: { sha256?: string; payload?: Record<string, unknown>; ended?: (done: boolean) => void | Promise<void> },
+  options: {
+    sha256?: string;
+    payload?: Record<string, unknown>;
+    stillTheSource?: () => Promise<boolean>;
+    ended?: (done: boolean) => void | Promise<void>;
+  },
   afterCopy: () => void,
 ): Promise<IAsyncJob> {
   await connectDB();
@@ -807,6 +828,8 @@ async function startRestore(
   try {
     server = await claimRestore(serverId);
     try {
+      // Held now: a record that moved since it was read is seen here (and one that moves from here on keeps its old copy).
+      if (options.stillTheSource && !(await options.stillTheSource())) throw new RestoreSourceMoved();
       job = await AsyncJobModel.create({
         type: "backup:restore",
         status: "pending",

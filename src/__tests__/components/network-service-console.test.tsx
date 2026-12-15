@@ -39,7 +39,7 @@ import { CONSOLE_COMMAND_MAX } from "@/host/protocol/cloudnet";
 import { networkPermissionsOf } from "@/lib/networks/permissions";
 
 const SURVIVAL: ServiceView = {
-  name: "Survival-1", task: "Survival", kind: "server", static: true, listed: true, uniqueId: "s1", phase: "running",
+  name: "Survival-1", task: "Survival", kind: "server", static: true, listed: true, old: false, uniqueId: "s1", phase: "running",
   node: { id: "n1", name: "cn1", connected: true }, players: 0, maxPlayers: 20, motd: null, startedAt: 1, cpuPercent: null,
   memory: null, port: 1, minServices: 0, stopping: null, autoDelete: false, next: null,
 };
@@ -223,7 +223,9 @@ describe("a command for a service", () => {
       [{ phase: "starting", startedAt: null }, {}, "It must run to take a command"],
       [{ listed: false, uniqueId: null, phase: "stopped", startedAt: null }, {}, "It must run to take a command"],
       [{}, { stale: true }, "Not available right now"],
-      [{ node: { id: "n1", name: "cn1", connected: false } }, {}, "Not available right now"],
+      [{ old: true, node: { id: "n1", name: "cn1", connected: false } }, {}, "Not available right now"],
+      // Its runner is there, CloudNet beside it is not.
+      [{ old: true }, {}, "Not available right now"],
     ] as const) {
       service = { ...SURVIVAL, ...over } as ServiceView;
       facts = { ...facts, stale: false, ...more };

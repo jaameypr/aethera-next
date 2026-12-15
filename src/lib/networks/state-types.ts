@@ -53,6 +53,32 @@ export interface NetworkServiceState {
    * restart it then: the files of a static one stay. null or missing: not known.
    */
   autoDelete?: boolean | null;
+  /**
+   * CloudNet lists it no more since its node is away (its runner, or
+   * CloudNet there): all of this is the last that was known of it. It goes
+   * when the node is back or removed, or when it is listed on another one.
+   */
+  old?: true;
+}
+
+/**
+ * Two nodes of the network's cluster (#63). connected: their CloudNets hear
+ * from each other. apart: they do not, though they should. joining: one of
+ * them is on its way in, and runs on its own until then. unknown: no node
+ * could be asked. A node that is in no cluster has none of these.
+ */
+export interface NetworkLink {
+  /** The panel's ids of the two. */
+  nodes: [string, string];
+  state: "connected" | "apart" | "joining" | "unknown";
+}
+
+/** A static service that CloudNet let go of when it stopped: the panel remembers it, as its files are still on its node. */
+export interface RememberedService {
+  name: string;
+  task: string;
+  /** The panel's id of the node it was last seen on; null when that is not known. */
+  nodeId: string | null;
 }
 
 export interface NetworkTaskState {
@@ -83,6 +109,12 @@ export interface NetworkNodeState {
   connected: boolean;
   /** Since when it is not connected (milliseconds since 1970). */
   disconnectedSince: number | null;
+  /**
+   * Whether its CloudNet runs and the others of its cluster hear from it: a
+   * runner can be connected beside a CloudNet that is down or cut off. null:
+   * nobody could say.
+   */
+  cloudnetAlive: boolean | null;
   /** On the panel's own machine (force mode, #64). */
   local: boolean;
   /** CloudNet starts nothing new on it. */
@@ -110,10 +142,16 @@ export interface NetworkState {
   /** Whether CloudNet's Bridge module answers: without it no players and no rounds. null: not known yet. */
   bridge: boolean | null;
   nodes: NetworkNodeState[];
+  /** Every two nodes of the cluster; empty while the network has none. */
+  links: NetworkLink[];
   tasks: NetworkTaskState[];
   services: NetworkServiceState[];
+  /** The static services that are not among `services`: stopped, and started again from here. While nothing was read (`readAt` null), nobody knows what they do. */
+  remembered: RememberedService[];
   /** null without the Bridge module. */
   players: NetworkPlayerState[] | null;
+  /** There are more players than `players` names: it has an end. */
+  playersCut: boolean;
 }
 
 /**
@@ -127,14 +165,20 @@ export interface NetworkOverview {
   key: string;
   name: string;
   players: number | null;
+  /** `players` is the last that was known: no node of the network answers. */
+  old: boolean;
   nodes: {
     id: string;
     name: string;
     /** false with no `disconnectedSince` for one whose install has not been run yet. */
     connected: boolean;
     disconnectedSince: number | null;
+    /** As in NetworkNodeState. */
+    cloudnetAlive: boolean | null;
     local: boolean;
     services: number | null;
+    /** `services` is the last that was known of it. */
+    old: boolean;
   }[];
 }
 
@@ -144,7 +188,10 @@ export const EMPTY_NETWORK_STATE: NetworkState = Object.freeze({
   problem: null,
   bridge: null,
   nodes: [],
+  links: [],
   tasks: [],
   services: [],
+  remembered: [],
   players: null,
+  playersCut: false,
 });

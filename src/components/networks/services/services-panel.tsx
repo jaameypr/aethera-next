@@ -47,10 +47,17 @@ export function NetworkServicesPanel({ networkKey, canChange }: { networkKey: st
   }
 
   const stale = failed || data.stale;
+  // While all of it is old, the notice above says why.
+  const away = stale ? [] : [...new Set(data.services.flatMap((s) => (s.old && s.node ? [s.node.name] : [])))];
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">{t("networkServices.subtitle")}</p>
       <StateNotice stale={data.stale} problem={data.problem} failed={failed} />
+      {away.length > 0 && (
+        <p role="status" className="break-words text-sm text-warning">
+          {t("networkServices.nodesOld", { nodes: away.join(", ") })}
+        </p>
+      )}
       {data.bridge === false && <p className="text-sm text-muted-foreground">{t("networkServices.noBridge")}</p>}
 
       {data.services.length === 0 && data.readAt !== null && (
@@ -87,10 +94,9 @@ function ServiceRow({
 }) {
   const { t } = useLocale();
   const Icon = service.kind === "proxy" ? Waypoints : Server;
-  const nodeAway = service.node !== null && !service.node.connected;
   const up = service.phase === "running" || service.phase === "inRound";
   return (
-    <Card data-testid="service-row" className={cn((stale || nodeAway) && "opacity-70")}>
+    <Card data-testid="service-row" className={cn((stale || service.old) && "border-dashed border-muted-foreground/50 bg-muted grayscale")}>
       <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-3 p-4">
         <span
           className={cn(
@@ -113,7 +119,7 @@ function ServiceRow({
               // A name the panel's addresses do not take: shown, but it has no page.
               <span className="min-w-0 break-all font-medium">{service.name}</span>
             )}
-            <PhaseBadge service={service} stale={stale} />
+            <PhaseBadge service={service} stale={stale || service.old} />
           </div>
           <p className="break-all text-sm text-muted-foreground">
             {t(service.static ? "networkServices.modeStatic" : "networkServices.modeRotating", { mode: service.task })}
@@ -131,7 +137,7 @@ function ServiceRow({
         </dl>
         {canChange && isServiceName(service.name) && (
           <div className="ml-auto">
-            <ServiceActions networkKey={networkKey} service={service} disabled={stale || nodeAway} compact onChanged={onChanged} />
+            <ServiceActions networkKey={networkKey} service={service} disabled={stale || service.old} compact onChanged={onChanged} />
           </div>
         )}
         {canChange && (

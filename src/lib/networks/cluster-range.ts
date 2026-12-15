@@ -3,12 +3,10 @@ import "server-only";
 import { randomInt } from "node:crypto";
 import mongoose from "mongoose";
 import {
+  CLUSTER_BLOCKS,
   CLUSTER_HOST_MAX,
-  CLUSTER_RANGES,
   clusterAddress,
-  clusterRangeAt,
-  rangeTaken,
-  rangeTouches,
+  freeRanges,
 } from "@/host/protocol/cluster";
 import { NetworkModel } from "@/lib/db/models/network";
 import { ClusterProblem } from "./cluster-nodes";
@@ -23,21 +21,32 @@ import { ClusterProblem } from "./cluster-nodes";
 
 const idOf = (id: string) => new mongoose.Types.ObjectId(id);
 
-/** How many ranges are looked at before the panel says there is none. */
-const TRIES = 200;
+/** What a node said its machine uses. */
+export interface Using {
+  name: string;
+  used: readonly string[];
+}
 
-/**
- * A range none of the machines use (`used`) and none of `refused` is.
- * Preferred is one that no net of theirs touches at all; the second half of
- * the tries takes one inside a net too large to avoid (rangeTaken).
- */
-export function pickRange(used: readonly string[], refused: ReadonlySet<string>, random = (max: number) => randomInt(max)): string {
-  for (let i = 0; i < TRIES; i++) {
-    const range = clusterRangeAt(random(CLUSTER_RANGES));
-    const no = i < TRIES / 2 ? rangeTouches(range, used) : rangeTaken(range, used);
-    if (!no && !refused.has(range)) return range;
+/** A range that shares no address with what any of the machines uses, and is none of `refused`; null for none. */
+function freeRange(nodes: readonly Using[], refused: ReadonlySet<string>, random: (max: number) => number): string | null {
+  const used = [...new Set(nodes.flatMap((node) => node.used))];
+  for (const block of CLUSTER_BLOCKS) {
+    const free = freeRanges(block, used).filter((range) => !refused.has(range));
+    if (free.length > 0) return free[random(free.length)];
   }
-  throw new ClusterProblem("CLUSTER_NO_RANGE", "No private address range is free on all of the network's machines");
+  return null;
+}
+
+/** The same, or CLUSTER_NO_RANGE with the nodes whose networks are in the way. */
+export function pickRange(nodes: readonly Using[], refused: ReadonlySet<string>, random = (max: number) => randomInt(max)): string {
+  const range = freeRange(nodes, refused, random);
+  if (range !== null) return range;
+  const isFree = (some: readonly Using[]) => freeRange(some, refused, () => 0) !== null;
+  // Those that leave none by themselves, or else those without which there would be one.
+  const alone = nodes.filter((node) => !isFree([node]));
+  const needed = nodes.filter((node) => isFree(nodes.filter((other) => other !== node)));
+  const names = (alone.length ? alone : needed.length ? needed : nodes).map((node) => node.name);
+  throw new ClusterProblem("CLUSTER_NO_RANGE", `The networks of these nodes' machines leave no private address range free: ${names.join(", ")}`, names);
 }
 
 /** The network's range, if it has one. */
@@ -47,10 +56,10 @@ export async function rangeOf(networkId: string): Promise<string | null> {
 }
 
 /** Gives the network a range of its own, in place of any it had, whose addresses start anew. */
-export async function claimRange(networkId: string, used: readonly string[], refused: ReadonlySet<string>): Promise<string> {
+export async function claimRange(networkId: string, nodes: readonly Using[], refused: ReadonlySet<string>): Promise<string> {
   const taken = new Set(refused);
   for (let i = 0; i < 10; i++) {
-    const range = pickRange(used, taken);
+    const range = pickRange(nodes, taken);
     try {
       await NetworkModel.updateOne({ _id: idOf(networkId) }, { $set: { "cluster.range": range, "cluster.nextHost": 1 } });
       return range;

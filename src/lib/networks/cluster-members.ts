@@ -2,13 +2,14 @@ import "server-only";
 
 import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
-import { isHostError } from "@/host/errors";
+import { isHostError, type HostErrorCode } from "@/host/errors";
 import type { ClusterConfigSpec, ClusterStatus } from "@/host/protocol/cluster";
 import { publicErrorMessage } from "@/lib/api/errors";
 import { NetworkModel } from "@/lib/db/models/network";
 import { nodeClusterStatus, setNodeClusterConfig, setNodeWireguard } from "@/lib/nodes/cloudnet.service";
 import { cloudnetRun, clusterSeenBy, forgetNodeAt, registerNode } from "./cluster-cloudnet";
 import { ClusterProblem, setNodeCluster, stillActive, wireguardFor, type ClusterNode } from "./cluster-nodes";
+import type { ClusterCode } from "./cluster-types";
 
 /** The steps more than one change of a cluster takes (#63). */
 
@@ -35,17 +36,22 @@ export async function until(ms: number, check: () => Promise<boolean>): Promise<
   }
 }
 
-/** Runs `work` for a node; what fails there names the node. A range the node does not take stays what it is. */
+/** Why a node did not do its part, where that says more than that it failed. */
+const CODE_OF: { [code in HostErrorCode]?: ClusterCode } = {
+  HOST_UNREACHABLE: "CLUSTER_NODE_OFFLINE",
+  BACKUP_BUSY: "CLUSTER_BACKUP_RUNS",
+  RANGE_TAKEN: "CLUSTER_RANGE_USED",
+};
+
+/** Runs `work` for a node; what fails there names the node. */
 export async function at<T>(node: Pick<ClusterNode, "name">, work: () => Promise<T>): Promise<T> {
   try {
     return await work();
   } catch (err) {
-    if (err instanceof ClusterProblem || (isHostError(err) && err.code === "RANGE_TAKEN")) throw err;
-    const away = isHostError(err) && err.code === "HOST_UNREACHABLE";
-    const backup = isHostError(err) && err.code === "BACKUP_BUSY";
+    if (err instanceof ClusterProblem) throw err;
     console.warn(`[networks] Node ${node.name} did not take its part of a cluster:`, err);
     throw new ClusterProblem(
-      away ? "CLUSTER_NODE_OFFLINE" : backup ? "CLUSTER_BACKUP_RUNS" : "CLUSTER_NODE_FAILED",
+      (isHostError(err) && CODE_OF[err.code]) || "CLUSTER_NODE_FAILED",
       `Node ${node.name}: ${publicErrorMessage(err)}`,
       [node.name],
     );

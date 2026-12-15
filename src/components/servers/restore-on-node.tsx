@@ -11,30 +11,46 @@ export interface RestoreOnNodeView {
   percent: number | null;
   message: string | null;
   at: string | null;
+  /** The progress is what its node says now, not the last the panel saw. */
+  live?: true;
   /** Whether its progress is said (only to who may see the server's backups). */
   detailed: boolean;
 }
 
 /** How often the page is asked again while the banner is shown: it goes once the node says the restore ended. */
 const REFRESH_MS = 15_000;
+/** The same while the node says how far the restore is. */
+const REFRESH_LIVE_MS = 5_000;
 
 /**
  * A restore into the server that its node may still run, which the panel
  * lost sight of (the node was away, or the panel restarted during it): the
- * server stays held back until the node says it has ended. The panel shows
- * the last progress it saw; it cannot follow the restore again until the
- * node can send it again. The page is asked again while it is shown, so the
- * banner goes (and the server may be started) once the restore was released.
+ * server stays held back until the node says it has ended. It shows how far
+ * the node says it is now, or the last the panel saw where the node cannot
+ * say (it is away, or its runner is an older one). The page is asked again
+ * while it is shown, so the banner goes (and the server may be started) once
+ * the restore was released.
  */
 export function RestoreOnNode({ restore, node }: { restore: RestoreOnNodeView; node: string }) {
   const { t, locale } = useLocale();
   const router = useRouter();
   useEffect(() => {
-    const timer = setInterval(() => router.refresh(), REFRESH_MS);
+    const timer = setInterval(() => router.refresh(), restore.live ? REFRESH_LIVE_MS : REFRESH_MS);
     return () => clearInterval(timer);
-  }, [router]);
+  }, [router, restore.live]);
   const time = (iso: string) =>
     new Date(iso).toLocaleString(locale === "de" ? "de-DE" : "en-GB", { dateStyle: "medium", timeStyle: "short" });
+  const progress = () => {
+    const message = restore.message ?? "";
+    if (restore.live) {
+      return restore.percent !== null
+        ? t("servers.restoreOnNode.now", { percent: restore.percent, message })
+        : t("servers.restoreOnNode.noneYet");
+    }
+    return restore.percent !== null && restore.at
+      ? t("servers.restoreOnNode.lastSeen", { percent: restore.percent, message, at: time(restore.at) })
+      : t("servers.restoreOnNode.noneSeen");
+  };
   return (
     <div
       role="status"
@@ -46,16 +62,23 @@ export function RestoreOnNode({ restore, node }: { restore: RestoreOnNodeView; n
         <p className="font-medium text-foreground">
           {t("servers.restoreOnNode.title", { node, since: time(restore.since) })}
         </p>
-        <p className="text-muted-foreground">{t("servers.restoreOnNode.desc")}</p>
+        <p className="text-muted-foreground">{t(restore.live ? "servers.restoreOnNode.descLive" : "servers.restoreOnNode.desc")}</p>
+        {restore.live && restore.percent !== null && (
+          <div
+            className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+            role="progressbar"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={restore.percent}
+            aria-label={t("servers.restoreOnNode.progressLabel")}
+          >
+            <div className="h-full bg-warning transition-[width]" style={{ width: `${restore.percent}%` }} />
+          </div>
+        )}
+        {/* Not read out each time it changes. */}
         {restore.detailed && (
-          <p className="text-xs text-muted-foreground">
-            {restore.percent !== null && restore.at
-              ? t("servers.restoreOnNode.lastSeen", {
-                  percent: restore.percent,
-                  message: restore.message ?? "",
-                  at: time(restore.at),
-                })
-              : t("servers.restoreOnNode.noneSeen")}
+          <p className="text-xs text-muted-foreground" aria-live="off">
+            {progress()}
           </p>
         )}
       </div>

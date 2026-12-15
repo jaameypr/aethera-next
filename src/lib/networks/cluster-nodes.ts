@@ -2,9 +2,10 @@ import "server-only";
 
 import mongoose from "mongoose";
 import {
-  CLUSTER_BLOCK,
+  CLUSTER_BLOCKS,
   endpointHost,
-  rangeTouches,
+  inRange,
+  rangeTaken,
   type WireguardPeer,
   type WireguardSpec,
 } from "@/host/protocol/cluster";
@@ -54,12 +55,22 @@ type NodeDoc = Pick<
   "_id" | "name" | "state" | "lastSeenAt" | "seenAddress" | "wireguardEndpoint" | "cluster" | "enrolledAt" | "local"
 >;
 
-/** Where the others reach the node's WireGuard: what an admin set, or else where it called the panel from. */
-function endpointOf(doc: NodeDoc): ClusterEndpoint | null {
+/**
+ * Where the others reach the node's WireGuard: what an admin set, or else
+ * where it called the panel from. The second is a hint, no more: it is what
+ * the proxy in front of the panel says of the call, and one that passes
+ * X-Forwarded-For on lets a node name any address. Nothing is let in for it:
+ * at a wrong one, WireGuard finds nobody with the node's key. It could only
+ * be in the way of another node that has the address, and there it gives way
+ * (checkEndpoints). A node on the panel's own machine calls from inside it,
+ * where no other machine gets.
+ */
+function endpointOf(doc: NodeDoc, onPanelMachine: boolean): ClusterEndpoint | null {
   if (doc.wireguardEndpoint) {
     const host = endpointHost(doc.wireguardEndpoint.host);
     return host === null ? null : { host, port: doc.wireguardEndpoint.port, set: true };
   }
+  if (onPanelMachine) return null;
   // An IPv4 caller of an IPv6 socket.
   const seen = endpointHost(doc.seenAddress?.replace(/^::ffff:(?=\d+\.)/i, ""));
   return seen === null ? null : { host: seen, port: WIREGUARD_PORT, set: false };
@@ -74,8 +85,7 @@ function toNode(doc: NodeDoc, engine: string | null): ClusterNode {
     state: doc.state,
     online: doc.state === "active" && isOnline(id, doc.lastSeenAt),
     local: local ? { servicePorts: [local.servicePorts[0], local.servicePorts[1]] } : null,
-    // It calls the panel from inside the machine, at an address no other one gets to.
-    endpoint: local && !doc.wireguardEndpoint ? null : endpointOf(doc),
+    endpoint: endpointOf(doc, !!local),
     cluster: doc.cluster
       ? {
           state: doc.cluster.state,
@@ -104,7 +114,7 @@ export async function clusterNodesOf(networkId: string): Promise<ClusterNode[]> 
 }
 
 /** In the cluster, or on its way out of it: the others have it as a peer and an entry. */
-export function isMember(node: ClusterNode): boolean {
+export function isMember(node: Pick<ClusterNode, "cluster">): boolean {
   return node.cluster !== null && node.cluster.state !== "joining";
 }
 
@@ -156,36 +166,60 @@ export function wireguardFor(node: ClusterNode, others: ClusterNode[], range: st
 }
 
 /**
- * Whether the endpoints can work: each one known, no two the same (two
- * machines behind one address look so until each has a port of its own),
- * and none inside the clusters' own block.
+ * Whether the endpoints can work: each one known, and no two the same (two
+ * machines behind one address look so until each has a port of its own). Of
+ * two, the one that only called from there is named, and not the one for
+ * which an admin set it; or else not the one that was in the cluster first.
  */
 export function checkEndpoints(nodes: ClusterNode[]): void {
   const unknown = nodes.filter((n) => !n.endpoint).map((n) => n.name);
   if (unknown.length) throw new ClusterProblem("CLUSTER_NO_ENDPOINT", `It is not known where these nodes are reached: ${unknown.join(", ")}`, unknown);
-  const at = new Map<string, string>();
-  for (const { name, endpoint } of nodes) {
-    const key = `${endpoint!.host} ${endpoint!.port}`;
+  const at = new Map<string, ClusterNode>();
+  for (const node of nodes) {
+    const key = `${node.endpoint!.host} ${node.endpoint!.port}`;
     const other = at.get(key);
-    if (other !== undefined) {
-      throw new ClusterProblem("CLUSTER_SAME_ENDPOINT", `Nodes ${other} and ${name} have the same address and port`, [other, name]);
+    if (other) {
+      const pair = [other, node];
+      const less = [pair.filter((n) => !n.endpoint!.set), pair.filter((n) => !isMember(n))].find((some) => some.length === 1) ?? pair;
+      throw new ClusterProblem("CLUSTER_SAME_ENDPOINT", `Nodes ${other.name} and ${node.name} have the same address and port`, less.map((n) => n.name));
     }
-    at.set(key, name);
+    at.set(key, node);
   }
 }
 
 /**
- * An endpoint an admin typed: a literal IP address another machine can have,
- * in its plain form, and a port. 400 CLUSTER_BAD_ENDPOINT for anything else.
+ * Whether each node said a key of its own: `said` holds one for each of
+ * `nodes`, `all` are the network's. A key that is another node's already
+ * names who said it, as the others would refuse that one's, and their
+ * errors would name who is in the right. Of two that say the same for the
+ * first time neither is known to be: copies of one machine do that too.
  */
-export function parseEndpoint(host: unknown, port: unknown): { host: string; port: number } {
+export function checkKeys(all: readonly ClusterNode[], nodes: readonly ClusterNode[], said: readonly string[]): void {
+  const same = (names: string[]) =>
+    new ClusterProblem("CLUSTER_SAME_KEY", `Not a WireGuard key of its own: ${names.join(", ")}`, names);
+  for (const [i, node] of nodes.entries()) {
+    // A revoked one is told to nobody, and may be this machine under its old name.
+    const has = all.some((other) => other.id !== node.id && other.state !== "revoked" && other.cluster?.publicKey === said[i]);
+    if (has && node.cluster?.publicKey !== said[i]) throw same([node.name]);
+  }
+  const twins = nodes.filter((_, i) => said.filter((key) => key === said[i]).length > 1);
+  if (twins.length) throw same(twins.map((n) => n.name));
+}
+
+/**
+ * An endpoint an admin typed: a literal IP address another machine can have,
+ * in its plain form, and a port. 400 CLUSTER_BAD_ENDPOINT for anything else,
+ * also for an address of the clusters' first block, or of the network's
+ * `range`. One of the other blocks is fine: two machines may share such a net.
+ */
+export function parseEndpoint(host: unknown, port: unknown, range: string | null = null): { host: string; port: number } {
   const plain = typeof host === "string" ? endpointHost(host.trim()) : null;
-  const inBlock = plain !== null && !plain.includes(":") && rangeTouches(CLUSTER_BLOCK, [`${plain}/32`]);
+  const inBlock = plain !== null && (rangeTaken(CLUSTER_BLOCKS[0], [`${plain}/32`]) || (range !== null && inRange(plain, range)));
   const at = port ?? WIREGUARD_PORT;
   if (plain === null || inBlock || typeof at !== "number" || !Number.isInteger(at) || at < 1 || at > 65535) {
     throw new HttpError(
       400,
-      `A node is reached at an IP address (not one of ${CLUSTER_BLOCK}, which the clusters use) and a port from 1 to 65535`,
+      `A node is reached at an IP address (not one of ${CLUSTER_BLOCKS[0]}, nor of the network's own range, which the clusters use) and a port from 1 to 65535`,
       "CLUSTER_BAD_ENDPOINT",
     );
   }

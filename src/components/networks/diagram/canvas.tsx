@@ -79,7 +79,8 @@ const BoxView = memo(function BoxView({ box, chosen, onOpen }: { box: PictureBox
     LOOK[box.kind],
     box.tone === "starting" && "border-info bg-linear-to-r from-info-muted to-info-muted",
     box.tone === "stopped" && "border-dashed",
-    box.old && "border-dashed border-muted-foreground/50 opacity-55 grayscale",
+    // Grey, but as easy to read as the rest.
+    box.old && "border-dashed border-muted-foreground/50 bg-muted bg-none text-muted-foreground grayscale",
     chosen && "ring-2 ring-ring",
   );
   const inside = (
@@ -137,7 +138,8 @@ const STROKE: Record<LineLook, CSSProperties> = {
   live: { stroke: "var(--brand)", strokeOpacity: 0.65 },
   idle: { stroke: "var(--muted-foreground)", strokeOpacity: 0.5, strokeDasharray: "3 5" },
   away: { stroke: "var(--destructive)", strokeOpacity: 0.55, strokeDasharray: "6 5" },
-  cluster: { stroke: "var(--info)", strokeOpacity: 0.8, strokeDasharray: "2 3" },
+  // Solid, as the one line here that says two things are joined.
+  cluster: { stroke: "var(--info)", strokeOpacity: 0.8 },
 };
 
 function LineView({ id, data }: EdgeProps<LineEdge>) {

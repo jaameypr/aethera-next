@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { sendInPieces, uploadChunked, UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
+import { discardChunks, keptChunks, sendInPieces, uploadChunked, UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
 
 const MiB = 1024 * 1024;
 
@@ -132,6 +132,30 @@ describe("sendInPieces", () => {
     }
     await vi.advanceTimersByTimeAsync(60_000);
     await done;
+  });
+
+  it("is refused at once by a panel whose disk is full, what arrived kept; a 507 of something else is tried again", async () => {
+    script = [{ status: 200 }, { status: 507, body: { error: "The disk has no room left for this", code: "DISK_FULL" } }];
+    const err = await sendInPieces(file(12 * MiB), target, { waitMs: () => 0 }).catch((e) => e);
+    expect(err).toBeInstanceOf(UploadError);
+    expect(err).toMatchObject({ kind: "refused", status: 507, code: "DISK_FULL", kept: true, keptBytes: 5 * MiB });
+    expect(sent.map((s) => s.offset)).toEqual([0, 5 * MiB]);
+
+    // Gone on with from there: a piece at 0 would begin it anew.
+    sent = [];
+    await sendInPieces(file(12 * MiB), target, { waitMs: () => 0, from: err.keptBytes });
+    expect(sent.map((s) => s.offset)).toEqual([5 * MiB, 10 * MiB]);
+
+    // The panel swept it meanwhile: from the start.
+    sent = [];
+    script = [{ status: 404, body: { error: "The upload has not been started", code: "NOT_FOUND" } }];
+    await sendInPieces(file(12 * MiB), target, { waitMs: () => 0, from: 10 * MiB });
+    expect(sent.map((s) => s.offset)).toEqual([10 * MiB, 0, 5 * MiB, 10 * MiB]);
+
+    sent = [];
+    script = [{ status: 507 }];
+    await sendInPieces(file(10), target, { waitMs: () => 0 });
+    expect(sent).toHaveLength(2);
   });
 
   it("gives up after 10 tries in a row without progress", async () => {
@@ -300,6 +324,62 @@ describe("uploadChunked", () => {
     finishStatus = 202;
     await uploadChunked(named(10), "/up", "/finish", {}, () => {}, { cancelUrl: "/up" });
     expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual(["POST /finish"]);
+  });
+
+  const FULL = { status: 507, body: { error: "full", code: "DISK_FULL" } };
+  const ids = () => sent.map((s) => s.headers["X-Upload-Id"]);
+  const dated = (bytes: number, name = "b.tar.gz") => new File([new Uint8Array(bytes)], name, { lastModified: 5 });
+
+  it("keeps what arrived when the panel's disk is full: the same file goes on with it", async () => {
+    script = [{ status: 200 }, FULL];
+    const start = () => uploadChunked(dated(12 * MiB), "/up", "/finish", {}, () => {}, { cancelUrl: "/up" });
+    await expect(start()).rejects.toMatchObject({ code: "DISK_FULL" });
+    expect(requests).toEqual([]);
+
+    // Full still: kept for another try.
+    script = [FULL];
+    await expect(start()).rejects.toMatchObject({ code: "DISK_FULL" });
+
+    expect(keptChunks("/up")).toBe(12 * MiB);
+
+    // A part of the piece that failed had been written: the panel says how far it is.
+    script = [{ status: 409, body: { error: "offset", code: "UPLOAD_OFFSET", size: 7 * MiB } }];
+    expect(await start()).toMatchObject({ status: 202 });
+    expect(new Set(ids()).size).toBe(1);
+    expect(sent.map((s) => s.offset)).toEqual([0, 5 * MiB, 5 * MiB, 5 * MiB, 7 * MiB]);
+    expect(keptChunks("/up")).toBe(0);
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual(["POST /finish"]);
+
+    // Finished: the same file again is an upload of its own.
+    await start();
+    expect(new Set(ids()).size).toBe(2);
+  });
+
+  it("lets go of what it kept once another file is sent there, it is discarded, or the page is left", async () => {
+    const start = (file: File) => uploadChunked(file, "/up", "/finish", {}, () => {}, { cancelUrl: "/up" });
+    const dropped = () => requests.filter((r) => r.method === "DELETE").map((r) => r.headers["X-Upload-Id"]);
+    script = [FULL];
+    await start(dated(10)).catch(() => {});
+    await start(dated(10, "other.tar.gz"));
+    expect(dropped()).toEqual([ids()[0]]);
+    expect(ids()[1]).not.toBe(ids()[0]);
+
+    requests = [];
+    script = [FULL];
+    await start(dated(10)).catch(() => {});
+    discardChunks("/up");
+    discardChunks("/up");
+    expect(dropped()).toEqual([ids()[2]]);
+
+    requests = [];
+    script = [FULL];
+    await start(dated(10)).catch(() => {});
+    const left = vi.mocked(window.addEventListener).mock.calls.filter(([type]) => type === "pagehide").map(([, fn]) => fn as () => void);
+    left.at(-1)!();
+    expect(dropped()).toEqual([ids()[3]]);
+    // What the panel dropped is not gone on with.
+    await start(dated(10));
+    expect(ids()[4]).not.toBe(ids()[3]);
   });
 
   it("sends no cancel without a place for it", async () => {

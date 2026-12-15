@@ -86,7 +86,7 @@ describe.skipIf(!ENABLED)("the live state of a network, against a real CloudNet"
   it("S1: the node with its machine's numbers, and the three tasks", () => {
     expect(latest).toMatchObject({ stale: false, problem: null, bridge: true, players: [] });
     const one = latest!.nodes.find((n) => n.id === node)!;
-    expect(one).toMatchObject({ connected: true, draining: false, cloudnetNode: expect.any(String) });
+    expect(one).toMatchObject({ connected: true, cloudnetAlive: true, draining: false, cloudnetNode: expect.any(String) });
     expect(one.host?.memory?.totalBytes).toBeGreaterThan(0);
     expect(latest!.tasks.map((task) => [task.name, task.kind, task.static])).toEqual([
       ["Lobby", "server", false],

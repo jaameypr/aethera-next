@@ -331,6 +331,28 @@ describe("formatActivityLabel for a change to a network's template", () => {
     );
   });
 
+  it("says what was in a zip as text that can be seen, and how much is not named", () => {
+    const zip = { ...details, zip: "pack\u202egpj.zip", count: 5, paths: ["plugins/a.jar", "b, c\u0000.yml"] };
+    expect(formatActivityLabel(t, "NETWORK_TEMPLATE_UNPACKED", "alice", zip)).toBe(
+      'alice unpacked "pack\\u{202e}gpj.zip" with 5 files into template local/Lobby/default of network Lobby net: "plugins/a.jar", "b, c\\u{0}.yml" and 3 more',
+    );
+    expect(formatActivityLabel(t, "NETWORK_TEMPLATE_UNPACKED", "alice", { ...zip, count: 2, result: "failed" })).toMatch(/yml" \(ended in an error/);
+    // One without a name, or from before they were noted.
+    expect(formatActivityLabel(buildT(de), "NETWORK_TEMPLATE_UNPACKED", "alice", { ...details, count: 5 })).toBe(
+      "alice hat eine Zip mit 5 Dateien in das Template local/Lobby/default des Netzwerks Lobby net entpackt",
+    );
+  });
+
+  it("says which nodes a copy went to, and which it did not reach", () => {
+    const copied = { ...details, nodeName: "cn-1", nodes: ["cn-2", "cn-3"], away: [] as string[] };
+    expect(formatActivityLabel(t, "NETWORK_TEMPLATE_COPIED", "alice", copied)).toBe(
+      "alice copied template local/Lobby/default of network Lobby net from node cn-1 to cn-2, cn-3",
+    );
+    expect(formatActivityLabel(buildT(de), "NETWORK_TEMPLATE_COPIED", "alice", { ...copied, away: ["cn-4"] })).toBe(
+      "alice hat das Template local/Lobby/default des Netzwerks Lobby net von Node cn-1 auf cn-2, cn-3 kopiert; nicht erreicht: cn-4",
+    );
+  });
+
   it("says of one that ended in an error that it may have been done all the same, in both languages", () => {
     const failed = { ...details, result: "failed", error: "CLOUDNET_UNREACHABLE" };
     expect(formatActivityLabel(t, "NETWORK_TEMPLATE_DELETED", "alice", failed)).toMatch(/some or all of it may have been done\)$/);
@@ -364,6 +386,8 @@ describe("formatActivityLabel for the files and backups of a static service", ()
     expect(formatActivityLabel(t, "NETWORK_BACKUP_RESTORED", "alice", { ...details, result: "failed" })).toMatch(/Lobby net \(it failed\)$/);
     expect(formatActivityLabel(t, "NETWORK_FILE_DELETED", "alice", { ...details, result: "unknown" })).toContain("the node did not say");
     expect(formatActivityLabel(tde, "NETWORK_BACKUP_RESTORED", "alice", { ...details, result: "failed" })).toMatch(/\(fehlgeschlagen\)$/);
+    expect(formatActivityLabel(t, "NETWORK_FILE_DELETED", "alice", { ...details, result: "partly" })).toContain("part of it may be gone");
+    expect(formatActivityLabel(tde, "NETWORK_FILE_DELETED", "alice", { ...details, result: "partly" })).toContain("auf halbem Weg");
     expect(formatActivityLabel(tde, "NETWORK_FILE_DELETED", "alice", { ...details, result: "unknown" })).toContain("Der Node hat nicht gesagt");
   });
 });

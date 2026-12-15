@@ -89,6 +89,15 @@ describe("orders", () => {
     expect(() => openOrder(envelope, panel.publicKey, NODE)).toThrow(/not an order/i);
   });
 
+  it("opens one that asks for the detail of a refusal, and refuses one that asks for it in another way", () => {
+    const asks = { ...order, detail: true as const };
+    expect(openOrder(signOrder(panel.privateKeyPem, asks), panel.publicKey, NODE)).toEqual(asks);
+    for (const detail of [false, "true", 1, null, {}]) {
+      const envelope = signOrder(panel.privateKeyPem, { ...order, detail } as never);
+      expect(() => openOrder(envelope, panel.publicKey, NODE)).toThrow(/not an order/i);
+    }
+  });
+
   it.each([null, "x", { order: 1, sig: "a" }, { order: "", sig: "" }])("refuses %j as an envelope", (junk) => {
     expect(() => openOrder(junk as never, panel.publicKey, NODE)).toThrow();
   });
@@ -190,6 +199,42 @@ describe("what a runner sends", () => {
       error: { code: "FAILED", message: "line one\nline two\r\u001b[31mred\u0000 \u202eevil\u2028end\u007f" },
     });
     expect(answer.error?.message).toBe("line one line two ?[31mred? ?evil end?");
+  });
+
+  it("takes what a refusal names besides its code: a reason, a limit and the figures of a full disk", () => {
+    const error = {
+      code: "REFUSED",
+      message: "Not enough free space",
+      reason: "NO_DISK_ROOM",
+      limit: 20 * 1024 ** 3,
+      room: { unit: "bytes", needed: 5e9, free: 1e9, promised: 2e8 },
+    };
+    expect(parseAnswer({ orderId: 1, ok: false, error })).toEqual({ orderId: 1, ok: false, error });
+    const inodes = { code: "REFUSED", message: "x", room: { unit: "inodes", needed: 2000, free: 10, promised: 0 } };
+    expect(parseAnswer({ orderId: 1, ok: false, error: inodes }).error).toEqual(inodes);
+    // A runner that names none of it answers as ever.
+    expect(parseAnswer({ orderId: 1, ok: false, error: { code: "REFUSED", message: "x" } }).error).toEqual({
+      code: "REFUSED",
+      message: "x",
+    });
+  });
+
+  it.each([
+    ["a reason that is no name", { reason: "no room" }],
+    ["a reason of excessive length", { reason: "A".repeat(200) }],
+    ["a reason that is no text", { reason: 5 }],
+    ["a limit that is no size", { limit: -1 }],
+    ["a limit that is no whole number", { limit: 1.5 }],
+    ["a limit that is no number", { limit: "20 GiB" }],
+    ["a limit past any number", { limit: 1e300 }],
+    ["figures that are no object", { room: 5 }],
+    ["figures without a unit", { room: { needed: 1, free: 1, promised: 0 } }],
+    ["figures of another unit", { room: { unit: "files", needed: 1, free: 1, promised: 0 } }],
+    ["figures below zero", { room: { unit: "bytes", needed: 1, free: -1, promised: 0 } }],
+    ["figures with a field more", { room: { unit: "bytes", needed: 1, free: 1, promised: 0, path: "/srv" } }],
+    ["a field it does not have", { path: "/srv/aethera" }],
+  ])("refuses a refusal with %s", (_what, extra) => {
+    expect(() => parseAnswer({ orderId: 1, ok: false, error: { code: "REFUSED", message: "x", ...extra } })).toThrow();
   });
 
   it("takes a capacity in range and refuses one that is not", () => {

@@ -29,6 +29,7 @@ import {
   parsePlacedFolder,
   parsePortCheck,
   parseReceivedFolder,
+  parseRestoreProgress,
   parseRunningServers,
   parseSize,
   parseSummaries,
@@ -56,6 +57,7 @@ import {
 } from "./cloudnet-files";
 import { parseCloudnetUpdateState } from "./cloudnet-releases";
 import { parseClusterConfigAnswer, parseClusterStatus, parseStoppingAnswer } from "./cluster";
+import type { HostErrorDetail, RoomFigures } from "../errors";
 import type { BackupProgress, ContainerMetrics, HostCapacity, HostContainerEvent, LogLine } from "../types";
 import { LOCAL_MEMORY_MIN_MB, localPortsProblem, type LocalPorts } from "../rules/local-node";
 
@@ -93,7 +95,10 @@ export { ProtocolError };
  * before there was a number, protocol 1. Protocol 5: a runner has a role
  * (servers or CloudNet), names it at enrollment, and the CloudNet orders;
  * serverDir.ensure names the folder it moved aside, and a report may say
- * that a server stopped from inside it was kept stopped (clean-stopped).
+ * that a server stopped from inside it was kept stopped (clean-stopped); an
+ * order may ask for what a refusal names besides its code (Order.detail);
+ * ports.check takes the port's protocol (TCP or UDP), and
+ * backups.progress says how far a restore is that the runner still runs.
  */
 export const PROTOCOL = 5;
 /**
@@ -108,6 +113,12 @@ export const PROTOCOL_MIN = 2;
 export const ROUTING_PROTOCOL = 3;
 /** The first protocol whose runners take firewall.status. */
 export const FIREWALL_PROTOCOL = 4;
+/** The first protocol whose runners write an add-on as it arrives; one before collects it whole in memory. */
+export const ADDON_STREAM_PROTOCOL = 5;
+/** The first protocol whose runners say how far a restore is that they still run (backups.progress). */
+export const RESTORE_PROGRESS_PROTOCOL = 5;
+/** The first protocol whose runners take a port's protocol (UDP) in ports.check. */
+export const PORT_UDP_PROTOCOL = 5;
 /** The protocol of a runner that names none: every runner before PROTOCOL 2. */
 export const PROTOCOL_UNNAMED = 1;
 
@@ -349,6 +360,13 @@ export const ORDER_TYPES = [
   "backups.runJob",
   "backups.running",
   /**
+   * How far a restore is that the runner still runs: `{ serverId }`, answered
+   * from memory. For a panel that lost sight of it (it restarted during the
+   * restore, or the node was away). A runner from before it answers
+   * UNKNOWN_ORDER: the panel then shows the last it saw.
+   */
+  "backups.progress",
+  /**
    * A new address of the panel (moving it, design 6.9), signed with its key:
    * `{ announcement: SignedAnnouncement }`. The runner keeps it as another
    * address to try when the one it talks to stops answering; it does not
@@ -518,6 +536,9 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
     case "backups.size":
     case "backups.running":
       return 2 * MINUTE;
+    // A page waits for it, and the runner has it in memory.
+    case "backups.progress":
+      return 5_000;
     // Every byte of a server's folder, or of an archive, is read.
     case "transfer.listServer":
     case "transfer.listReceived":
@@ -600,6 +621,14 @@ export interface Order {
    * with. A runner carries out only orders of a session it holds.
    */
   session: string;
+  /**
+   * The panel takes what a refusal names besides its code and text (the
+   * reason, limit and room of an Answer's error): a runner adds them only to
+   * the answer of an order that says so. One of before does not look at it
+   * and answers as ever; a panel of before, which takes no answer with a
+   * field more, does not say it.
+   */
+  detail?: true;
 }
 
 /** An order as it travels: its exact bytes and the panel's signature over them. */
@@ -617,6 +646,8 @@ const PURPOSES = {
   session: "aethera-session-v1",
   order: "aethera-order-v1",
   address: "aethera-address-v1",
+  // The panel's word that a node is revoked, for one challenge request (nonce): see RevokedAnswer.
+  revoked: "aethera-revoked-v1",
 } as const;
 
 /**
@@ -674,7 +705,8 @@ export function openOrder(envelope: unknown, panelKey: string, nodeId: string): 
     !Number.isSafeInteger(order.generation) ||
     !Number.isSafeInteger(order.issuedAt) ||
     typeof order.session !== "string" ||
-    order.session.length > 128
+    order.session.length > 128 ||
+    (order.detail !== undefined && order.detail !== true)
   ) {
     fail("Not an order");
   }
@@ -926,7 +958,39 @@ export interface Answer {
   orderId: number;
   ok: boolean;
   result?: unknown;
-  error?: { code: string; message: string };
+  error?: AnswerError;
+}
+
+/** What came of an order that failed; besides the code and the text, only what the order asked for (Order.detail). */
+export interface AnswerError extends HostErrorDetail {
+  code: string;
+  message: string;
+}
+
+/** The figures of a disk without room, for the panel's log. */
+function parseRoom(value: unknown): RoomFigures {
+  const r = object(value, ["unit", "needed", "free", "promised"]);
+  if (r.unit !== "bytes" && r.unit !== "inodes") fail("Not a unit of room");
+  return {
+    unit: r.unit,
+    needed: amount(r.needed, "an amount of room"),
+    free: amount(r.free, "an amount of room"),
+    promised: amount(r.promised, "an amount of room"),
+  };
+}
+
+function parseAnswerError(value: unknown): AnswerError {
+  const e = object(value, ["code", "message"], ["reason", "limit", "room"]);
+  if (typeof e.code !== "string" || !ERROR_CODE.test(e.code)) fail("Not an error code");
+  if (typeof e.message !== "string" || e.message.length > 500) fail("Not an error message");
+  const error: AnswerError = { code: e.code, message: printable(e.message) };
+  if (e.reason !== undefined) {
+    if (typeof e.reason !== "string" || !ERROR_CODE.test(e.reason)) fail("Not a reason");
+    error.reason = e.reason;
+  }
+  if (e.limit !== undefined) error.limit = whole(e.limit, 0, Number.MAX_SAFE_INTEGER, "a limit");
+  if (e.room !== undefined) error.room = parseRoom(e.room);
+  return error;
 }
 
 export function parseAnswer(body: unknown): Answer {
@@ -938,10 +1002,7 @@ export function parseAnswer(body: unknown): Answer {
     return { orderId: o.orderId as number, ok: true, result: o.result };
   }
   if (o.result !== undefined) fail("An answer is either a result or an error");
-  const e = object(o.error, ["code", "message"]);
-  if (typeof e.code !== "string" || !ERROR_CODE.test(e.code)) fail("Not an error code");
-  if (typeof e.message !== "string" || e.message.length > 500) fail("Not an error message");
-  return { orderId: o.orderId as number, ok: false, error: { code: e.code, message: printable(e.message) } };
+  return { orderId: o.orderId as number, ok: false, error: parseAnswerError(o.error) };
 }
 
 /**
@@ -1079,6 +1140,7 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "backups.analyse": parseBackupContents,
   "backups.size": parseArchiveSize,
   "backups.running": parseRunningJobs,
+  "backups.progress": (value) => parseRestoreProgress(value, printable),
   "backups.send": nothing,
   "backups.receive": parseBackupArchive,
   "backups.runJob": parseBackupJobResult,

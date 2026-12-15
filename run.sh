@@ -54,7 +54,8 @@ esac
 
 if [ ! -f .env ]; then
   warn ".env not found — copying from .env.example"
-  cp .env.example .env
+  (umask 077; cp .env.example .env)
+  chmod 600 .env
 
   # Generate a random JWT secret
   JWT_SECRET=$(openssl rand -hex 32 2>/dev/null || head -c 64 /dev/urandom | xxd -p | tr -d '\n' | head -c 64)
@@ -73,6 +74,9 @@ if [ ! -f .env ]; then
   info "Server hardening is on (AETHERA_SERVER_HARDENING=true in .env)"
   warn "Review .env and set ADMIN_PASSWORD before first run!"
 fi
+
+# An .env an older version left readable by others is closed.
+chmod 600 .env
 
 # Migrate: ensure MONGO_PASS exists in older .env files
 if ! grep -q "^MONGO_PASS=" .env 2>/dev/null; then

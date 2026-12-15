@@ -8,9 +8,9 @@ import { useLocale } from "@/context/locale-context";
 import { formatBytes } from "@/lib/formatters";
 import type { NetworkTabId } from "@/lib/networks/tabs";
 import { networkTabHref } from "@/lib/networks/tabs";
-import type { NetworkServiceState, NetworkState } from "@/lib/networks/state-types";
-import { machineSubject, nodeOf, playersOnline, serviceSubject, tasksOf, taskSubject, type MachineView, type Subject, type TaskView } from "./model";
-import { connectionText, countText, fillText, memoryText, phaseText, servicesText, whenText } from "./texts";
+import type { NetworkState } from "@/lib/networks/state-types";
+import { isAway, machineSubject, nodeOf, playersOnline, serviceSubject, tasksOf, taskSubject, type MachineView, type ShownService, type Subject, type TaskView } from "./model";
+import { connectionText, countText, fillText, linkTexts, memoryText, phaseText, servicesText, whenText } from "./texts";
 
 /**
  * What is in the side panel after a click on a box (#58): facts, a service's
@@ -65,7 +65,7 @@ export function Details({ subject, context }: { subject: Subject; context: Detai
 /** Facts, one below the other; one without a value is left out. */
 function Facts({ rows }: { rows: [name: string, value: ReactNode][] }) {
   return (
-    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1.5 text-sm">
       {rows
         .filter(([, value]) => value !== null && value !== "")
         .map(([name, value]) => (
@@ -103,7 +103,7 @@ function Jump({ to, onOpen, children }: { to: string; onOpen: (id: string) => vo
 }
 
 /** The services of a game mode or a machine, each with what it does. */
-function Services({ services, context }: { services: readonly NetworkServiceState[]; context: DetailsContext }) {
+function Services({ services, context }: { services: readonly ShownService[]; context: DetailsContext }) {
   const { t } = useLocale();
   if (services.length === 0) return <p className="text-sm text-muted-foreground">{t(`${K}.noServers`)}</p>;
   return (
@@ -122,11 +122,11 @@ function Services({ services, context }: { services: readonly NetworkServiceStat
   );
 }
 
-function ServiceDetails({ service, context }: { service: NetworkServiceState; context: DetailsContext }) {
+function ServiceDetails({ service, context }: { service: ShownService; context: DetailsContext }) {
   const { t, locale } = useLocale();
   const { state, networkKey, tabs, canReadLog, onOpen } = context;
   const node = nodeOf(service, state);
-  const away = node !== null && !node.connected;
+  const away = node !== null && isAway(node);
   // A service says these when it wants to (a player joins, say), not when they change.
   const reported: [string, string][] = [
     ...(service.phase === "inRound" ? [[t(`${K}.facts.round`), t(`${K}.phase.inRound`)] as [string, string]] : []),
@@ -137,7 +137,10 @@ function ServiceDetails({ service, context }: { service: NetworkServiceState; co
   ];
   return (
     <div className="space-y-4">
-      {away && <p className="text-sm text-warning">{t(`${K}.lastKnownOf`, { node: node.name })}</p>}
+      {away && (
+        <p className="text-sm text-warning">{t(node.connected ? `${K}.lastKnownCloudnet` : `${K}.lastKnownOf`, { node: node.name })}</p>
+      )}
+      {service.letGo && <p className="text-sm text-muted-foreground">{t("networkServices.notListed")}</p>}
       {!away && service.phase === "starting" && (
         <p className="rounded-lg bg-info-muted px-3 py-2 text-sm">{t(`${K}.startingHint`)}</p>
       )}
@@ -159,7 +162,7 @@ function ServiceDetails({ service, context }: { service: NetworkServiceState; co
       />
       {reported.length > 0 && (
         <section className="space-y-1.5">
-          <h4 className="text-xs font-medium text-muted-foreground">{t(`${K}.reported`)}</h4>
+          <h3 className="text-xs font-medium text-muted-foreground">{t(`${K}.reported`)}</h3>
           <Facts rows={reported} />
           <p className="text-xs text-muted-foreground">{t(`${K}.reportedHint`)}</p>
         </section>
@@ -225,6 +228,7 @@ function MachineDetails({ machine, context }: { machine: MachineView; context: D
         <Facts
           rows={[
             [t(`${K}.facts.state`), connectionText(node, { t, locale })],
+            [t("networkCluster.line.connected"), linkTexts(node.id, context.state, t).join(". ")],
             [t(`${K}.facts.place`), node.local ? t(`${K}.localLong`) : null],
             [t(`${K}.facts.draining`), node.draining ? t(`${K}.drainingLong`) : null],
             [t(`${K}.memory`), host && memoryText(host.memory.totalBytes - host.memory.availableBytes, host.memory.totalBytes, t)],
@@ -270,7 +274,10 @@ function PlayersDetails({ context }: { context: DetailsContext }) {
               <span className="shrink-0 text-xs text-muted-foreground">{player.server}</span>
             </li>
           ))}
-          {names.length > NAMES_MAX && <li className="text-muted-foreground">{t(`${K}.more`, { count: names.length - NAMES_MAX })}</li>}
+          {names.length > NAMES_MAX && (
+            // All there are, also those the list of names has no room for.
+            <li className="text-muted-foreground">{t(`${K}.more`, { count: Math.max(online ?? 0, names.length) - NAMES_MAX })}</li>
+          )}
         </ul>
       )}
       {tabs.includes("players") && <OpenLink href={networkTabHref(networkKey, "players")}>{t(`${K}.openPlayers`)}</OpenLink>}
@@ -325,7 +332,7 @@ function LastLines({ networkKey, name }: { networkKey: string; name: string }) {
 
   return (
     <section className="space-y-1.5">
-      <h4 className="text-xs font-medium text-muted-foreground">{t(`${K}.log.title`)}</h4>
+      <h3 className="text-xs font-medium text-muted-foreground">{t(`${K}.log.title`)}</h3>
       {typeof lines === "string" || lines.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t(`${K}.log.${typeof lines === "string" ? lines : "empty"}`)}</p>
       ) : (

@@ -12,11 +12,17 @@ vi.mock("@/context/locale-context", async () => {
   const t = i18n.buildT(i18n.getTranslations("en"));
   return { useLocale: () => ({ locale: "en", t, setLocale: vi.fn(), isPending: false }) };
 });
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn() } }));
+const upload = vi.hoisted(() => ({ as: null as null | ((...a: unknown[]) => Promise<unknown>) }));
+vi.mock("@/lib/utils/server-upload", async (original) => {
+  const real = await original<typeof import("@/lib/utils/server-upload")>();
+  return { ...real, uploadTo: (...a: Parameters<typeof real.uploadTo>) => (upload.as ? upload.as(...a) : real.uploadTo(...a)) };
+});
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), message: vi.fn(), dismiss: vi.fn() } }));
 
 import { NetworkTemplates } from "@/components/networks/network-templates";
 import { KNOWN_TEMPLATE_CODES, templateErrorText } from "@/components/networks/template-error-text";
 import { buildT, getTranslations } from "@/lib/i18n/index";
+import { UploadError } from "@/lib/utils/upload-chunked";
 
 const NODE = { id: "65f0000000000000000000a1", name: "cn-1", online: true };
 const T = `/api/networks/lobby/templates`;
@@ -51,6 +57,7 @@ beforeEach(() => {
       body: { entries: [{ name: "server.properties", path: "server.properties", isDirectory: false, size: 1, modifiedAt: "" }], leftOut: 2 },
     }),
   };
+  Element.prototype.scrollIntoView ??= () => {};
   globalThis.ResizeObserver ??= class {
     observe() {}
     unobserve() {}
@@ -67,6 +74,7 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  upload.as = null;
   cleanup();
   vi.unstubAllGlobals();
 });
@@ -134,7 +142,111 @@ describe("creating and deleting", () => {
   });
 });
 
+describe("a network with several nodes", () => {
+  const OTHER = { id: "65f0000000000000000000a2", name: "cn-2", online: true };
+  const AWAY = { id: "65f0000000000000000000a3", name: "cn-3", online: false };
+  const COPY = `POST ${OF}/copy?${Q}`;
+  const copyOf = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: "Replace on the other nodes" });
+
+  it("says whose templates these are, and what the others have after a change; nothing is copied by itself", async () => {
+    routes[`POST ${OF}/files?${Q}`] = () => ({ status: 201, body: { ok: true } });
+    show([NODE, OTHER, AWAY]);
+    expect(screen.getByText(/You are looking at those of cn-1\.$/)).toBeTruthy();
+    await openLobby();
+    await screen.findByText("server.properties");
+    expect(screen.queryByTestId("template-behind")).toBeNull();
+    await click(screen.findByRole("button", { name: "New folder" }));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "worlds" } });
+    await click(screen.findByRole("button", { name: "Create" }));
+    const behind = await screen.findByTestId("template-behind");
+    expect(behind.textContent).toContain("Lobby/default was changed on cn-1. The other nodes still have the old files.");
+    expect(calls.some((c) => c.key.includes("/copy"))).toBe(false);
+
+    routes[COPY] = () => ({ body: { nodes: ["cn-2"], away: ["cn-3"] } });
+    await act(async () => fireEvent.click(within(behind).getByRole("button", { name: "Copy to the other nodes" })));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("files that are only there are deleted");
+    expect(dialog.textContent).toContain("A node that is away gets nothing, also not when it comes back");
+    expect(within(dialog).getAllByRole("listitem").map((li) => li.textContent)).toEqual(["cn-2", "cn-3 (offline)"]);
+    await act(async () => fireEvent.click(copyOf(dialog)));
+    expect(calls.filter((c) => c.key === COPY)).toHaveLength(1);
+    expect(toast.success).toHaveBeenCalledWith("Lobby/default is on its way to cn-2. A large template takes a moment.");
+    // Still said of the one it did not reach.
+    expect(screen.getByTestId("template-behind").textContent).toContain("Not reached: cn-3.");
+
+    routes[COPY] = () => ({ body: { nodes: ["cn-2", "cn-3"], away: [] } });
+    await act(async () => fireEvent.click(within(screen.getByTestId("template-behind")).getByRole("button")));
+    await act(async () => fireEvent.click(copyOf(screen.getByRole("dialog"))));
+    expect(screen.queryByTestId("template-behind")).toBeNull();
+  });
+
+  it("says no more of a change on another node once a copy has replaced it there", async () => {
+    const other = `node=${OTHER.id}`;
+    routes[`GET ${T}?${other}`] = routes[`GET ${T}?${Q}`];
+    routes[`GET ${T}/transfer?${other}`] = routes[`GET ${T}/transfer?${Q}`];
+    for (const q of [Q, other]) {
+      routes[`GET ${OF}/files?${q}`] = () => ({ body: { entries: [], leftOut: 0 } });
+      routes[`POST ${OF}/files?${q}`] = () => ({ status: 201, body: { ok: true } });
+    }
+    routes[`POST ${OF}/copy?${Q}`] = () => ({ body: { nodes: ["cn-2"], away: [] } });
+    show([NODE, OTHER]);
+    for (const name of ["cn-1", "cn-2"]) {
+      if (name === "cn-2") {
+        await act(async () => fireEvent.keyDown(screen.getByRole("combobox"), { key: "Enter" }));
+        await click(screen.findByRole("option", { name }));
+      }
+      await openLobby();
+      await click(screen.findByRole("button", { name: "New folder" }));
+      fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "worlds" } });
+      await click(screen.findByRole("button", { name: "Create" }));
+      await screen.findByText(new RegExp(`was changed on ${name}`));
+    }
+    expect(screen.getAllByTestId("template-behind")).toHaveLength(2);
+    await act(async () => fireEvent.click(within(screen.getAllByTestId("template-behind")[0]).getByRole("button")));
+    await act(async () => fireEvent.click(copyOf(screen.getByRole("dialog"))));
+    expect(screen.queryAllByTestId("template-behind")).toEqual([]);
+  });
+
+  it("offers the copy of a template that was not changed here too, and says why it did not go out", async () => {
+    routes[COPY] = () => ({ status: 409, body: { code: "NO_OTHER_NODE", error: "API English" } });
+    show([NODE, OTHER]);
+    await openLobby();
+    await click(screen.findByRole("button", { name: "Copy to the other nodes" }));
+    const dialog = screen.getByRole("dialog");
+    await act(async () => fireEvent.click(copyOf(dialog)));
+    expect(within(dialog).getByRole("alert").textContent).toContain("nothing was copied");
+    expect(dialog.textContent).not.toContain("API English");
+  });
+
+  it("is told that a delete is on this node only", async () => {
+    show([NODE, OTHER]);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Lobby/default" }));
+    expect((await screen.findByRole("dialog")).textContent).toContain("Only the copy on cn-1 is deleted");
+  });
+
+  it("is not spoken of where there is one, nor for a storage all nodes share", async () => {
+    show();
+    await openLobby();
+    await screen.findByText("server.properties");
+    expect(screen.queryByRole("button", { name: "Copy to the other nodes" })).toBeNull();
+    expect(screen.queryByText(/own copy of the templates/)).toBeNull();
+    cleanup();
+    routes[`GET ${T}?${Q}`] = () => ({ body: { storages: [{ name: "s3", more: false, templates: [{ prefix: "Lobby", name: "default", usable: true }] }] } });
+    routes[`GET ${T}/s3/Lobby/default/files?${Q}`] = () => ({ body: { entries: [], leftOut: 0 } });
+    show([NODE, OTHER]);
+    await openLobby();
+    expect(await screen.findByText("Unpack a zip")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Copy to the other nodes" })).toBeNull();
+  });
+});
+
 describe("an opened template", () => {
+  it("says that a plugin there is code", async () => {
+    show();
+    await openLobby();
+    expect(await screen.findByText(/runs as code on the node.*in every service of the game mode/)).toBeTruthy();
+  });
+
   it("lists its files and says how many it cannot", async () => {
     show();
     await openLobby();
@@ -161,6 +273,57 @@ describe("an opened template", () => {
     expect(dialog.textContent).toContain("Unpack base.zip into Lobby/default?");
     expect(dialog.textContent).toContain("is replaced, every other file stays");
     expect(calls.some((c) => c.key.startsWith("PUT"))).toBe(false);
+  });
+});
+
+describe("a zip on its way", () => {
+  it("has the same percent in its text and in its bar, and goes up with its name", async () => {
+    type Told = { onProgress: (p: { percent: number }) => void; onJobAccepted: () => void; onFinishing: (job: { progress: number }) => void };
+    let told!: Told;
+    let end!: (job: unknown) => void;
+    upload.as = vi.fn((...a: unknown[]) => {
+      told = a[4] as Told;
+      return new Promise((done) => (end = done));
+    });
+    show([NODE, { id: "65f0000000000000000000a2", name: "cn-2", online: true }]);
+    await openLobby();
+    const file = new File(["x"], "base.zip");
+    await act(async () => fireEvent.change(screen.getByTestId("template-zip"), { target: { files: [file] } }));
+    await click(screen.findByRole("button", { name: "Unpack" }));
+    expect(vi.mocked(upload.as!).mock.calls[0].slice(1, 4)).toEqual([file, "template-zip", { name: "base.zip" }]);
+
+    const bar = () => screen.getByRole("progressbar", { name: "base.zip" }).getAttribute("aria-valuenow");
+    await act(async () => told.onProgress({ percent: 40 }));
+    expect([bar(), screen.getByTitle("base.zip").textContent]).toEqual(["20", expect.stringContaining("20 %")]);
+    await act(async () => {
+      told.onJobAccepted();
+      told.onFinishing({ progress: 50 });
+    });
+    expect([bar(), screen.getByTitle("base.zip").textContent]).toEqual(["75", expect.stringContaining("75 %")]);
+
+    await act(async () => end({ result: { files: 3 } }));
+    expect(toast.success).toHaveBeenCalledWith("base.zip was unpacked: 3 files");
+    expect(screen.getByTestId("template-behind")).toBeTruthy();
+  });
+
+  it("that stopped at the panel's full disk goes on as it was when the user says so", async () => {
+    type Told = { goOn?: string; onStarted: (id: string) => void };
+    upload.as = vi.fn(async (...a: unknown[]) => {
+      const told = a[4] as Told;
+      told.onStarted("u-1");
+      if (told.goOn === "u-1") return { result: { files: 3 } };
+      throw new UploadError("refused", "API English", 507, "DISK_FULL", { kept: true, keptBytes: 1 });
+    });
+    show();
+    await openLobby();
+    const file = new File(["x"], "base.zip");
+    await act(async () => fireEvent.change(screen.getByTestId("template-zip"), { target: { files: [file] } }));
+    await click(screen.findByRole("button", { name: "Unpack" }));
+    const [said, options] = vi.mocked(toast.error).mock.lastCall as unknown as [string, { action: { onClick: (e: { preventDefault(): void }) => void } }];
+    expect(said).toContain("The disk is full");
+    await act(async () => options.action.onClick({ preventDefault() {} }));
+    expect(vi.mocked(upload.as!).mock.calls[1].slice(1, 4)).toEqual([file, "template-zip", { name: "base.zip" }]);
+    expect(toast.success).toHaveBeenCalledWith("base.zip was unpacked: 3 files");
   });
 });
 

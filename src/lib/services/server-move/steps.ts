@@ -12,6 +12,7 @@ import { startForMove, stopForMove } from "@/lib/services/server.service";
 import { writesSettled } from "@/lib/services/server-move-gate";
 import { syncServerStatus } from "@/lib/docker/status-sync";
 import { archiveToCopy, passArchive, passFolder, sameArchive } from "@/lib/moves/pass-through";
+import { onSameDisk } from "@/lib/utils/same-disk";
 import { copiedBytes, moveTiming, HOLDS_SLOT, moves, sleep } from "./state";
 import {
   MoveError,
@@ -127,8 +128,7 @@ async function assertRoom(move: IServerMove, folderBytes: number, archiveBytes: 
     .catch(() => null);
   const data = capacity?.disk.data;
   const backup = capacity?.disk.backup;
-  // A backup folder whose disk could not be measured counts on the data disk.
-  const sameDisk = !!data && (!backup || (data.total === backup.total && data.free === backup.free));
+  const sameDisk = !!data && onSameDisk(data, backup ?? null);
   const short = (free: number, needed: number) => needed > free;
   const folderNeeds = folderBytes + receiveMargin(folderBytes);
   const archivesNeed = archiveBytes ? archiveBytes + receiveMargin(archiveBytes) : 0;

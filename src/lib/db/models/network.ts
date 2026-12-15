@@ -81,6 +81,16 @@ export interface ClusterJob {
   /** Why it failed, as a code, and the names of the nodes it is about. */
   error: string | null;
   errorNodes: string[];
+  /** Tasks that only a node removed by it could run (cluster-cloudnet.ts). */
+  orphans?: OrphanTask[];
+  /** It ended, and someone who manages nodes put what came of it away: nobody is shown it any more. */
+  dismissed?: boolean;
+}
+
+/** A task whose every node (`gone`, by CloudNet's names of them) has left the cluster. */
+export interface OrphanTask {
+  task: string;
+  gone: string[];
 }
 
 export interface NetworkCluster {
@@ -184,6 +194,11 @@ const ClusterJobSchema = new Schema<ClusterJob>(
     asked: { type: String, enum: ["now", "cancel", null], default: null },
     error: { type: String, default: null, maxlength: 64 },
     errorNodes: { type: [String], default: [] },
+    orphans: {
+      type: [new Schema<OrphanTask>({ task: { type: String, required: true }, gone: { type: [String], default: [] } }, { _id: false })],
+      default: [],
+    },
+    dismissed: { type: Boolean, default: false },
   },
   { _id: false },
 );

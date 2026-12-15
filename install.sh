@@ -134,6 +134,7 @@ has_env() {
 add_env_line() {
   if [ -s .env ] && [ -n "$(tail -c1 .env)" ]; then printf '\n' >> .env; fi
   printf '%s\n' "$1" >> .env
+  chmod 600 .env
 }
 
 # set_env KEY VALUE — upsert a key in .env. Writes the value verbatim (no sed
@@ -145,6 +146,7 @@ set_env() {
   if has_env "$k"; then
     tmp="$(mktemp)"
     VAL="$v" awk -v key="$k" "$ENV_AWK"'defines($0) { if (!done) print key "=" ENVIRON["VAL"]; done = 1; next } { print }' .env > "$tmp"
+    chmod 600 "$tmp"
     mv "$tmp" .env
   else
     add_env_line "${k}=${v}"
@@ -447,7 +449,9 @@ curl -fsSL "${RAW_BASE}/${CF_SETUP}" -o "$CF_SETUP" && chmod +x "$CF_SETUP"
 NEW_ENV=0
 if [ ! -f .env ]; then
   warn ".env not found — creating from .env.example"
-  cp .env.example .env
+  # The panel's secrets: the owner reads it, nobody else on the machine.
+  (umask 077; cp .env.example .env)
+  chmod 600 .env
   NEW_ENV=1
 
   # Generate a random JWT secret (matches run.sh)
@@ -461,6 +465,8 @@ if [ ! -f .env ]; then
   info "Generated JWT_SECRET and MONGO_PASS in .env"
   warn "Review .env and set ADMIN_PASSWORD before exposing the panel!"
 else
+  # One an older installer left readable by others is closed now.
+  chmod 600 .env
   info ".env already exists — keeping your existing configuration"
 fi
 

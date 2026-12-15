@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   cellsOf,
+  isEmpty,
   machinesOf,
   placeServices,
   playersBetween,
@@ -10,7 +11,7 @@ import {
   taskBox,
   tasksOf,
 } from "@/components/networks/diagram/model";
-import { NODE_1, NODE_2, fullNetwork, largeNetwork, network, node, players, service, task } from "./diagram-fixture";
+import { NODE_1, NODE_2, fullNetwork, largeNetwork, letGo, network, node, players, service, task } from "./diagram-fixture";
 
 // A network's state as the diagrams, the list and the side panel share it.
 
@@ -38,6 +39,48 @@ describe("the game modes", () => {
   it("stay apart when a name is one every object has", () => {
     const state = network({ tasks: [task("__proto__"), task("constructor")], services: [service("__proto__-1")] });
     expect(tasksOf(state).map((t) => [t.name, t.services.length])).toEqual([["__proto__", 1], ["constructor", 0]]);
+  });
+});
+
+describe("a static service that CloudNet let go of", () => {
+  it("is shown as stopped, in its game mode and on its node where that is known", () => {
+    const state = letGo();
+    expect(tasksOf(state).flatMap((t) => t.services.filter((s) => s.letGo).map((s) => [t.name, s.name, s.phase, s.players]))).toEqual([
+      ["Creative", "Creative-1", "stopped", null],
+      ["Survival", "Survival-2", "stopped", null],
+    ]);
+    expect(machinesOf(state).map((m) => [m.name, m.servers.map((s) => s.name)])).toEqual([
+      ["vm-1", ["Lobby-1", "Survival-1", "Survival-2"]],
+      ["vm-2", ["BedWars-1", "BedWars-2"]],
+    ]);
+    expect(subjectOf("service:Creative-1", state)).toMatchObject({ kind: "service", service: { letGo: true } });
+  });
+
+  it("is not shown before the network was read: it may run", () => {
+    expect(tasksOf({ ...letGo(), readAt: null, tasks: [], services: [] })).toEqual([]);
+  });
+
+  it("is something in the network, so that is not empty", () => {
+    const nothing = network({ tasks: [], services: [], players: [] });
+    expect(isEmpty(nothing)).toBe(true);
+    expect(isEmpty({ ...nothing, readAt: null })).toBe(false);
+    expect(isEmpty({ ...nothing, remembered: letGo().remembered })).toBe(false);
+    expect(isEmpty({ ...nothing, tasks: [task("Lobby")] })).toBe(false);
+  });
+});
+
+describe("the number of players", () => {
+  it("is as many as are listed, or as the proxies count where the list has an end", () => {
+    const state = network({ players: players(3, "Proxy-1", "Lobby-1") });
+    expect(playersOnline(state)).toBe(3);
+    expect(playersOnline({ ...state, playersCut: true })).toBe(21);
+    expect(playersOnline({ ...state, playersCut: true, services: [service("Proxy-1", { kind: "proxy", players: 2 })] })).toBe(3);
+    // Not read yet, but the proxies say how many they have.
+    expect(playersOnline({ ...state, players: null })).toBe(21);
+  });
+
+  it("leaves out who was on a service that is only still known", () => {
+    expect(playersOnline(network({ players: null, services: [service("Proxy-1", { kind: "proxy", players: 4 }), service("Proxy-2", { kind: "proxy", players: 5, old: true })] }))).toBe(4);
   });
 });
 

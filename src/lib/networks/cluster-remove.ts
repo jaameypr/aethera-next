@@ -2,8 +2,10 @@ import "server-only";
 
 import { HttpError } from "@/lib/api/errors";
 import { nodeClusterStatus, setNodeWireguard, stopNodeCloudnet } from "@/lib/nodes/cloudnet.service";
+import type { OrphanTask } from "@/lib/db/models/network";
 import { removeNode } from "@/lib/nodes/node.service";
-import { clusterLiveAt, setDraining } from "./cluster-cloudnet";
+import { countBackupsOfNode } from "./backups-of-node";
+import { clusterLiveAt, orphansOf, setDraining, tasksAt } from "./cluster-cloudnet";
 import { startJob, type JobHandle } from "./cluster-job";
 import type { LeavingService, RemovalView } from "./cluster-types";
 import {
@@ -59,6 +61,10 @@ function servicesOn(state: NetworkState, node: ClusterNode): LeavingService[] {
     .map((s) => ({ name: s.name, static: s.static, stopped: s.phase === "stopped" }));
 }
 
+/** Nothing runs on the node any more, as CloudNet lists it now: what is only still known of one that has ended itself (`old`) is not waited for. */
+const isEmptied = (state: NetworkState, node: ClusterNode) =>
+  servicesOn({ ...state, services: state.services.filter((s) => !s.old) }, node).every((s) => s.stopped);
+
 const isKnown = (state: NetworkState) => !state.stale && state.problem === null && state.readAt !== null;
 
 function nodeIn(nodes: ClusterNode[], nodeId: string): ClusterNode {
@@ -77,6 +83,7 @@ export async function removalOf(networkId: string, nodeId: string): Promise<Remo
     known: isKnown(state),
     drains: node.online && speaker(nodes, node) !== null,
     online: node.online,
+    backups: await countBackupsOfNode(nodeId),
   };
 }
 
@@ -124,8 +131,21 @@ async function remove(networkId: string, nodeId: string, actorId: string, wait: 
     );
   }
 
+  job.orphaned(await orphanedBy(nodes, node));
+
   await job.step("record");
   await removeNode(node.id, actorId, { leaveData: true, leftCluster: true, told });
+}
+
+/** The tasks that only the node could run, as another one has them; none when nobody can be asked, and the tab names them later. */
+async function orphanedBy(nodes: ClusterNode[], node: ClusterNode): Promise<OrphanTask[]> {
+  const own = node.cluster?.cloudnetId;
+  const others = nodes.filter((n) => n.id !== node.id && isActiveMember(n));
+  const by = others.find((n) => n.online);
+  if (!own || !by) return [];
+  const there = new Set(others.flatMap((n) => n.cluster!.cloudnetId ?? []));
+  const orphans = await tasksAt(by.id).then((tasks) => orphansOf(tasks, there), () => []);
+  return orphans.filter(({ gone }) => gone.includes(own));
 }
 
 /** Waits until no service runs on the node any more. False: a person took the removal back, and the node is in again. */
@@ -152,7 +172,7 @@ async function drained(networkId: string, nodes: ClusterNode[], node: ClusterNod
     const state = await getNetworkState(networkId);
     // Only a list read since then says that nothing is left.
     if (isKnown(state) && state.readAt! >= since) {
-      if (servicesOn(state, node).every((s) => s.stopped)) return true;
+      if (isEmptied(state, node)) return true;
       // With its last service it ends its CloudNet, and systemd starts that again: one that takes
       // services, as the flag is gone. Nothing to fail for, the next look asks again.
       if (state.nodes.some((n) => n.id === node.id && !n.draining)) await setDraining(by.id, cloudnetId, true).catch(() => {});

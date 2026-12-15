@@ -17,7 +17,7 @@ import { networkTabHref, type NetworkTabId } from "@/lib/networks/tabs";
 import { cn } from "@/lib/utils";
 import { NetworkFirstSteps } from "../network-first-steps";
 import { Details, subjectTitle, type DetailsContext } from "./details";
-import { LINES_OF_MANY, MACHINES_IN_DETAIL, machinesOf, playersOnline, subjectOf, type Places } from "./model";
+import { isEmpty, LINES_OF_MANY, MACHINES_IN_DETAIL, machinesOf, playersOnline, subjectOf, type Places } from "./model";
 import { Dot, NetworkList } from "./network-list";
 import { connectionText, problemText, whenText } from "./texts";
 import { useNetworkState, type Ended } from "./use-network-state";
@@ -83,7 +83,7 @@ export function NetworkDiagram({
   const live = connected && ended === null && !state.stale;
   const context: DetailsContext = { networkKey, state, tabs, canReadLog, onOpen: setOpen };
   const nothingRead = state.readAt === null;
-  const empty = !nothingRead && state.tasks.length === 0 && state.services.length === 0;
+  const empty = isEmpty(state);
 
   return (
     <Tabs value={view} onValueChange={(next) => setView(next as NetworkView)} className="space-y-4">
@@ -195,7 +195,8 @@ function Notes({ state, connected }: { state: NetworkState; connected: boolean }
   } else if (state.problem) {
     notes.push({ id: "part", warn: true, text: `${t(`${K}.partUnread`)} ${problemText(state.problem, t)}` });
   }
-  const away = state.nodes.filter((node) => !node.connected);
+  // A CloudNet that does not answer is what makes the state stale, where no other one does.
+  const away = state.nodes.filter((node) => !node.connected || (!state.stale && node.cloudnetAlive === false));
   if (away.length > 0) {
     notes.push({
       id: "away",
@@ -260,7 +261,7 @@ function Board({
       {!wide && <DetailsDialog open={open} context={context} onClose={onClose} />}
       <Legend
         players={playersOnline(state) !== null}
-        cluster={view === "physical" && state.nodes.length > 1}
+        cluster={view === "physical" && state.links.length > 0}
         busiest={view === "physical" && machinesOf(state).length > MACHINES_IN_DETAIL}
       />
     </div>
@@ -317,7 +318,7 @@ function SidePanel({ open, context, onClose }: { open: string; context: DetailsC
       className="glass-thick absolute inset-y-3 right-3 z-10 flex w-80 animate-fade-in flex-col gap-4 overflow-y-auto rounded-xl p-4 outline-none"
     >
       <div className="flex items-start justify-between gap-2">
-        <h3 className="min-w-0 break-words font-semibold">{subject ? subjectTitle(subject, t) : t(`${K}.gone`)}</h3>
+        <h2 className="min-w-0 break-words font-semibold">{subject ? subjectTitle(subject, t) : t(`${K}.gone`)}</h2>
         <Button type="button" variant="ghost" size="icon" aria-label={t(`${K}.close`)} onClick={onClose} className="-mr-1.5 -mt-1.5 h-8 w-8 shrink-0">
           <X className="h-4 w-4" />
         </Button>

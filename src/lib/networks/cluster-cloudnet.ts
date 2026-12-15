@@ -3,6 +3,7 @@ import "server-only";
 import { CLOUDNET_NODE_ID, CLOUDNET_NODE_PORT, drainPath } from "@/host/protocol/cloudnet";
 import { isIpv4, SERVICE_PORTS } from "@/host/protocol/cluster";
 import { WIREGUARD_PORT } from "@/host/protocol/cloudnet";
+import type { OrphanTask } from "@/lib/db/models/network";
 import { cloudnetRest } from "@/lib/nodes/cloudnet.service";
 import { cloudnetCommand, CloudnetAnswerError, readJson } from "./cloudnet-client";
 import { CLUSTER_NODES_MAX, parseServices, parseTasks, SERVICES_MAX, TASKS_MAX } from "./cloudnet-parse";
@@ -78,20 +79,49 @@ export async function clusterSeenBy(nodeId: string): Promise<SeenNode[]> {
   });
 }
 
+/** When each node last wrote something of itself, as one look at the cluster says it: by its CloudNet id. */
+export type LastWords = ReadonlyMap<string, number | null>;
+
+export const lastWordsOf = (seen: readonly SeenNode[]): LastWords => new Map(seen.map((one) => [one.cloudnetId, one.snapshotAt]));
+
+/**
+ * Those of `now` that wrote nothing since `before`. Where the line between
+ * two is cut without a word, both go on calling the other READY for minutes.
+ * Each node sends the others a new snapshot of itself every second, so one
+ * that stays the same between two looks is an old one. Only that it moves
+ * counts, as the clocks of two machines may differ. How much time there has
+ * to be between the looks: LIVE.
+ */
+export function silentSince(before: LastWords, now: readonly SeenNode[]): SeenNode[] {
+  return now.filter((one) => one.ready && !one.self && one.snapshotAt !== null && one.snapshotAt === before.get(one.cloudnetId));
+}
+
+/**
+ * The name of every node the CloudNet on `nodeId` may be connected to, its
+ * own included: for what must reach no stranger. So nothing is passed over
+ * here. One whose name is none is "", and only one that is UNAVAILABLE is
+ * not there: CloudNet calls one DISCONNECTED for a time, and its line may
+ * still be open.
+ */
+export async function maybeConnectedTo(nodeId: string): Promise<string[]> {
+  const list = obj(await ask(nodeId, "/api/v3/cluster")).nodes;
+  if (!Array.isArray(list)) throw new CloudnetAnswerError("CloudNet answered without any nodes");
+  return list.flatMap((one) => {
+    const { node, state } = obj(one);
+    if (state === "UNAVAILABLE") return [];
+    const id = obj(node).uniqueId;
+    return [typeof id === "string" && CLOUDNET_NODE_ID.test(id) ? id : ""];
+  });
+}
+
 /** How long each look at the others' last words waits, and how many there are after the first. An object, so a test can make it short. */
 export const LIVE = { waitMs: 1_000, looks: 8 };
 
-/**
- * The same, but `ready` only for a node that is heard from: where the line
- * between two is cut without a word, both go on calling the other READY for
- * minutes. Each node sends the others a new snapshot of itself every second,
- * so one that stays the same between two looks is an old one. Only that it
- * moves counts, as the clocks of two machines may differ.
- */
+/** The same, but `ready` only for a node that is heard from (silentSince). */
 export async function clusterLiveAt(nodeId: string): Promise<SeenNode[]> {
   let now = await clusterSeenBy(nodeId);
-  const first = new Map(now.map((one) => [one.cloudnetId, one.snapshotAt]));
-  const silent = () => now.filter((one) => one.ready && !one.self && one.snapshotAt !== null && one.snapshotAt === first.get(one.cloudnetId));
+  const first = lastWordsOf(now);
+  const silent = () => silentSince(first, now);
   for (let look = 0; look < LIVE.looks && silent().length > 0; look++) {
     await new Promise((resolve) => setTimeout(resolve, LIVE.waitMs));
     now = await clusterSeenBy(nodeId);
@@ -145,6 +175,8 @@ export interface SeenTask {
    * another, at once and with empty files.
    */
   loose: boolean;
+  /** The nodes it may run on, by CloudNet's names; none: any. */
+  homes: string[];
 }
 
 /**
@@ -155,13 +187,28 @@ export interface SeenTask {
 export async function tasksAt(nodeId: string): Promise<SeenTask[]> {
   const answer = await ask(nodeId, "/api/v3/task");
   const list = obj(answer).tasks;
-  const tied = new Set(
-    (Array.isArray(list) ? list.slice(0, TASKS_MAX) : []).flatMap((one) => {
+  const tied = new Map(
+    (Array.isArray(list) ? list.slice(0, TASKS_MAX) : []).map((one) => {
       const { name, associatedNodes } = obj(one);
-      return Array.isArray(associatedNodes) && associatedNodes.length > 0 ? [name] : [];
+      return [name, Array.isArray(associatedNodes) ? associatedNodes.slice(0, HOMES_MAX) : []] as const;
     }),
   );
-  return (parseTasks(answer) ?? []).map((task) => ({ name: task.name, loose: task.static && !tied.has(task.name) }));
+  return (parseTasks(answer) ?? []).map(({ name, static: keeps }) => {
+    const homes = tied.get(name) ?? [];
+    return { name, loose: keeps && homes.length === 0, homes: homes.filter((id): id is string => typeof id === "string" && CLOUDNET_NODE_ID.test(id)) };
+  });
+}
+
+/** Nodes of one task that are read: more than a cluster has, as those that left stay in it. */
+const HOMES_MAX = 64;
+
+/**
+ * Those of `tasks` that are tied only to nodes that are not `there` any more
+ * (by CloudNet's names). CloudNet starts such a task nowhere, and says
+ * nothing: a node that leaves takes its name out of no task.
+ */
+export function orphansOf(tasks: readonly SeenTask[], there: ReadonlySet<string>): OrphanTask[] {
+  return tasks.flatMap(({ name, homes }) => (homes.length > 0 && !homes.some((id) => there.has(id)) ? [{ task: name, gone: homes }] : []));
 }
 
 /** The command takes a task's name as a pattern: one with a dot or a star could mean others too, and is left to a person. */
@@ -173,6 +220,16 @@ export async function tieStatics(nodeId: string, id: string): Promise<string[]> 
   const tasks = (await tasksAt(nodeId)).flatMap(({ name, loose }) => (loose && TASK_IN_COMMAND.test(name) ? [name] : []));
   for (const task of tasks) await cloudnetCommand(nodeId, `tasks task ${task} add node ${id}`);
   return tasks;
+}
+
+/**
+ * Gives a task that is tied only to nodes that left (`gone`) the node `home`,
+ * as commands for a person. In this order: taken from the last one first, it
+ * would be tied to nobody for a moment, and CloudNet could start it anywhere.
+ */
+export function newHomeCommands(task: string, home: string, gone: readonly string[]): string[] | null {
+  if (!TASK_IN_COMMAND.test(task)) return null;
+  return [`tasks task ${task} add node ${home}`, ...gone.map((id) => `tasks task ${task} remove node ${id}`)];
 }
 
 /** Whether the network's other nodes are let at a port by the rules of a node's install. */

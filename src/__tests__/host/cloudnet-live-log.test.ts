@@ -1,8 +1,8 @@
 import { describe, it, expect, afterEach } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import type { Duplex } from "node:stream";
-import { followLines, Frames, type Following } from "@/host/cloudnet/live-log";
+import { Writable, type Duplex } from "node:stream";
+import { answerPing, followLines, Frames, type Following } from "@/host/cloudnet/live-log";
 import { RestRelay } from "@/host/cloudnet/rest";
 import { CONTROL_PAIRS } from "@/host/cloudnet/backups/control";
 
@@ -83,6 +83,17 @@ describe("a service's lines", () => {
     expect(following.ended).toBe(false);
     following.close();
     expect(following.ended).toBe(true);
+  });
+
+  it("have their pings answered only while the other end takes the answers", () => {
+    const taken: Buffer[] = [];
+    const reads = new Writable({ write: (chunk: Buffer, _e, done) => (taken.push(chunk), done()) });
+    answerPing(reads, Buffer.from("a"));
+    answerPing(reads, Buffer.alloc(126));
+    expect(taken).toHaveLength(1);
+    const deaf = new Writable({ write: () => {} });
+    for (let i = 0; i < 10_000; i++) answerPing(deaf, Buffer.alloc(125));
+    expect(deaf.writableLength).toBeLessThan(20_000);
   });
 
   it("are followed only where the runner may ask", async () => {

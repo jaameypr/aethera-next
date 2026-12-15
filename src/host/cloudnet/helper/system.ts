@@ -37,8 +37,8 @@ export interface HelperSystem {
 /** The unit of an update of CloudNet (install-cloudnet.ts). */
 export const CLOUDNET_UPDATE_UNIT = "aethera-cloudnet-update.service";
 /**
- * A stop of CloudNet: it stops its services one after another, and its unit
- * gives it up to 15 minutes before systemd kills what is left.
+ * A stop of CloudNet. Its unit ends it within minutes (CLOUDNET_STOP_SECONDS
+ * of the install script); one an older script wrote gives it up to 15.
  */
 export const CLOUDNET_STOP_MAX_MS = 16 * 60_000;
 /** Copies of CloudNet's settings and its database, on a slow disk. */
@@ -130,7 +130,7 @@ function said(stderr: unknown, stdout: unknown): string {
 }
 
 /** Runs `file` with `args`, and nothing around them; resolves to what it printed. Also wireguard-system.ts's. */
-export function run(file: string, args: string[], o: { timeoutMs?: number; uid?: number; gid?: number } = {}): Promise<string> {
+export function run(file: string, args: string[], o: { timeoutMs?: number; uid?: number; gid?: number; maxBytes?: number } = {}): Promise<string> {
   const timeoutMs = o.timeoutMs ?? PROGRAM_TIMEOUT_MS;
   return new Promise((resolve, reject) => {
     execFile(
@@ -142,7 +142,7 @@ export function run(file: string, args: string[], o: { timeoutMs?: number; uid?:
         // Nothing of the helper's own environment: the panel's typings name variables a node never has.
         env: ENV as NodeJS.ProcessEnv,
         encoding: "utf8",
-        maxBuffer: OUTPUT_MAX_BYTES,
+        maxBuffer: o.maxBytes ?? OUTPUT_MAX_BYTES,
         windowsHide: true,
       },
       (err: Error | null, stdout: string, stderr: string) => {
@@ -211,6 +211,11 @@ export function realSystem(o: { ruleFiles?: readonly string[] } = {}): HelperSys
 /** Starts the unit that carries out an update of CloudNet (cloudnet-work.ts); nothing happens while it runs. */
 export async function startCloudnetUpdateUnit(): Promise<void> {
   await run(SYSTEMCTL, ["start", "--no-block", CLOUDNET_UPDATE_UNIT]);
+}
+
+/** Has the disk `dir` is on hold all that was written to it: one call, where a folder has thousands of files. */
+export async function syncDisk(dir: string): Promise<void> {
+  await run("/usr/bin/sync", ["-f", dir], { timeoutMs: 60_000 });
 }
 
 /**

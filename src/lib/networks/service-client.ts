@@ -32,6 +32,12 @@ const get = (path: string): RestCall => ({ method: "GET", path, query: {} });
 export interface ServiceNow extends SaidService {
   /** What runs in it, by CloudNet's name: "MINECRAFT_SERVER", "VELOCITY", …; null when it does not say. */
   environment: string | null;
+  /**
+   * CloudNet made it and did not start it yet, or it has stopped. Only then
+   * does a start do something: CloudNet takes one for a service that runs as
+   * well, also while its server still comes up, and does nothing.
+   */
+  prepared: boolean;
 }
 
 function environmentOf(said: unknown): string | null {
@@ -47,7 +53,8 @@ export async function serviceNow(nodeId: string, uniqueId: string): Promise<Serv
   const said = readJson(await ask(nodeId, get(servicePath(uniqueId))));
   const service = parseServices({ services: [said] }, false)?.[0];
   if (!service || service.uniqueId !== uniqueId) throw new CloudnetAnswerError("CloudNet answered with something that is not this service");
-  return { ...service, environment: environmentOf(said) };
+  const { lifeCycle } = said as { lifeCycle?: unknown };
+  return { ...service, environment: environmentOf(said), prepared: lifeCycle === "PREPARED" };
 }
 
 /**
@@ -75,7 +82,7 @@ export function takesCommands(service: Pick<SaidService, "phase" | "startedAt">)
   return service.phase !== "stopped" && service.startedAt !== null;
 }
 
-/** The last lines of a service's console, oldest first, as it wrote them (CloudNet keeps 65 by default, and drops their colours). */
+/** The last lines of a service's console, oldest first, as it wrote them (CloudNet keeps SERVICE_LOG_LINES, set at the install, and drops their colours). */
 export async function serviceLogLines(nodeId: string, uniqueId: string): Promise<string[]> {
   return linesOf(await ask(nodeId, get(servicePath(uniqueId, "logLines")))).slice(-CONSOLE_LINES_MAX);
 }
@@ -135,6 +142,19 @@ export async function taskSituation(nodeId: string, task: string): Promise<TaskS
     services,
     clusterNodes: cluster.map((node) => node.cloudnetNode),
   };
+}
+
+/**
+ * Starts a service that was just made, if CloudNet left it as it was: with
+ * the start in the order to make it, it does that now and then, and a second
+ * word starts it. Best effort: it was made, whatever becomes of this.
+ */
+export async function startIfLeft(nodeId: string, uniqueId: string): Promise<void> {
+  try {
+    if ((await serviceNow(nodeId, uniqueId)).prepared) await setLifecycle(nodeId, uniqueId, "start");
+  } catch (err) {
+    console.warn("[networks] Whether a service that was made also starts could not be seen:", err);
+  }
 }
 
 /**

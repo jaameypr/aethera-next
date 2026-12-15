@@ -47,6 +47,10 @@ interface ServerPlain {
   version?: string;
   modLoader?: string;
   serverType?: string;
+  /** A modpack server's loader, as the panel read it from the pack. */
+  resolvedLoader?: string;
+  /** The loader its settings give for the PROXY protocol, before the pack's. */
+  proxyLoader?: string | null;
   port: number;
   rconPort?: number;
   memory: number;

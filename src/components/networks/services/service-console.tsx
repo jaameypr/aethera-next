@@ -143,7 +143,7 @@ export function ServiceConsole({ userId }: { /** Whose command history it is. */
   });
 
   const runs = service.listed && service.phase !== "stopped" && service.startedAt !== null;
-  const away = stale || service.node?.connected === false || stopped !== null || (failure !== null && NO_INPUT.has(failure));
+  const away = stale || service.old || stopped !== null || (failure !== null && NO_INPUT.has(failure));
 
   async function send(command: string): Promise<boolean | "back"> {
     const echo = append([{ stream: "stdout", note: "echo", message: `> ${visibleText(command)}` }]);

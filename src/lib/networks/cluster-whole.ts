@@ -1,4 +1,6 @@
 import type { SeenNode } from "./cluster-cloudnet";
+import { isMember, type ClusterNode } from "./cluster-nodes";
+import type { NetworkLink } from "./state-types";
 
 /**
  * Whether a cluster is one, from what each of its nodes says of the others
@@ -52,4 +54,40 @@ export function groupsOf(members: readonly Told[]): string[][] {
     groups.push(group.sort((a, b) => startOf(a) - startOf(b)));
   }
   return groups.sort((a, b) => b.length - a.length || startOf(a[0]) - startOf(b[0])).map((group) => group.map((one) => one.id));
+}
+
+/**
+ * Whose word counts for the whole cluster, of those that said something: a
+ * node of the first group, `asked` itself if it is in it. null: nobody said
+ * anything.
+ */
+export function speakerOf(told: readonly Told[], asked: string): string | null {
+  const said = new Set(told.flatMap((one) => (one.seen ? [one.id] : [])));
+  const [main] = groupsOf(told).map((group) => group.filter((id) => said.has(id))).filter((group) => group.length > 0);
+  return main ? (main.includes(asked) ? asked : main[0]) : null;
+}
+
+/**
+ * Every two nodes of the cluster, and whether they are connected. Where
+ * neither of two said so itself, they are if one that did hears from both.
+ */
+export function linksOf(nodes: readonly Pick<ClusterNode, "id" | "state" | "cluster">[], told: readonly Told[]): NetworkLink[] {
+  const inIt = nodes.filter((node) => node.state === "active" && node.cluster !== null);
+  const known = new Map(told.map((one) => [one.id, one]));
+  const groups = groupsOf(told);
+  const state = (a: string, b: string): NetworkLink["state"] => {
+    const [one, other] = [known.get(a), known.get(b)];
+    if (!told.some((each) => each.seen)) return "unknown";
+    if (!one || !other) return "apart";
+    if (one.seen || other.seen) return connected(one, other) ? "connected" : "apart";
+    return groups.some((group) => group.includes(a) && group.includes(b)) ? "connected" : "apart";
+  };
+  const members = inIt.some((node) => isMember(node));
+  return inIt.flatMap((a, i) =>
+    inIt.slice(i + 1).flatMap((b): NetworkLink[] => {
+      if (isMember(a) && isMember(b)) return [{ nodes: [a.id, b.id], state: state(a.id, b.id) }];
+      // Two on their way in are going to the cluster, not to each other, once there is one.
+      return members && !isMember(a) && !isMember(b) ? [] : [{ nodes: [a.id, b.id], state: "joining" }];
+    }),
+  );
 }

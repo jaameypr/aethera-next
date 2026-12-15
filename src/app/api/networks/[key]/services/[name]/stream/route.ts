@@ -26,8 +26,9 @@ export const GET = withService("network.console", async (req, { session, access,
   const found = await findService(access, name, req.nextUrl.searchParams.get("run") ?? undefined);
   const key = `service:${access.id}:${found.service.uniqueId}`;
   return guardedStream(req, {
-    userId: session.userId,
+    session,
     of: key,
+    networkId: access.id,
     check: async () => {
       await assertStillHolding(access.id, session.userId, "network.console");
       return null;

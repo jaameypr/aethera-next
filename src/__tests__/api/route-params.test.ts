@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, vi, beforeAll } from "vitest";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { NextRequest } from "next/server";
@@ -9,6 +9,9 @@ import { canonicalParams, OBJECT_ID_PARAMS, requestedId } from "@/lib/api/object
 // withAuth and withPermission, or by canonicalParams in a route (or a page)
 // that reads its params itself. The scan below fails for a route that does
 // neither, and for a param nobody said whether it is an ObjectId.
+
+// Whose request it is does not matter here, and there is no database to ask (see closed-account.test).
+vi.mock("@/lib/auth/account", () => ({ accountIsOpen: async () => true }));
 
 const ID = "65fabc0000000000000000a1";
 const UPPER = ID.toUpperCase();
@@ -68,7 +71,10 @@ const OTHER_PARAMS: Record<string, string> = {
   key: "a project's key",
   path: "a file's path, every case of it",
   filename: "a file's name",
-  name: "a player's name",
+  name: "a player's, a CloudNet service's or a template's name",
+  storage: "the name of a CloudNet template storage",
+  prefix: "the first half of a template's name",
+  playerId: "a player's UUID; the players service gives it its lower-case text",
   moduleId: "a module's name in the registry",
   modId: "a mod's id at Modrinth or CurseForge",
   guildId: "a Discord server's id, digits only",
@@ -80,8 +86,6 @@ const OTHER_PARAMS: Record<string, string> = {
 /** The routes with an id param that are not wrapped, and why. Each reads its params through canonicalParams. */
 const NOT_WRAPPED: Record<string, string> = {
   "discord/internal/servers/[id]/logs": "the Discord module calls it, with its API key and no session",
-  "jobs/[jobId]/progress": "an event stream that reads the session itself",
-  "servers/[id]/metrics/snapshot": "reads the session itself",
 };
 
 const SRC = join(process.cwd(), "src");

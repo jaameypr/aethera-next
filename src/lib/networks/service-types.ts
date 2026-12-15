@@ -21,6 +21,8 @@ export interface ServiceView {
    * files are still on the node.
    */
   listed: boolean;
+  /** All of this is the last that was known of it: its node is away, or CloudNet there. Nothing can be done with it now. */
+  old: boolean;
   /** CloudNet's id of this run of it: another one under the same name has another. null when it is not listed. */
   uniqueId: string | null;
   /** null when it is not known. */

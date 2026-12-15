@@ -4,7 +4,7 @@ import { HttpError } from "@/lib/api/errors";
 
 /**
  * The large transfers of templates (an upload, a zip unpacked, a file or a
- * zip downloaded), one at a time per node (#60). CloudNet answers every call
+ * zip downloaded, a copy to the other nodes), one at a time per node (#60). CloudNet answers every call
  * of a node on one thread: while it packs a template or takes a large file,
  * its console, its services and its templates wait for it. Two at once would
  * only make that longer. The page says which one runs.
@@ -15,7 +15,7 @@ import { HttpError } from "@/lib/api/errors";
  */
 
 export interface RunningTransfer {
-  kind: "upload" | "unpack" | "download" | "pack";
+  kind: "upload" | "unpack" | "download" | "pack" | "push";
   /** "<storage>/<prefix>/<name>". */
   template: string;
   /** When it began, in milliseconds. */

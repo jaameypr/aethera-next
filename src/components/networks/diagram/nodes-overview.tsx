@@ -10,7 +10,7 @@ import { useLocale } from "@/context/locale-context";
 import { useMediaQuery, useStoredText } from "@/lib/hooks/use-client-store";
 import { Dot } from "./network-list";
 import { overviewOf, type Overview, type OverviewMachine, type OverviewNetworkRow, type OverviewNodeRow } from "./overview";
-import { connectionWords, countWords, localLine, networkLine } from "./overview-texts";
+import { CONNECTION_TONES, connectionWords, countWords, localLine, networkLine } from "./overview-texts";
 
 const K = "networkDiagram.overview";
 
@@ -85,7 +85,7 @@ function OverviewList({ overview }: { overview: Overview }) {
   const { t } = words;
   const machine = (m: OverviewMachine) => (
     <li key={m.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2.5 text-sm">
-      <Dot tone={m.connection === "connected" ? "running" : m.connection === "waiting" ? "starting" : m.connection === "unserved" ? "inRound" : "away"} />
+      <Dot tone={CONNECTION_TONES[m.connection]} />
       <span className="font-medium">{m.name}</span>
       {m.forced && <Badge variant="outline">{t("networkDiagram.local")}</Badge>}
       <span className={m.connection === "away" ? "text-warning" : "text-muted-foreground"}>{connectionWords(m, words)}</span>

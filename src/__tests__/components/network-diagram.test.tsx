@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { NetworkDiagram } from "@/components/networks/diagram/network-diagram";
 import type { NetworkState } from "@/lib/networks/state-types";
 import type { NetworkTabId } from "@/lib/networks/tabs";
-import { NODE_1, NODE_2, fullNetwork, largeNetwork, network, node, service, task } from "../networks/diagram-fixture";
+import { NODE_1, NODE_2, fullNetwork, largeNetwork, letGo, network, node, oneSilent, service, task } from "../networks/diagram-fixture";
 
 // The start page of a network: its live state as diagrams and as a list. It
 // only shows. The real diagram library draws here, in both views.
@@ -309,6 +309,34 @@ describe("what the page says when there is little to show", () => {
     expect(screen.getByRole("complementary").textContent).toContain("vm-2 is disconnected. This is what was last known.");
     await act(async () => {});
     expect(calls).toEqual([]);
+  });
+
+  it("a node whose CloudNet does not answer beside its runner: says so, and what is shown of it is old", async () => {
+    await open(oneSilent());
+    expect(screen.getByText(/^vm-2: Connected, but its CloudNet is down or cut off/)).toBeTruthy();
+    fireEvent.click(await box(/^BedWars-1,/));
+    expect(screen.getByRole("complementary").textContent).toContain("CloudNet on vm-2 is down or cut off from the network. This is what was last known.");
+    await act(async () => {});
+    expect(calls).toEqual([]);
+    cleanup();
+    await open(oneSilent());
+    await choose("List");
+    const items = within(screen.getByRole("tabpanel")).getAllByRole("listitem");
+    expect(items.filter((li) => li.textContent?.includes("its CloudNet is down or cut off")).map((li) => li.querySelector("button")?.textContent)).toContain("BedWars-1");
+  });
+
+  it("a static service CloudNet let go of: is there as stopped, with its page, and asks for no log", async () => {
+    await open(letGo());
+    fireEvent.click(await box(/^Survival-2,/));
+    const panel = screen.getByRole("complementary");
+    expect(panel.textContent).toContain("CloudNet let go of this service when it stopped");
+    expect(within(panel).getByRole("link").getAttribute("href")).toBe("/networks/hub/services/Survival-2");
+    await act(async () => {});
+    expect(calls).toEqual([]);
+    cleanup();
+    await open(letGo());
+    await choose("List");
+    expect(screen.getByRole("button", { name: "Creative-1" })).toBeTruthy();
   });
 
   it("many nodes away: says so in one note, with the first ones", async () => {

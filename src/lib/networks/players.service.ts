@@ -12,12 +12,15 @@ import {
 } from "@/host/protocol/cloudnet";
 import { HttpError, INTERNAL_ERROR, INTERNAL_ERROR_TEXT } from "@/lib/api/errors";
 import { ProjectLogModel, type ProjectLogAction } from "@/lib/db/models/project-log";
+import { assertCloudnetReachable } from "@/lib/nodes/cloudnet.service";
 import { consoleCall, readJson } from "./cloudnet-client";
 import { sanitizeConsoleLine } from "./console-text";
+import { assertWithinChangeLimit } from "./console.service";
 import { assertStillHolding, type NetworkAccess } from "./network-access";
 import { logNetworkAction } from "./network-log";
 import { listNodesOfNetwork } from "./network-nodes";
 import { getNetworkState } from "./network-state";
+import { nodeOf, playersOnline } from "./state-facts";
 import type { NetworkPlayerState, NetworkServiceState, NetworkState } from "./state-types";
 
 /**
@@ -25,8 +28,10 @@ import type { NetworkPlayerState, NetworkServiceState, NetworkState } from "./st
  * keeps), and the two things a manager may do to one: kick them from the
  * network, and send them to a server of it. Both need network.players, and
  * both are in the network's log, with the player's name and the target; the
- * entry is written before anything is sent (no entry, nothing sent), and is
- * set to "refused" when CloudNet certainly did not do it.
+ * entry is written before anything is sent (no entry, nothing sent). It is
+ * set to "refused" when CloudNet certainly did not do it, and to "unknown"
+ * when it did not say: then the order is sent to no other node either, as the
+ * player may be gone already.
  *
  * A player is a UUID in checked form that must be in the network's own state
  * (a player of another network, or one who left, is 404 PLAYER_NOT_FOUND and
@@ -47,14 +52,17 @@ export interface PlayersView {
   problem: string | null;
   /** null: no Bridge module, or not known yet. */
   players: NetworkPlayerState[] | null;
+  /** How many there are, also those `players` has no room for; null when nobody knows. */
+  online: number | null;
   /** The servers a player may be sent to now, with their task. */
   servers: { name: string; task: string }[];
   /** The user may kick and send. */
   canAct: boolean;
 }
 
-/** Whether a service takes a player that is sent to it. */
-function takesPlayers(service: NetworkServiceState): boolean {
+/** Whether a service takes a player that is sent to it. One on a node that is gone from its cluster runs, if at all, where nobody can be sent to. */
+function takesPlayers(service: NetworkServiceState, state: NetworkState): boolean {
+  if (service.old || (!state.stale && nodeOf(service, state)?.cloudnetAlive === false)) return false;
   return service.kind === "server" && (service.phase === "running" || service.phase === "inRound");
 }
 
@@ -76,8 +84,9 @@ export async function playersView(access: NetworkAccess): Promise<PlayersView> {
             server: p.server,
             onlineSince: p.onlineSince,
           })),
+    online: playersOnline(state),
     servers: state.services
-      .filter(takesPlayers)
+      .filter((service) => takesPlayers(service, state))
       .map((s) => ({ name: s.name, task: s.task }))
       .sort((a, b) => a.name.localeCompare(b.name, "en", { numeric: true })),
     canAct: access.permissions.has("network.players"),
@@ -106,49 +115,52 @@ function playerIn(state: NetworkState, playerId: unknown): NetworkPlayerState {
   return player;
 }
 
-/** The nodes of the network that are connected now, in a fixed order. */
-async function connectedNodes(access: NetworkAccess): Promise<string[]> {
+/** The nodes of the network that are connected now: first those whose CloudNet is there, as far as the state knows. */
+async function connectedNodes(access: NetworkAccess, state: NetworkState): Promise<string[]> {
+  const silent = new Set(state.nodes.filter((n) => n.cloudnetAlive === false).map((n) => n.id));
   const nodes = await listNodesOfNetwork(access.id);
-  return nodes.filter((n) => n.state === "active" && n.online).map((n) => n.id);
+  return nodes
+    .filter((n) => n.state === "active" && n.online)
+    .map((n) => n.id)
+    .sort((a, b) => Number(silent.has(a)) - Number(silent.has(b)));
 }
 
 /**
- * Does one call of the Bridge: on the first node that answers. The player
- * lives in the whole cluster, so any node of it will do; one that cannot be
- * reached is passed over. An answer is whatever CloudNet said, and 404 is the
- * player gone. `beforeSend` runs right before each try.
+ * Does one call of the Bridge. The player lives in the whole cluster, so any
+ * node of it will do: the first one that is there, once. A node that has got
+ * the call may have done it, whatever becomes of its answer, so no other one
+ * is asked after that. An answer is whatever CloudNet said, and 404 is the
+ * player gone. `beforeSend` runs right before the call.
  */
 async function bridgeCall(
-  access: NetworkAccess,
+  nodes: string[],
   call: { path: string; query: Record<string, string>; body?: unknown },
   beforeSend: () => Promise<void>,
 ): Promise<RestAnswer> {
-  const nodes = await connectedNodes(access);
-  if (nodes.length === 0) throw noNode();
-  let last: unknown;
   for (const nodeId of nodes) {
-    await beforeSend();
     try {
-      return await consoleCall(nodeId, { method: "POST", ...call });
+      await assertCloudnetReachable(nodeId);
     } catch (err) {
-      if (isHostError(err) && err.code === "HOST_UNREACHABLE") {
-        last = err;
-        continue;
-      }
+      if (isHostError(err) && err.code === "HOST_UNREACHABLE") continue;
       throw err;
     }
+    await beforeSend();
+    return consoleCall(nodeId, { method: "POST", ...call });
   }
-  throw last ?? noNode();
+  throw noNode();
 }
 
-/** Why an entry's order did not go out or was not done; best effort: a failure leaves "requested", the safe side. */
-async function markRefused(entry: string, reason: RefusedFor): Promise<void> {
+/** How an entry's order ended; best effort: a failure leaves "requested", the safe side. `reason` is what somebody typed, so why it was refused stands beside it. */
+async function mark(entry: string, outcome: { outcome: "refused"; refusedFor: RefusedFor } | { outcome: "unknown" }): Promise<void> {
+  const set = Object.fromEntries(Object.entries(outcome).map(([name, value]) => [`details.${name}`, value]));
   try {
-    await ProjectLogModel.updateOne({ _id: entry }, { $set: { "details.outcome": "refused", "details.reason": reason } });
+    await ProjectLogModel.updateOne({ _id: entry }, { $set: set });
   } catch (err) {
-    console.warn("[networks] The entry of a player order that was not done could not be marked:", err);
+    console.warn("[networks] The entry of a player order could not be marked with its end:", err);
   }
 }
+
+const markRefused = (entry: string, refusedFor: RefusedFor) => mark(entry, { outcome: "refused", refusedFor });
 
 interface Order {
   action: ProjectLogAction;
@@ -159,10 +171,20 @@ interface Order {
   path: string;
   query: Record<string, string>;
   body?: unknown;
+  /** What the player and the target come from. */
+  state: NetworkState;
+}
+
+export interface PlayerOrderOutcome {
+  player: { id: string; name: string };
+  /** unknown: it was sent, and nobody said in time what became of it. It is not sent again. */
+  outcome: "done" | "unknown";
 }
 
 /** Logs an order, sends it, and says how it ended; the player who left meanwhile is 404. */
-async function carryOut(access: NetworkAccess, actorId: string, order: Order): Promise<{ player: { id: string; name: string } }> {
+async function carryOut(access: NetworkAccess, actorId: string, order: Order): Promise<PlayerOrderOutcome> {
+  assertWithinChangeLimit(access.id, actorId);
+  const player = { id: order.player.uniqueId, name: order.player.name };
   const name = sanitizeConsoleLine(order.player.name).slice(0, NAME_LOG_MAX);
   let entry: string;
   try {
@@ -181,8 +203,8 @@ async function carryOut(access: NetworkAccess, actorId: string, order: Order): P
   }
   let sent = false;
   try {
-    const answer = await bridgeCall(access, { path: order.path, query: order.query, body: order.body }, async () => {
-      sent = false;
+    const nodes = await connectedNodes(access, order.state);
+    const answer = await bridgeCall(nodes, { path: order.path, query: order.query, body: order.body }, async () => {
       // The right is asked for again, now: the route looked some moments ago.
       await assertStillHolding(access.id, actorId, "network.players");
       sent = true;
@@ -198,18 +220,23 @@ async function carryOut(access: NetworkAccess, actorId: string, order: Order): P
     }
     // Throws CloudNet's own words for any other failure.
     if (answer.status < 200 || answer.status > 299) readJson(answer);
-    return { player: { id: order.player.uniqueId, name: order.player.name } };
+    return { player, outcome: "done" };
   } catch (err) {
     if (err instanceof HttpError && (err.code === "PLAYER_NOT_FOUND" || err.code === "NO_BRIDGE")) throw err;
     const code = err instanceof HttpError || isHostError(err) ? err.code : undefined;
-    if (!sent || code === "HOST_UNREACHABLE" || code === "NODE_OFFLINE") {
+    if (!sent) {
       await markRefused(entry, code === "NETWORK_NOT_FOUND" || code === "NETWORK_FORBIDDEN" ? "access" : "offline");
-    } else if (code !== undefined && NOT_DONE.has(code)) {
+      throw err;
+    }
+    if (code !== undefined && NOT_DONE.has(code)) {
       // CloudNet (or the runner) said no: it was not done.
       await markRefused(entry, "node");
+      throw err;
     }
-    // Anything else (no answer in time, a connection lost) may have gone through: the entry stays.
-    throw err;
+    // Anything else (no answer in time, a connection lost) may have gone through.
+    console.warn(`[networks] The end of a player order (${order.action}) is not known:`, err);
+    await mark(entry, { outcome: "unknown" });
+    return { player, outcome: "unknown" };
   }
 }
 
@@ -219,7 +246,7 @@ export async function kickPlayer(
   actorId: string,
   playerId: unknown,
   reason: unknown,
-): Promise<{ player: { id: string; name: string } }> {
+): Promise<PlayerOrderOutcome> {
   let text = KICK_REASON_DEFAULT;
   if (reason !== undefined && reason !== null && !(typeof reason === "string" && reason.trim() === "")) {
     const trimmed = typeof reason === "string" ? reason.trim() : reason;
@@ -227,8 +254,10 @@ export async function kickPlayer(
     if (problem) throw new HttpError(400, problem, "BAD_REASON");
     text = trimmed as string;
   }
-  const player = playerIn(await getNetworkState(access.id), playerId);
+  const state = await getNetworkState(access.id);
+  const player = playerIn(state, playerId);
   return carryOut(access, actorId, {
+    state,
     action: "NETWORK_PLAYER_KICKED",
     player,
     details: { reason: text, reasonGiven: text !== KICK_REASON_DEFAULT },
@@ -244,7 +273,7 @@ export async function sendPlayer(
   actorId: string,
   playerId: unknown,
   target: unknown,
-): Promise<{ player: { id: string; name: string }; target: string }> {
+): Promise<PlayerOrderOutcome & { target: string }> {
   if (typeof target !== "string" || !CLOUDNET_SERVICE_NAME.test(target)) {
     throw new HttpError(400, "Not the name of a server", "BAD_TARGET");
   }
@@ -254,15 +283,16 @@ export async function sendPlayer(
   if (!service || service.kind !== "server") {
     throw new HttpError(404, "That server is not in this network", "TARGET_NOT_FOUND");
   }
-  if (!takesPlayers(service)) {
+  if (!takesPlayers(service, state)) {
     throw new HttpError(409, "That server is not running, so nobody can be sent to it", "TARGET_UNAVAILABLE");
   }
-  await carryOut(access, actorId, {
+  const ended = await carryOut(access, actorId, {
+    state,
     action: "NETWORK_PLAYER_SENT",
     player,
     details: { server: service.name, task: service.task },
     path: playerSendPath(player.uniqueId.toLowerCase()),
     query: { target: service.name },
   });
-  return { player: { id: player.uniqueId, name: player.name }, target: service.name };
+  return { ...ended, target: service.name };
 }

@@ -52,12 +52,23 @@ export function taskText(task: TaskView, t: TFunction): string {
   return task.minServices === null ? kind : `${kind} · ${t(`${K}.min`, { count: task.minServices })}`;
 }
 
-/** What a node's runner connection is like. */
+/** Whether a node is there: its runner, and its CloudNet beside it. */
 export function connectionText(node: NetworkNodeState, { t, locale }: Words): string {
-  if (node.connected) return t(`${K}.connected`);
+  if (node.connected) return t(node.cloudnetAlive === false ? `${K}.cloudnetAway` : `${K}.connected`);
   return node.disconnectedSince === null
     ? t(`${K}.disconnected`)
     : t(`${K}.disconnectedSince`, { time: whenText(node.disconnectedSince, locale) });
+}
+
+/** How a node is connected to the others of its cluster, in words: what the lines between the machines show. */
+export function linkTexts(nodeId: string, state: NetworkState, t: TFunction): string[] {
+  return (["connected", "apart", "joining", "unknown"] as const).flatMap((link) => {
+    const others = state.links
+      .filter((one) => one.state === link && one.nodes.includes(nodeId))
+      .map(({ nodes: [a, b] }) => state.nodes.find((node) => node.id === (a === nodeId ? b : a))?.name)
+      .filter((name) => name !== undefined);
+    return others.length > 0 ? [t(`networkCluster.linkTo.${link}`, { nodes: others.join(", ") })] : [];
+  });
 }
 
 export function memoryText(used: number, total: number, t: TFunction): string {

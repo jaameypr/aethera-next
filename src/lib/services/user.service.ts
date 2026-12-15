@@ -1,5 +1,6 @@
 import "server-only";
 
+import { AccessRefusalError, badRequest } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { assertNotChanged, COUNTED, stillAs, type RecordVersion } from "@/lib/db/record-version";
 import { UserModel, type IUser } from "@/lib/db/models/user";
@@ -8,7 +9,10 @@ import {
   comparePassword,
   generateTempPassword,
 } from "@/lib/auth/password";
-import { badRequest } from "@/lib/api/errors";
+import { accountClosed } from "@/lib/auth/account";
+import { revokeAccountSessions } from "@/lib/auth/refresh-rotation";
+import type { SessionAccount } from "@/lib/auth/sessions";
+import { changingAccounts } from "./access-turns";
 import { assertOwnsNoNetwork, leaveAllNetworks } from "@/lib/networks/account-removal";
 import { canonicalId } from "@/lib/networks/ids";
 import { sendPasswordResetMail } from "./smtp-module.service";
@@ -18,11 +22,12 @@ import type { PermissionEntry } from "@/lib/api/types";
 /**
  * A user as the service hands it out: to the users page, its actions and the
  * user API, and so to a browser. The password hash stays in the database;
- * only the login and the password changes read it.
+ * only the login and the password changes read it. So does the number its
+ * sessions go by.
  */
-export type PublicUser = Omit<IUser, "passwordHash">;
+export type PublicUser = Omit<IUser, "passwordHash" | "sessionEpoch">;
 
-const NO_HASH = "-passwordHash";
+const NO_HASH = "-passwordHash -sessionEpoch";
 
 // The writes to a user take `expected`, the version an access check read (see
 // record-version): they go through only while the user is still that one.
@@ -49,53 +54,66 @@ export async function getByUsernameOrEmail(
     .lean<PublicUser>();
 }
 
-export async function createUser(data: {
-  username: string;
-  email?: string;
-  password?: string;
-  enabled?: boolean;
-  roles?: string[];
-  permissions?: PermissionEntry[];
-}): Promise<{ user: PublicUser; tempPassword?: string; emailSent?: boolean }> {
+/**
+ * Creates an account. `check` refuses who may not; it takes its turn together
+ * with the write (see access-turns), while the hashing and the mail, which
+ * take long, are outside it.
+ */
+export async function createUser(
+  data: {
+    username: string;
+    email?: string;
+    password?: string;
+    enabled?: boolean;
+    roles?: string[];
+    permissions?: PermissionEntry[];
+  },
+  check?: () => Promise<unknown>,
+): Promise<{ user: PublicUser; tempPassword?: string; emailSent?: boolean }> {
   await connectDB();
 
-  let passwordHash: string;
-  let tempPassword: string | undefined;
-  let emailSent = false;
+  // Given directly (no-mail flow), or a temporary one (invitation flow).
+  const tempPassword = data.password ? undefined : generateTempPassword();
+  const passwordHash = await hashPassword(data.password || tempPassword!);
 
-  if (data.password) {
-    // Direct password provided (setup wizard / no-mail flow)
-    passwordHash = await hashPassword(data.password);
-  } else {
-    // Generate temp password (invitation flow)
-    tempPassword = generateTempPassword();
-    passwordHash = await hashPassword(tempPassword);
-
-    // Try to send invitation email via SMTP module
-    if (data.email) {
-      const { sendPasswordResetMail: sendWelcome } = await import("./smtp-module.service");
-      // Reuse password-reset endpoint — same data shape (to, username, tempPassword)
-      const result = await sendWelcome({
-        to: data.email,
-        username: data.username,
-        tempPassword,
-      });
-      emailSent = result.sent;
-    }
-  }
-
-  const user = await UserModel.create({
-    username: data.username.toLowerCase(),
-    email: (data.email || `${data.username}@localhost`).toLowerCase(),
-    passwordHash,
-    enabled: data.enabled ?? true,
-    roles: data.roles || [],
-    permissions: data.permissions || [],
+  const user = await changingAccounts(async () => {
+    await check?.();
+    return UserModel.create({
+      username: data.username.toLowerCase(),
+      email: (data.email || `${data.username}@localhost`).toLowerCase(),
+      passwordHash,
+      enabled: data.enabled ?? true,
+      roles: data.roles || [],
+      permissions: data.permissions || [],
+    });
   });
+
+  // Once the account is there: no mail names one that was refused.
+  let emailSent = false;
+  if (tempPassword && data.email) {
+    // Reuse password-reset endpoint — same data shape (to, username, tempPassword)
+    const result = await sendPasswordResetMail({ to: data.email, username: data.username, tempPassword });
+    emailSent = result.sent;
+  }
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { passwordHash: _hash, ...userObj } = user.toObject() as IUser;
   return { user: userObj as PublicUser, tempPassword, emailSent };
+}
+
+/**
+ * The account's next number, written with what ends its sessions: whatever
+ * was opened with the one before is over, from that moment (see auth/account).
+ */
+const SESSIONS_OVER = { $inc: { ...COUNTED.$inc, sessionEpoch: 1 } };
+
+/**
+ * A disabled account's sessions end for good, not for as long as it is
+ * disabled: who had taken one over is not back in when it is enabled again.
+ */
+async function endSessions(id: string): Promise<void> {
+  accountClosed(id);
+  await revokeAccountSessions(id);
 }
 
 export async function updateUser(
@@ -123,12 +141,13 @@ export async function updateUser(
 
   const user = await UserModel.findOneAndUpdate(
     stillAs(id, expected),
-    { $set: update, ...COUNTED },
+    { $set: update, ...(update.enabled === false ? SESSIONS_OVER : COUNTED) },
     { returnDocument: "after" },
   )
     .select(NO_HASH)
     .lean<PublicUser>();
   if (!user) await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
+  if (user && update.enabled === false) await endSessions(id);
   return user;
 }
 
@@ -138,44 +157,73 @@ export async function setEnabled(
   expected?: RecordVersion,
 ): Promise<void> {
   await connectDB();
-  const result = await UserModel.updateOne(stillAs(id, expected), { $set: { enabled }, ...COUNTED });
+  const result = await UserModel.updateOne(stillAs(id, expected), {
+    $set: { enabled },
+    ...(enabled ? COUNTED : SESSIONS_OVER),
+  });
   if (result.matchedCount === 0) await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
+  else if (!enabled) await endSessions(id);
 }
 
 /**
  * Deletes an account: 409 OWNS_NETWORKS for one that owns networks; a member
- * leaves its networks. 400 for anything that is no id: an object from a
- * server action's caller would be a question to the database, not an id.
- * With `expected`, only while the record is still that one (409 otherwise).
+ * leaves its networks, and their logs name `actorId` for it. 400 for anything
+ * that is no id: an object from a server action's caller would be a question
+ * to the database, not an id. With `expected`, only while the record is still
+ * that one (409 otherwise).
  */
-export async function deleteUser(userId: string, expected?: RecordVersion): Promise<void> {
+export async function deleteUser(userId: string, actorId: string, expected?: RecordVersion): Promise<void> {
   const id = canonicalId(userId);
   if (!id) throw badRequest("Not a user id");
   await connectDB();
   await assertOwnsNoNetwork(id);
+  const user = await UserModel.findById(id).select("username").lean();
   const result = await UserModel.deleteOne(stillAs(id, expected));
   if (result.deletedCount === 0) await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
-  await leaveAllNetworks(id);
+  else accountClosed(id);
+  await leaveAllNetworks(id, user?.username ?? id, actorId);
 }
 
+/** A new password ends the sessions. In the same turn the refresh tokens are revoked. */
+const newPassword = (passwordHash: string) => ({ $set: { passwordHash }, ...SESSIONS_OVER });
+
+/**
+ * Gives the account a new password, and mails it if it can. `check` refuses
+ * who may not, and gives the version it read; it takes its turn together with
+ * the write (see access-turns), while the hashing and the mail, which take
+ * long, are outside it. Every session of the account ends; `account` is what
+ * a new one is started from, for who reset their own: `byId` says who asks,
+ * and nobody is mailed the password they are shown.
+ */
 export async function resetPassword(
   id: string,
-  expected?: RecordVersion,
-): Promise<{ tempPassword: string; emailSent: boolean }> {
+  check?: () => Promise<RecordVersion | undefined>,
+  byId?: string,
+): Promise<{ tempPassword: string; emailSent: boolean; account: SessionAccount }> {
   await connectDB();
-  const user = await UserModel.findById(id).select("email username").lean();
-  if (!user) throw new Error("User not found");
-
   const tempPassword = generateTempPassword();
   const passwordHash = await hashPassword(tempPassword);
-  const result = await UserModel.updateOne(stillAs(id, expected), { $set: { passwordHash }, ...COUNTED });
-  if (result.matchedCount === 0) {
-    await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
-    throw new Error("User not found");
-  }
+
+  const user = await changingAccounts(async () => {
+    const expected = await check?.();
+    const changed = await UserModel.findOneAndUpdate(stillAs(id, expected), newPassword(passwordHash), {
+      returnDocument: "after",
+    })
+      .select("email username roles sessionEpoch")
+      .lean<Pick<IUser, "email" | "username"> & SessionAccount>();
+    if (!changed) {
+      await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
+      throw new Error("User not found");
+    }
+    await revokeAccountSessions(changed._id);
+    return changed;
+  });
 
   let emailSent = false;
-  if (user.email) {
+  // Their own: it is on the page they are looking at. Every session of theirs
+  // is over until the caller has started the next, which no mail server holds up.
+  const ownAccount = canonicalId(byId) === String(user._id);
+  if (user.email && !ownAccount) {
     const result = await sendPasswordResetMail({
       to: user.email,
       username: user.username,
@@ -184,22 +232,44 @@ export async function resetPassword(
     emailSent = result.sent;
   }
 
-  return { tempPassword, emailSent };
+  const { _id, roles, sessionEpoch } = user;
+  return { tempPassword, emailSent, account: { _id, roles, sessionEpoch } };
 }
 
+/**
+ * Changes a password by who proves the one it has. Hashing the new one takes
+ * a while: it is written only while the account still has the one that was
+ * proven, and is not disabled. An admin who gave it another one meanwhile has
+ * the last word. Every session of the account ends, the caller's too: it goes
+ * on with a new one (see goOnAfterNewPassword), started from what this returns.
+ */
 export async function changePassword(
   userId: string,
   data: { currentPassword: string; newPassword: string },
-): Promise<void> {
+): Promise<SessionAccount> {
   await connectDB();
   const user = await UserModel.findById(userId);
   if (!user) throw new Error("User not found");
 
   const valid = await comparePassword(data.currentPassword, user.passwordHash);
-  if (!valid) throw new Error("Current password is incorrect");
+  if (!valid) throw new AccessRefusalError(400, "Current password is incorrect", "WRONG_PASSWORD");
 
-  user.passwordHash = await hashPassword(data.newPassword);
-  await user.save();
+  const passwordHash = await hashPassword(data.newPassword);
+  // In turn: it changes the record an admin's change may just have checked.
+  return changingAccounts(async () => {
+    const changed = await UserModel.findOneAndUpdate(
+      { _id: userId, passwordHash: user.passwordHash, enabled: { $ne: false } },
+      newPassword(passwordHash),
+      { returnDocument: "after" },
+    )
+      .select("roles sessionEpoch")
+      .lean<SessionAccount>();
+    if (!changed) {
+      throw new AccessRefusalError(409, "This was changed in the meantime: reload and try again", "CHANGED_MEANWHILE");
+    }
+    await revokeAccountSessions(changed._id);
+    return changed;
+  });
 }
 
 /** The longest text the user search looks for (no username is longer). */

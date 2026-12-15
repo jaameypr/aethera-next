@@ -168,7 +168,8 @@ export class BackupStore {
   /**
    * Keeps what `tar` gives as the backup `backup`. Whole and on disk once
    * this returns; nothing of it stays when it fails. `saved` is asked once
-   * every file was read: only then is it known how the world was.
+   * every file was read: only then is it known how the world was. What
+   * `tar` holds open is the caller's to close: it may not even be begun here.
    */
   async keep(
     of: { backup: string; service: string; saved: () => Promise<SaveState> },
@@ -176,17 +177,19 @@ export class BackupStore {
   ): Promise<BackupDone> {
     const part = this.file(of.backup, ".part");
     if ((await this.list()).some((one) => one.backup === of.backup)) {
-      await tar.return({});
       throw new HostError("REFUSED", "There is a backup of this id already");
     }
-    let skipped = 0;
+    const told = { skipped: 0, cut: 0 };
     let sum: TarLimits = { entries: 0, bytes: 0 };
     // The generator's last word is lost to a for-await: taken here.
     let saved: SaveState = "unconfirmed";
     const source = (async function* () {
       const end = yield* tar;
       saved = await of.saved();
-      if (typeof end.skipped === "number" && Number.isSafeInteger(end.skipped) && end.skipped >= 0) skipped = end.skipped;
+      for (const name of ["skipped", "cut"] as const) {
+        const count = end[name];
+        if (typeof count === "number" && Number.isSafeInteger(count) && count >= 0) told[name] = count;
+      }
     })();
     const checked = readAlong(source, async (copy) => {
       sum = await readTar(copy, { entries: BACKUP_ENTRIES_MAX, bytes: BACKUP_BYTES_MAX }, NO_SINK);
@@ -211,7 +214,7 @@ export class BackupStore {
       } finally {
         await file.close();
       }
-      const done: BackupDone = { size, sha256: hash.digest("hex"), ...sum, skipped, saved };
+      const done: BackupDone = { size, sha256: hash.digest("hex"), ...sum, ...told, saved };
       await rename(part, this.file(of.backup, ".tar.gz"));
       await syncFolder(this.dir);
       const kept: BackupKept = { ...done, backup: of.backup, service: of.service, createdAt: Date.now() };

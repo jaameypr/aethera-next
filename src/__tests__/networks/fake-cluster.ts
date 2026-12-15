@@ -15,8 +15,12 @@ export class FakeCluster {
   readonly names = new Map<string, string>();
   /** The panel nodes whose runner is connected. */
   readonly online = new Set<string>();
-  /** The panel nodes whose CloudNet is down. */
+  /** The panel nodes whose REST API does not answer. */
   readonly down = new Set<string>();
+  /** The panel nodes whose CloudNet has ended: the others say so at once, and list its services no more. */
+  readonly dead = new Set<string>();
+  /** The panel nodes cut off from the others without a word, and since when: those go on calling them READY, and listing their services. */
+  readonly cut = new Map<string, number>();
   services: Obj[] = [saidService("Lobby")];
   tasks: Obj[] = [saidTask("Lobby")];
   players: Obj[] = [];
@@ -47,7 +51,7 @@ export class FakeCluster {
       // As long as anything takes: what is asked beside it would be seen.
       await new Promise((resolve) => setImmediate(resolve));
       if (!this.online.has(nodeId)) throw new HostError("HOST_UNREACHABLE", "The node cannot be reached right now");
-      if (this.down.has(nodeId)) throw new HostError("CLOUDNET_UNREACHABLE", "CloudNet's REST API cannot be reached");
+      if (this.down.has(nodeId) || this.dead.has(nodeId)) throw new HostError("CLOUDNET_UNREACHABLE", "CloudNet's REST API cannot be reached");
       const other = this.instead.get(call.path);
       if (other) return await other();
       const names = leftOutOf(call.method, call.path);
@@ -69,9 +73,15 @@ export class FakeCluster {
       case "/api/v3/node":
         return { nodeInfoSnapshot: { node: { uniqueId: this.names.get(nodeId) } } };
       case "/api/v3/cluster":
-        return { nodes: [...this.names].map(([id, name]) => saidNode(name, { self: id === nodeId, drain: this.draining.has(name) })) };
-      case "/api/v3/service":
-        return { services: this.services };
+        return {
+          nodes: [...this.names].map(([id, name]) =>
+            saidNode(name, { self: id === nodeId, drain: this.draining.has(name), away: this.dead.has(id), at: this.cut.get(id) }),
+          ),
+        };
+      case "/api/v3/service": {
+        const gone = new Set([...this.dead].map((id) => this.names.get(id)));
+        return { services: this.services.filter((service) => !gone.has(homeOf(service))) };
+      }
       case "/api/v3/task":
         return { tasks: this.tasks };
       case "/api/v3/player/online": {
@@ -84,13 +94,17 @@ export class FakeCluster {
   }
 }
 
+/** CloudNet's name of the node a service is on. */
+const homeOf = (service: Obj) =>
+  (service as { configuration?: { serviceId?: { nodeUniqueId?: string } } }).configuration?.serviceId?.nodeUniqueId;
+
 export function json(body: unknown, status = 200): RestAnswer {
   return { status, contentType: "application/json", body: JSON.stringify(body) };
 }
 
 /** Real time, whatever the fake timers do: the database answers on its own. */
 export async function until(check: () => boolean, what: string): Promise<void> {
-  const end = performance.now() + 10_000;
+  const end = performance.now() + 25_000;
   while (!check()) {
     if (performance.now() > end) throw new Error(`Not in time: ${what}`);
     await new Promise((resolve) => setImmediate(resolve));

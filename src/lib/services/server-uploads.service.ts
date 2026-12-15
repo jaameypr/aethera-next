@@ -3,12 +3,14 @@ import "server-only";
 import { isHostError, JobInputError } from "@/host/errors";
 import { FILE_TREE_MAX_ENTRIES, receiveMargin, UPLOAD_IDLE_MS, uploadMaxBytes } from "@/host/limits";
 import { restoreCopyLocation } from "@/host/paths";
+import { ADDON_STREAM_PROTOCOL } from "@/host/protocol/messages";
 import type { BackupJobResult, BackupProgress, FileNode, OpenUploadLimits } from "@/host/types";
 import { badRequest, HttpError, notFound, publicError } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { AsyncJobModel, type IAsyncJob } from "@/lib/db/models/async-job";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { getLocalHost, hostFor, isLocalHost, panelStore, serverRef } from "@/lib/hosts";
+import { runnerFactsOf } from "@/lib/nodes/runner-support";
 import { assertHostReachable } from "@/lib/nodes/server-guards";
 import {
   addonKindFits,
@@ -18,12 +20,14 @@ import {
   uploadAddonStream,
   type AddonEntry,
 } from "@/lib/services/addon.service";
+import { cancelledUpload, rememberCancel, wasCancelled } from "@/lib/services/upload-tombstones";
 import { restoreArchiveViaWorker } from "@/lib/services/backup-strategy.service";
 import { uploadFileStream } from "@/lib/services/file.service";
 import { assertNotMoving } from "@/lib/services/server-move-gate";
 import { checkAddonUpload } from "@/host/guard";
 import { ADDON_MAX_BYTES } from "@/host/limits";
 import type { AddonKind } from "@/host/types";
+import { onSameDisk } from "@/lib/utils/same-disk";
 
 /**
  * A server's uploads that arrive in pieces. Each piece is staged on the
@@ -176,7 +180,6 @@ const shared = globalThis as typeof globalThis & {
   __aetheraUploadTurns?: Map<string, Promise<void>>;
   __aetheraAddonGates?: Map<string, Gate>;
   __aetheraWorldGate?: Gate;
-  __aetheraCancelledUploadsByOwner?: Map<string, Map<string, number>>;
 };
 /** The hand-overs running now, by "<owner>:<uploadId>". */
 export const handOvers = (shared.__aetheraUploadHandOvers ??= new Map());
@@ -185,78 +188,6 @@ const turns = (shared.__aetheraUploadTurns ??= new Map());
 const addonGates = (shared.__aetheraAddonGates ??= new Map());
 /** The world conversions running now, and those waiting for their turn. */
 const worldGate = (shared.__aetheraWorldGate ??= { running: 0, waiting: [] });
-/**
- * Uploads cancelled lately, by owner, then by upload id: until when a piece
- * of each is refused. Oldest first. Only owners with one.
- */
-const cancelled = (shared.__aetheraCancelledUploadsByOwner ??= new Map());
-
-/**
- * How long a piece of a cancelled upload is refused: one that was on its way
- * when the user cancelled arrives within this, and the browser never uses
- * the id of an upload again.
- */
-const CANCELLED_FOR_MS = UPLOAD_IDLE_MS;
-/**
- * The most cancels of one user remembered at once: their oldest is forgotten
- * first. A user's cancels make only their own forgotten.
- */
-const CANCELLED_PER_USER = 64;
-/**
- * The most cancels remembered at once, of all users: past it, the oldest of
- * the user with the most is forgotten first.
- */
-const CANCELLED_MAX = 10_000;
-const CANCELLED_TEXT = "This upload was cancelled";
-const CANCELLED_CODE = "UPLOAD_CANCELLED";
-
-/** Forgets the cancels of `owner` that have ended: the oldest come first. */
-function forgetEnded(owner: string, now: number): void {
-  const theirs = cancelled.get(owner);
-  if (!theirs) return;
-  for (const [uploadId, until] of theirs) {
-    if (until > now) break;
-    theirs.delete(uploadId);
-  }
-  if (theirs.size === 0) cancelled.delete(owner);
-}
-
-function cancelsRemembered(): number {
-  let count = 0;
-  for (const theirs of cancelled.values()) count += theirs.size;
-  return count;
-}
-
-/** From now on, and for CANCELLED_FOR_MS, a first piece of the user's upload is refused. */
-export function rememberCancel(owner: string, uploadId: string): void {
-  const now = Date.now();
-  forgetEnded(owner, now);
-  const theirs = cancelled.get(owner) ?? new Map<string, number>();
-  cancelled.set(owner, theirs);
-  theirs.delete(uploadId);
-  while (theirs.size >= CANCELLED_PER_USER) theirs.delete(theirs.keys().next().value!);
-  if (cancelsRemembered() >= CANCELLED_MAX) {
-    for (const other of [...cancelled.keys()]) forgetEnded(other, now);
-    cancelled.set(owner, theirs);
-    while (cancelsRemembered() >= CANCELLED_MAX) {
-      let most: [string, Map<string, number>] = [owner, theirs];
-      for (const other of cancelled) if (other[1].size > most[1].size) most = other;
-      const [whose, ids] = most;
-      ids.delete(ids.keys().next().value!);
-      if (ids.size === 0 && whose !== owner) cancelled.delete(whose);
-    }
-  }
-  theirs.set(uploadId, now + CANCELLED_FOR_MS);
-}
-
-export function wasCancelled(owner: string, uploadId: string): boolean {
-  const until = cancelled.get(owner)?.get(uploadId);
-  if (until === undefined) return false;
-  if (until > Date.now()) return true;
-  forgetEnded(owner, Date.now());
-  return false;
-}
-
 /**
  * Waits until fewer than `atOnce` are in the gate, and says the release, to
  * be called once. `onWait` is called when there is a wait.
@@ -284,13 +215,15 @@ async function takeGate(gate: Gate, atOnce: number, onWait: () => Promise<void>)
 }
 
 /**
- * The gate an add-on of `server` waits at: on this machine the server's own
- * (the add-on goes to the disk as a stream); on a node the node's, whose
- * runner still collects an add-on whole before it writes it: one add-on at
- * a time in a runner's memory, as before add-ons of servers went at once.
+ * The gate an add-on of `server` waits at: the server's own where the add-on
+ * goes to the disk as a stream (this machine, and a node whose runner writes
+ * it as it arrives); the node's for a runner of before, which collects an
+ * add-on whole before it writes it: one at a time in its memory. A runner
+ * that has not said what it is in this process is taken for one of before.
  */
 export function addonGateKey(server: { _id: unknown; host?: string | null }): string {
-  return isLocalHost(server) ? `server:${String(server._id)}` : `node:${server.host}`;
+  const streamed = isLocalHost(server) || (runnerFactsOf(String(server.host))?.protocol ?? 0) >= ADDON_STREAM_PROTOCOL;
+  return streamed ? `server:${String(server._id)}` : `node:${server.host}`;
 }
 
 /** Waits until fewer than ADDON_HANDOVERS_AT_ONCE add-ons go through the gate `key` (addonGateKey; see takeGate). */
@@ -467,7 +400,7 @@ export async function acceptPiece(
     if (handOvers.has(key)) throw beingFinished();
     // A first piece that was on its way when the upload was cancelled starts
     // nothing again. A later one finds no upload: the staging refuses it.
-    if (offset === 0 && wasCancelled(userId, uploadId)) throw new HttpError(410, CANCELLED_TEXT, CANCELLED_CODE);
+    if (offset === 0 && (await wasCancelled("server", userId, uploadId))) throw cancelledUpload();
     // The staging refuses a piece whose target, purpose or size differ from the first piece's.
     return panelStore().pieceUploads.append(
       userId,
@@ -502,7 +435,7 @@ export async function cancelUpload(serverId: string, userId: string, uploadId: s
     const upload = await store.get(userId, uploadId);
     // The user's upload for another server is left as it is.
     if (upload && !isFor(upload, serverId)) throw notFound(NO_SUCH_UPLOAD);
-    rememberCancel(userId, uploadId);
+    await rememberCancel("server", userId, uploadId);
     // What the user has under this id without a record that can be read is
     // theirs alone: it goes, and the answer is the same as for nothing.
     await store.remove(userId, uploadId);
@@ -734,8 +667,8 @@ function checkAddonServer(server: IServer, kind: AddonKind): void {
  * Puts an add-on in place: the server must be stopped (a refusal no finish
  * mends) and not moving (one that may pass). The file, at most ADDON_MAX_BYTES
  * (checked before it is read), goes to the host as a stream: never held whole
- * by the panel. One add-on of a server at a time, and of a node's servers one
- * at a time (addonGateKey); another server's of this machine goes at once.
+ * by the panel. One add-on of a server at a time; another server's goes at
+ * once, but on a node whose runner holds it whole (addonGateKey).
  */
 async function handOverAddon(
   run: HandOverRun,
@@ -746,7 +679,7 @@ async function handOverAddon(
   checkAddonServer(server, target.kind);
   if (run.size > ADDON_MAX_BYTES) throw new UploadRefused(addonTooLarge().message, TOO_LARGE_CODE);
 
-  // One add-on of the server at a time (of the node, on a node); the job waits for its turn.
+  // One add-on of the server at a time (of the node, with a runner of before); the job waits for its turn.
   const release = await takeAddonGate(addonGateKey(server), async () => {
     await AsyncJobModel.updateOne({ _id: run.jobId, status: "running" }, { message: WAITING_FOR_ADDON }).catch(() => {});
   });
@@ -801,17 +734,24 @@ async function restoreFailedBefore(run: HandOverRun): Promise<boolean> {
  * Refuses a world of `unpacked` bytes that the disk of the server's host has
  * no room for, with a margin left free besides. A node also keeps the
  * converted archive, `archive` bytes, copied to it until the unpack has ended:
- * it is counted there. On the panel's machine the archive is on its disk
- * already when the free space is read. No room is refused for good: freeing
- * space is the user's to do, and another finish would convert the world all
- * over again. A disk whose free space the host cannot tell is refused for now.
+ * it is counted there, on the disk of the node's backup folder, where the copy
+ * goes (the same as the servers', or one of its own). On the panel's machine
+ * the archive is on its disk already when the free space is read. No room is
+ * refused for good: freeing space is the user's to do, and another finish
+ * would convert the world all over again. A disk whose free space the host
+ * cannot tell is refused for now.
  */
 async function checkRoomForWorld(server: IServer, unpacked: number, archive: number): Promise<void> {
   const capacity = await hostFor(server).system.capacity();
-  const free = capacity.disk.data?.free;
-  if (typeof free !== "number" || !Number.isFinite(free)) throw new UploadRefusedForNow(ROOM_UNKNOWN_TEXT, ROOM_UNKNOWN);
-  const needed = isLocalHost(server) ? unpacked : unpacked + archive;
-  if (free < needed + receiveMargin(needed)) throw new UploadRefused(NO_ROOM_TEXT, NO_ROOM);
+  const { data, backup } = capacity.disk;
+  if (!data || !Number.isFinite(data.free)) throw new UploadRefusedForNow(ROOM_UNKNOWN_TEXT, ROOM_UNKNOWN);
+  const fits = (free: number, bytes: number) => free >= bytes + receiveMargin(bytes);
+  const room = isLocalHost(server)
+    ? fits(data.free, unpacked)
+    : backup && !onSameDisk(data, backup)
+      ? fits(data.free, unpacked) && fits(backup.free, archive)
+      : fits(data.free, unpacked + archive);
+  if (!room) throw new UploadRefused(NO_ROOM_TEXT, NO_ROOM);
 }
 
 /**

@@ -17,7 +17,7 @@ import type { LocalPorts } from "@/host/rules/local-node";
 
 export interface LocalNode extends LocalPorts {
   id: string;
-  /** false: revoked. CloudNet may still run there, so its ports stay kept and its place taken until it is removed. */
+  /** false: revoked. CloudNet may still run there, so its ports stay kept until it is removed, or until another one is installed there, which only works once it is gone. */
   live: boolean;
   name: string;
   networkId: string;

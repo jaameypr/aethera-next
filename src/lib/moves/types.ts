@@ -149,7 +149,7 @@ export interface MoveView {
    */
   canMarkAgain: boolean;
   /** What a given-up confirmation left on a host, for an admin to remove by hand. */
-  givenUp: { host: MoveHostView; folder: string | null; archives: string[] } | null;
+  givenUp: { host: MoveHostView; folder: string | null; archives: string[]; archiveCount: number } | null;
   /**
    * The user (nodes.manage) may stop waiting for the cleanups that wait for a
    * host that cannot be reached (setting a folder aside, removing a copy):

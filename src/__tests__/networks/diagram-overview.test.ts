@@ -22,9 +22,10 @@ const row = (id: string, over: Partial<OverviewNodeRow> = {}): OverviewNodeRow =
   ...over,
 });
 const cloudnet = (id: string, over: Partial<OverviewNodeRow> = {}) => row(id, { role: "cloudnet", network: HUB, serverCount: 0, ...over });
+const said = (id: string, over: Partial<OverviewNetworkRow["nodes"][number]> = {}) => ({ id, cloudnetAlive: true, local: false, services: 1, old: false, ...over });
 const networks: OverviewNetworkRow[] = [
-  { ...HUB, players: 21, nodes: [{ id: "vm-1", local: false, services: 4 }, { id: "own", local: true, services: 1 }] },
-  { id: "n2", key: "empty", name: "Empty", players: null, nodes: [] },
+  { ...HUB, players: 21, old: false, nodes: [said("vm-1", { services: 4 }), said("own", { local: true })] },
+  { id: "n2", key: "empty", name: "Empty", players: null, old: false, nodes: [] },
 ];
 const overview = (nodes: OverviewNodeRow[], rows = networks) => overviewOf({ serverCount: 5, switchedOff: false }, nodes, rows);
 
@@ -55,12 +56,27 @@ describe("the overview", () => {
     expect(serverNodes.at(-1)?.servers).toBeNull();
   });
 
+  it("says of a node whose runner is connected that its CloudNet does not answer, and of a number that it is the last known", () => {
+    const rows = [{ ...networks[0], old: true, nodes: [said("vm-1", { cloudnetAlive: false, services: 4, old: true }), said("own", { old: true })] }];
+    const nodes = [cloudnet("vm-1"), cloudnet("own"), cloudnet("new")];
+    expect(overview(nodes, rows).networks[0].machines.map((m) => [m.name, m.connection])).toEqual([["new", "connected"], ["own", "connected"], ["vm-1", "silent"]]);
+    const { boxes, lines } = overviewPicture(overview(nodes, rows), words);
+    const box = (id: string) => boxes.find((b) => b.id === id)!;
+    expect(box("machine:vm-1")).toMatchObject({ lines: ["CloudNet is down or cut off · 4 services (last known)"], tone: "inRound" });
+    expect(box("machine:own").lines).toEqual(["Connected · 1 service (last known)"]);
+    expect(box("network:n1").lines).toEqual(["3 nodes · 21 players (last known)"]);
+    expect(lines.find((l) => l.id === "network:n1>machine:vm-1")!.look).not.toBe("live");
+    // It went away after the networks were read.
+    const later = overviewPicture(overview([cloudnet("vm-1", { online: false, connected: false })]), words);
+    expect(later.boxes.find((b) => b.id === "machine:vm-1")!.lines[0]).toMatch(/4 services \(last known\)$/);
+  });
+
   it("leaves out a revoked node", () => {
     expect(overview([row("old", { state: "revoked", online: false })]).serverNodes).toEqual([]);
   });
 
   it("marks a force-mode node, never a server node", () => {
-    const local = [{ ...networks[0], nodes: [{ id: "own", local: true, services: 1 }, { id: "s-1", local: true, services: 1 }] }];
+    const local = [{ ...networks[0], nodes: [said("own", { local: true }), said("s-1", { local: true })] }];
     const { networks: found, serverNodes } = overview([cloudnet("own"), cloudnet("vm-1"), row("s-1")], local);
     expect(found[0].machines.map((m) => [m.name, m.forced])).toEqual([["own", true], ["vm-1", false]]);
     expect(serverNodes[0].forced).toBe(false);

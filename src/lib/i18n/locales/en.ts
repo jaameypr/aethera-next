@@ -82,7 +82,7 @@ export const en = {
   },
   profile: {
     changePassword: "Change Password",
-    changePasswordDesc: "Enter your current password and choose a new one.",
+    changePasswordDesc: "Enter your current password and choose a new one. You stay signed in here and are signed out everywhere else.",
     currentPassword: "Current Password",
     newPassword: "New Password",
     confirmNewPassword: "Confirm New Password",
@@ -152,6 +152,12 @@ export const en = {
       keylessServersDesc:
         "A move put these servers on their host while another server held their folder key. Until a server has its key, the panel does not keep another server from its folder name. Restart the panel: at its start every server gets the key that fits it.",
       keylessServersHeldBy: "Its key is held by {server}",
+    },
+    ownLoss: {
+      warning:
+        "This takes permissions away from yourself: {names}. You cannot give them back to yourself; only someone who holds them can.",
+      refused:
+        "You are the only one who holds every permission, so this will not be saved: nobody could give them back. Give another account every permission first.",
     },
     users: {
       title: "Users",
@@ -387,6 +393,7 @@ export const en = {
         noAnswer: "Router state unknown.",
         details: "Details",
         updateReady: "A router update is ready.",
+        otherHost: "Another Aethera host that shares this machine's Docker has the router. Servers of this host are not reached by name.",
         restart: "Restart router",
         restartConfirm: "Every player on {host} is disconnected for a moment and can join again right after.",
         restarted: "The router was restarted.",
@@ -963,7 +970,8 @@ export const en = {
   networks: {
     list: {
       title: "Networks",
-      subtitle: "{count} network(s)",
+      subtitleOne: "1 network",
+      subtitle: "{count} networks",
       noNetworksDesc: "You are in no network yet",
       noNetworksHint: "A network is a group of CloudNet nodes that work together. Create one, or ask its owner to add you.",
       noNetworksHintNoCreate: "A network is a group of CloudNet nodes that work together. Ask its owner to add you.",
@@ -997,11 +1005,12 @@ export const en = {
       networkNotFound: "This network does not exist, or you are not in it.",
       networkForbidden: "Your role in this network does not allow this.",
       forbidden: "You may not do this.",
-      badKey: "A key has 2 to 32 lower-case letters and digits, in groups joined by single dashes.",
+      badKey: "A key has 2 to 32 characters: lower-case letters, digits and single dashes between them.",
       badName: "A name has 1 to 40 characters.",
       badDescription: "A description has at most 500 characters.",
       nothingToChange: "There is nothing to change.",
       maintenance: "The panel is in maintenance. Nothing can be changed until it ends.",
+      actionLimit: "Too many changes in a short time. Wait a minute, then try again.",
       networkFull: "This network has as many nodes as a network can have (16).",
       waitingOtherNetwork: "A node of this name waits for its install in another network. Remove it there first, or pick another name.",
       nodeEnrolled: "A node of this name is enrolled already. Pick another name.",
@@ -1020,7 +1029,7 @@ export const en = {
       key: "Key",
       keyPlaceholder: "lobby-network",
       keyHint: "Used in the address of the network's pages. It cannot be changed.",
-      keyRule: "A key has 2 to 32 lower-case letters and digits, in groups joined by single dashes.",
+      keyRule: "A key has 2 to 32 characters: lower-case letters, digits and single dashes between them.",
       keyReserved: "“{key}” is reserved for a page of the panel. Pick another key.",
       stepAnnounce: "Step {n} of {total}: {name}",
       openExisting: "Open the network {key}",
@@ -1035,7 +1044,7 @@ export const en = {
       nodeNameHint: "1 to 40 lower-case letters, digits and dashes; no dash at either end.",
       proxyPort: "Proxy port",
       proxyPortHint: "The port players reach the proxy on. 25565 is Minecraft's own.",
-      portRule: "A port from 1024 to 65535, and none of 1410, 2812 and 51820.",
+      portRule: "A port from 1024 to 65535, but not 1410, 2812 or 51820: the node needs those itself.",
       createCommand: "Create command",
       later: "Add a node later",
       askNodeAdmin:
@@ -1048,7 +1057,7 @@ export const en = {
       title: "Run this on the new machine",
       copy: "Copy",
       copied: "Copied",
-      hint: "Shown only now. It works once, for 15 minutes (until {time}).",
+      hint: "The command is shown only now. It works once, for 15 minutes (until {time}).",
       eula: "The install asks you to accept the Minecraft EULA.",
       rootWarning:
         "The install runs as root on that machine and sets up CloudNet and a runner for the panel there. Use only a machine meant for this.",
@@ -1087,7 +1096,7 @@ export const en = {
       cancel: "Cancel",
       remove: "Remove",
       roleDesc: {
-        admin: "Everything, including members, settings and the node console",
+        admin: "Everything, including members, settings and the CloudNet console",
         manager: "Services, console, files, templates, backups and players",
         viewer: "Can see the network, its nodes and its members",
       },
@@ -1122,7 +1131,7 @@ export const en = {
       key: "Key",
       cloudnetVersion: "CloudNet version",
       versionUnknown: "not pinned",
-      readOnlyHint: "The key and the CloudNet version are set when the network is made and cannot be changed here.",
+      readOnlyHint: "The key cannot be changed. The CloudNet version changes with an update of CloudNet in the Nodes tab.",
       errors: { save: "The settings could not be saved." },
     },
     nodes: {
@@ -1233,7 +1242,8 @@ export const en = {
       roleUpdated: "Role updated",
       memberRemoved: '"{name}" removed',
       noMembersInvite: "No members yet. Invite someone!",
-      permStart: "Start/Stop",
+      permStart: "Start",
+      permStop: "Stop",
       permConsole: "Console",
       permFiles: "Files",
       permBackups: "Backups",
@@ -1343,6 +1353,7 @@ export const en = {
         ROUTING_NEEDS_UPDATE: "Routing needs a newer runner on this host. Update the runner first.",
         SERVER_MOVING: "The server is being moved. Try again when that is done.",
         SERVER_CHANGED: "The server was changed in the meantime. Reload the page and try again.",
+        SERVER_STARTING: "The server is starting with the ports it has. Change them once it runs, or stop it first.",
         HOST_UNREACHABLE: "This host cannot be reached right now.",
       },
     },    page: {
@@ -1353,8 +1364,12 @@ export const en = {
     restoreOnNode: {
       title: "A backup is being restored into this server on {node} (since {since}).",
       desc: "The panel lost sight of the restore: the node was away, or the panel restarted during it. It may go on there. The server can be started once the node says the restore has ended.",
-      lastSeen: "Last seen: {percent}% {message} ({at}). The panel shows no more of its progress until it has ended.",
-      noneSeen: "The panel saw no progress of it. It shows none until the restore has ended.",
+      descLive: "The panel lost sight of the restore for a while: the node was away, or the panel restarted during it. The node goes on with it. The server can be started once the restore has ended.",
+      progressLabel: "Restore progress",
+      now: "Now: {percent}% {message}",
+      noneYet: "The node has said no progress of it yet.",
+      lastSeen: "Last seen: {percent}% {message} ({at}). The node does not say how far it is now.",
+      noneSeen: "The panel saw no progress of it, and the node does not say how far it is.",
     },
 
     hosts: {
@@ -1657,6 +1672,14 @@ export const en = {
         "This server's container was made with environment variables the panel no longer allows; through them, code could run as root in it. Its next restart or start builds it anew without them.",
       autopauseHardened:
         "This server does not start: server hardening is on for its host, and the image's autopause (ENABLE_AUTOPAUSE) does not work with it. Remove ENABLE_AUTOPAUSE from its environment variables, then start it.",
+      portsTaken:
+        "This server does not start: another server on its host reserves its port ({ports}). Give one of the two another port, then start it.",
+      portsTakenRunning:
+        "This server runs, but it does not start again: another server on its host reserves its port ({ports}). Give one of the two another port before its next start.",
+      portReserved:
+        "This server does not start: another server on its host reserves a port of it. Give one of the two another port, then start it.",
+      rconPortNoneFree:
+        "This server does not start: another server on its host reserves its RCON port, and the panel found no free port to replace it. Delete a server or module on that host that is no longer needed, or stop another program that uses its ports, then start the server again.",
       proxyKindUnknown:
         "This server does not start: the panel cannot tell which software it runs, and its folder may still have more than one PROXY switch on from earlier loaders. Turn those switches off in the server's folder (the PROXY entry in its Paper, Fabric or NeoForge configuration), or make it a server of a type the panel knows (Vanilla, Spigot, Paper, Purpur, Fabric, Quilt, Forge or NeoForge, not a pack whose loader it cannot read), then start it.",
       autopauseHardenedRunning:
@@ -1688,6 +1711,7 @@ export const en = {
       fieldImage: "Image",
       alreadyRunning: "Server is already running",
       mustBeRunning: "Server must be running",
+      portsTakenHeldBack: "Give it another port first: another server reserves its port.",
       autopauseHeldBack: "Remove ENABLE_AUTOPAUSE first: server hardening is on for its host.",
       streaming: "Streaming…",
       reconnecting: "Reconnecting…",
@@ -1745,13 +1769,15 @@ export const en = {
       placeholder: "Enter command…",
       sendFailed: "Command could not be sent",
       networkError: "Network error while sending command",
-      lines: "Lines",
+      line: "line",
+      lines: "lines",
       loadLogs: "Load logs",
       loadingLogs: "Loading logs…",
       noLogs: "No logs available",
       serverMustRun: "Server must be running",
     },
     logs: {
+      linesOne: "{count} line",
       lines: "{count} lines",
       filterAll: "All",
       clear: "Clear",
@@ -1793,6 +1819,10 @@ export const en = {
       version: "Version",
       javaVersion: "Java Version",
       modLoader: "Mod Loader",
+      packLoader: "Loader of the modpack",
+      packLoaderUnknown: "Not known",
+      packLoaderHint:
+        "The panel reads it from the modpack. Where it could not, set it here: a server reached by its name needs it to set up the PROXY protocol.",
       javaArgs: "Java Arguments",
       javaArgsPlaceholder: "-XX:+UseG1GC",
       versionPlaceholder: "latest",
@@ -1996,6 +2026,7 @@ export const en = {
       nodeRemoved: "Node {name} was removed. Its archive stays on that machine; only the entry can be deleted here.",
       archiveChanged: "The backup archive is not the one that was made: its checksum differs",
       notCompleted: "The backup was not completed, so its archive may be partial: it is not restored",
+      backupMoved: "The backup was being moved to another place. Start the restore again.",
       shareRunning: "This backup is being shared already: try again when that share has finished",
       restoreNoRoom:
         "There is not enough free space on the server's disk to restore this backup. Nothing was restored. Free up some space and try again.",
@@ -2370,6 +2401,7 @@ export const en = {
       uploadBtn: "Upload",
       uploadSuccess: "File uploaded successfully",
       uploadFailed: "Upload failed",
+      tooLarge: "This file is larger than {limit}, the most that can be uploaded here.",
     },
     backups: {
       title: "Backups",
@@ -2474,12 +2506,24 @@ export const en = {
     GRANT_NOT_HELD: "You can only grant permissions you hold yourself.",
     HOLDS_MORE: "This holds permissions you do not hold yourself.",
     OWN_ACCOUNT: "You cannot enable or disable your own account.",
-    ROLE_IN_USE: "This role is assigned to users, so it cannot be renamed.",
+    ROLE_IN_USE: "This role is assigned to users, so it can be neither renamed nor deleted.",
     UNKNOWN_ROLE: "There is no role of that name.",
     ACCESS_NOT_HELD: "You can only grant server permissions you hold on this server yourself.",
     ACCESS_HOLDS_MORE: "This user holds more on this server than you do.",
     ACCESS_OWNER_ONLY: "Only the project's owner changes the access of the owner and the project's admins.",
+    WRONG_PASSWORD: "The current password is not correct.",
     CHANGED_MEANWHILE: "This was changed in the meantime. Reload and try again.",
+    LAST_SUPERADMIN: "This is the last account that holds every permission. Give them to another account first.",
+    INVALID_PERMISSION:
+      "“{entry}” is not a valid permission. A name has at most 256 characters, with no line breaks or tabs.",
+    INVALID_PERMISSIONS: "These permissions could not be read. Reload and try again.",
+    TOO_MANY_PERMISSIONS: "That is too many permissions at once: at most {limit}. Use a wildcard such as project.* instead.",
+    MEMBERS_DENIED: "Only the project's owner and its admins change its members.",
+    MEMBER_OWNER_ONLY: "Only the project's owner makes, changes and removes its admins.",
+    UNKNOWN_MEMBER_ROLE: "There is no such role in a project.",
+    ALREADY_MEMBER: "This user is already in the project.",
+    NO_SUCH_ACCOUNT: "This account does not exist, or it is disabled.",
+    NOT_A_MEMBER: "This user is no longer in the project. Reload the page.",
   },
   common: {
     cancel: "Cancel",
@@ -2572,6 +2616,7 @@ export const en = {
       SERVER_MOVE_BACKUPS_BACK_ONE: "{actor} moved 1 backup of server {server} made on {from} back to {to}",
       SERVER_MOVE_BACKUPS_KEPT: "{actor} kept {count} backups of server {server} made on {host} there",
       SERVER_MOVE_BACKUPS_KEPT_ONE: "{actor} kept 1 backup of server {server} made on {host} there",
+      SERVER_MOVE_BACKUPS_DISMISSED: "{actor} dismissed what moving the backups of server {server} back from {host} left behind",
       HOST_EMPTIED: "{actor} emptied {from} to {to}: moved {moved}, failed {failed}, skipped {skipped}",
       ROUTING_CHANGED: "{actor} changed the players' domain of the panel's machine",
       ROUTER_RESTARTED: "{actor} restarted the router of {host}",
@@ -2616,7 +2661,8 @@ export const en = {
       NETWORK_TEMPLATE_FILE_DELETED: "{actor} deleted {path} in template {template} of network {network}",
       NETWORK_TEMPLATE_FILE_DELETED_FOLDER: "{actor} deleted all files in {path} ({count}) in template {template} of network {network}",
       NETWORK_TEMPLATE_FOLDER_CREATED: "{actor} created folder {path} in template {template} of network {network}",
-      NETWORK_TEMPLATE_UNPACKED: "{actor} unpacked a zip with {count} files into template {template} of network {network}",
+      NETWORK_TEMPLATE_UNPACKED: "{actor} unpacked {zip} with {count} files into template {template} of network {network}",
+      NETWORK_TEMPLATE_COPIED: "{actor} copied template {template} of network {network} from node {node} to {nodes}",
       NETWORK_CLOUDNET_UPDATED: "{actor} updated CloudNet in network {network} from {from} to {to}",
       NETWORK_CLOUDNET_UPDATED_STARTED: "{actor} began to update CloudNet in network {network} from {from} to {to}",
       NETWORK_CLOUDNET_UPDATED_FAILED: "{actor} tried to update CloudNet in network {network} from {from} to {to}: the update failed on node {node}",
@@ -2663,6 +2709,7 @@ export const en = {
       NETWORK_NODE_REMOVED_REQUESTED: "{actor} started removing node {node} from network {network}",
       NETWORK_NODE_REMOVED_FAILED: "Node {node} could not be removed from network {network} (started by {actor})",
       NETWORK_NODE_REMOVED_CANCELLED: "{actor} kept node {node} in network {network} after all",
+      NETWORK_NODE_REMOVED_NOW: "{actor} ended the wait for the services on node {node}, which leaves network {network}",
       NETWORK_NODE_STANDALONE: "Node {node} of network {network} runs on its own again (started by {actor})",
       NETWORK_NODE_STANDALONE_REQUESTED: "{actor} started taking node {node} of network {network} back to running on its own",
       NETWORK_NODE_STANDALONE_FAILED: "Node {node} of network {network} could not be taken back to running on its own (started by {actor})",
@@ -2675,7 +2722,11 @@ export const en = {
     sizeUnknown: "size not known",
     /** After the label of a change to a network whose outcome is not known. */
     outcomeUnknown: "(outcome unknown: the database did not say whether it was done)",
-    nodeOutcome: { failed: "(it failed)", unknown: "(outcome unknown: the node did not say whether it was done)" },
+    nodeOutcome: {
+      failed: "(it failed)",
+      unknown: "(outcome unknown: the node did not say whether it was done)",
+      partly: "(it stopped halfway: part of it may be gone)",
+    },
     feed: {
       title: "Activity",
       empty: "No activity yet",
@@ -2770,6 +2821,7 @@ export const en = {
         SERVER_MOVE_WAIT_GIVEN_UP: "Move cleanup given up",
         SERVER_MOVE_BACKUPS_BACK: "Backups moved back",
         SERVER_MOVE_BACKUPS_KEPT: "Backups kept on target",
+        SERVER_MOVE_BACKUPS_DISMISSED: "Leftovers of moving back dismissed",
         HOST_EMPTIED: "Host emptied",
         ROUTING_CHANGED: "Players' domain changed",
         ROUTER_RESTARTED: "Router restarted",
@@ -2784,7 +2836,7 @@ export const en = {
         NETWORK_MEMBER_ADDED: "Network member added",
         NETWORK_MEMBER_ROLE_CHANGED: "Network role changed",
         NETWORK_MEMBER_REMOVED: "Network member removed",
-        NETWORK_CONSOLE_COMMAND: "Node console command",
+        NETWORK_CONSOLE_COMMAND: "CloudNet console command",
         NETWORK_ROUTE_CHANGED: "Network hostname changed",
         NETWORK_PLAYER_KICKED: "Player kicked",
         NETWORK_PLAYER_SENT: "Player sent",
@@ -2794,6 +2846,7 @@ export const en = {
         NETWORK_TEMPLATE_FILE_DELETED: "Template file deleted",
         NETWORK_TEMPLATE_FOLDER_CREATED: "Template folder created",
         NETWORK_TEMPLATE_UNPACKED: "Zip unpacked into template",
+        NETWORK_TEMPLATE_COPIED: "Template copied to other nodes",
         NETWORK_CLOUDNET_UPDATED: "CloudNet updated",
         NETWORK_DELETED: "Network deleted",
         NETWORK_SERVICE_STARTED: "Network service started",
@@ -2895,6 +2948,10 @@ export const en = {
     worldUnknown: "The server's folder holds too many entries to tell whether it already has a world.",
     roomUnknown: "The free space on the server's disk could not be determined. Try again later.",
     noDiskRoom: "There is not enough free space on the panel's disk for this upload.",
+    nodeNoDiskRoom: "There is not enough free space on the disk of the server's node for this upload.",
+    diskFull: "The disk is full. Free up some space and try again.",
+    tryAgain: "Try again",
+    discard: "Discard",
     promised: "Your uploads under way already add up to as much as one upload may hold. Wait until one has finished.",
     zipEntries: "The zip holds more than 200,000 entries.",
     zipNames: "The names of the files in the zip are too long altogether.",
@@ -3166,12 +3223,17 @@ export const en = {
       restart: "{name} is restarting",
       force: "{name} was ended",
     },
+    alreadyStarted: "{name} was started already, so nothing was sent.",
     outcomeUnknown: "CloudNet did not answer in time. Look at the state of {name} before you try again.",
     stoppingTakesTime: "It saves and shuts down, which can take a minute. If it does not end, you can end it by force.",
     stoppingByForce: "CloudNet is ending it by force. This can take a minute, and CloudNet on its node answers nothing else until then.",
     noRestart: "There is no restart: CloudNet deletes this service when it stops, and it would be gone. Stop it instead.",
     noRestartMin:
       "There is no restart: CloudNet deletes this service when it stops. Stop it instead, and CloudNet starts one again, as it keeps at least {min} of {mode} running.",
+    noRestartStatic:
+      "There is no restart: CloudNet lets go of this service when it stops. Its files stay on the node. Stop it, then start it again.",
+    noRestartStaticMin:
+      "There is no restart: CloudNet lets go of this service when it stops. Its files stay on the node. Stop it, and CloudNet may start it again by itself, as it keeps at least {min} of {mode} running.",
     startsAnother:
       "{name} cannot be started now: CloudNet gives a new service of {mode} the lowest free number, so {other} would come up in its place, without its files. Start {other} first.",
     toList: "To the services",
@@ -3193,6 +3255,9 @@ export const en = {
     stale: "CloudNet does not answer. This is the last that was known.",
     panelAway: "The panel does not answer. This page keeps trying.",
     nodeAway: "The node {node} is not connected, so nothing can be done with this service.",
+    nodeSilent:
+      "CloudNet on the node {node} is down or cut off from the network, so nothing can be done with this service. You see what was last known.",
+    nodesOld: "{nodes}: out of reach. Services there are greyed out and shown as they were last known.",
     notListed: "CloudNet let go of this service when it stopped. Its files are still on the node.",
     accessLost: "You no longer have access to this. Ask an admin of this network.",
     loginEnded: "Your login has ended. Sign in again.",
@@ -3231,7 +3296,7 @@ export const en = {
       otherNode:
         "CloudNet may start it on another node, without its files. Allow its game mode only the node its files are on, then start it.",
       notStarted: "CloudNet did not start it: no node takes it right now.",
-      noRestart: "CloudNet deletes this service when it stops, so it cannot restart it. Stop it instead.",
+      noRestart: "CloudNet does not keep this service when it stops, so it cannot restart it. Stop it instead.",
       nodeOffline: "The node is not connected, so nothing was done.",
       unreachable: "The node, or CloudNet on it, does not answer right now. Try again in a moment.",
       cloudnetAway: "CloudNet on the node does not answer.",
@@ -3242,14 +3307,14 @@ export const en = {
       commandLimit: "Too many commands in a short time. Wait a minute, then try again.",
       commandLines: "A command is one plain line, without line breaks or invisible characters.",
       commandCloudnet:
-        "This would be a command for CloudNet itself, not for this service. CloudNet's commands belong into the Console tab of the network.",
+        "This would be a command for CloudNet itself, not for this service. CloudNet's commands belong in the network's CloudNet console tab.",
     },
   },
   networkPlayers: {
     subtitle: "Who is online in this network, through which proxy, and on which server.",
     refresh: "Refresh",
     refreshFailed: "The list could not be refreshed. What you see may be out of date.",
-    stale: "No node of the network answers right now. This is the list as of {time}.",
+    stale: "This is the list as of {time}. Nobody can be kicked or sent until CloudNet answers again.",
     notRead: "CloudNet has not been read yet. The list fills as soon as a node answers.",
     noBridge: {
       title: "The player list needs CloudNet's Bridge module",
@@ -3261,6 +3326,7 @@ export const en = {
     },
     search: "Search by name, proxy or server",
     online: "{count} online",
+    cut: "Only {count} of them are listed and can be searched.",
     matching: "{shown} of {total} match",
     none: "Nobody is online",
     noneHint: "Players show up here a few seconds after they join through a proxy of this network.",
@@ -3283,6 +3349,7 @@ export const en = {
     reasonPlaceholder: "Shown to the player",
     reasonHint: "One plain line, up to {max} characters. No colour codes or markup.",
     kicked: "{name} was kicked.",
+    unknownOutcome: "CloudNet did not say in time whether it was done. Look whether {name} is still in the list before you try again.",
     sendTitle: "Send {name} to a server",
     sendDesc: "The player is moved to the server you choose, without leaving the network.",
     target: "Server",
@@ -3304,8 +3371,9 @@ export const en = {
   },
   networkTemplates: {
     changeFailed: "(ended in an error: some or all of it may have been done)",
+    someZip: "a zip",
+    morePaths: "{paths} and {count} more",
     subtitle: "What the network's services are made of. CloudNet copies a template into a service when it creates it.",
-    node: "Node",
     noNode: "No node yet",
     noNodeHint: "The templates are on the network's CloudNet nodes. Add a node first.",
     refresh: "Refresh",
@@ -3349,16 +3417,40 @@ export const en = {
     uploadFailed: "The zip could not be unpacked.",
     explain:
       "Changes reach a service when CloudNet creates it: a rotating one at its next start, a static one only when it is made. Files here may change on their own while CloudNet installs a version.",
+    warnTrust: "A plugin you put here runs as code on the node, like every other plugin: here in every service of the game mode.",
+    rolesRunCode:
+      "Admins and managers can put plugins into files and templates, and a plugin runs as code on the nodes. Give these roles only to people you trust with that.",
+    /** Each node of a cluster has its own copy of the templates; CloudNet sends one to the others only when told to. */
+    copy: {
+      picker: "Templates on node",
+      perNode: "Each node has its own copy of the templates in the storage local, and a service is made from the copy of the node it starts on. You are looking at those of {node}.",
+      button: "Copy to the other nodes",
+      behind: "{name} was changed on {node}. The other nodes still have the old files.",
+      stillAway: "Not reached: {nodes}. The old files of {name} may still be there. Copy it again once the connection is back.",
+      title: "Copy {name} to the other nodes?",
+      desc: "CloudNet sends the template to these nodes as it is on {node} now:",
+      others: "The other nodes",
+      offline: "{node} (offline)",
+      replaces:
+        "Their copy is replaced whole: files that are only there are deleted, and changed ones are overwritten. This cannot be undone.",
+      awayNote: "A node that is away gets nothing, also not when it comes back. Copy again then.",
+      confirm: "Replace on the other nodes",
+      sent: "{name} is on its way to {nodes}. A large template takes a moment.",
+      notReached: "not reached: {nodes}",
+      deleteOnlyHere: "Only the copy on {node} is deleted. The other nodes keep theirs, and services there go on using it.",
+    },
     leftOut: "{count} files have names the panel cannot open. They are not listed here.",
     folderDeleteAsk:
       "All files in {path} are deleted one by one. The empty folders stay: CloudNet cannot remove or rename one. Files behind a link to another folder go as well.",
     folderDeleted: "The files in the folder were deleted",
+    folderDropHint: "Or put everything into one zip and use Unpack a zip.",
     /** The one large transfer of a node, while it runs. */
     transfer: {
       upload: "A file is being put into {template}.",
       unpack: "A zip is being unpacked into {template}.",
       download: "A file of {template} is being fetched.",
       pack: "CloudNet is packing {template} as a zip.",
+      push: "{template} is being sent to the other nodes.",
       writing: "A service that starts now may get only part of it.",
       slow: "Until it is done, CloudNet answers everything else on this node later, also in the console.",
     },
@@ -3383,6 +3475,14 @@ export const en = {
       treeTooLarge: "The template holds too many files to list them here. Download it as a zip instead.",
       folderTooLarge: "The folder holds too many files to delete at once. Delete its folders one by one.",
       transferBusy: "Another large transfer is running on this node. Try again when it is done.",
+      otherNodeBusy: "A large transfer is running on one of the other nodes. Try again when it is done.",
+      noOtherNode: "No other node is connected to this one right now, so nothing was copied. The Nodes tab shows which are connected.",
+      storageShared: "All nodes use this storage together, so there is nothing to copy.",
+      revokedNotShutOut:
+        "Nothing was copied: this node may still let a revoked node in, and the copy would go there too. The Nodes tab names it. Try again once it is not named there any more.",
+      strangeNode:
+        "Nothing was copied: CloudNet on this node may be connected to a node that is not one of this network's active nodes, and the copy would go there too. Type cluster nodes in this node's console to see which nodes it knows, and take that one out with cluster remove and its name.",
+      peersUnknown: "Nothing was copied: CloudNet did not say which nodes it is connected to. Try again.",
       busy: "The node is busy. Try again in a moment.",
       packFailed: "CloudNet did not pack the template in time: it has 30 seconds. Download its large files one by one.",
       noDiskRoom: "The node's disk does not have enough free space.",
@@ -3418,6 +3518,8 @@ export const en = {
       makeFailed: "It could not be created.",
       notText: "This file is not plain text, so it is not opened here. Download it instead.",
       searchOpened: "Only folders you have opened are searched.",
+      folderDropped: "{name} is a folder, and a folder cannot be uploaded as one. Open it and drop the files in it.",
+      foldersDropped: "{count} of them are folders, and a folder cannot be uploaded as one. Open them and drop the files in them.",
       clearSearch: "Clear search",
       emptyFolder: "Empty",
       showMore: "Show more ({count} left)",
@@ -3427,6 +3529,9 @@ export const en = {
         "Someone else saved {path} after you opened it, so yours was not saved. Load their version and lose your changes, or overwrite it with yours.",
       changedLoad: "Load their version",
       changedOverwrite: "Overwrite with mine",
+      leaveTitle: "Discard your changes?",
+      leaveText: "{path} has changes that are not saved. Opening another file discards them.",
+      leaveButton: "Discard",
     },
   },
   networkFirstSteps: {
@@ -3546,6 +3651,7 @@ export const en = {
     maintenance: "Maintenance",
     through: "{count} through {proxy}",
     connected: "Connected",
+    cloudnetAway: "Connected, but its CloudNet is down or cut off",
     disconnected: "Disconnected",
     disconnectedSince: "Disconnected since {time}",
     local: "Force mode",
@@ -3554,7 +3660,6 @@ export const en = {
     drainingLong: "CloudNet starts nothing new here",
     unknownNode: "Not a node of the panel",
     unknownNodeLong: "CloudNet knows this node, but the panel does not: no node of this network has this name in CloudNet.",
-    cluster: "Cluster",
     memory: "Memory",
     load: "load {load} on {cores} cores",
     ofTotal: "{used} of {total}",
@@ -3563,6 +3668,7 @@ export const en = {
     reported: "Last reported by the service",
     reportedHint: "Not live: a service reports these now and then, for example when a player joins.",
     lastKnownOf: "{node} is disconnected. This is what was last known.",
+    lastKnownCloudnet: "CloudNet on {node} is down or cut off from the network. This is what was last known.",
     facts: {
       state: "State",
       players: "Players",
@@ -3600,7 +3706,7 @@ export const en = {
     factsOnly: "Facts about what you clicked. Nothing can be changed here.",
     legendLines: "Thicker line: more players",
     legendBusiest: "Between the nodes: the {count} connections with the most players",
-    legendCluster: "Dotted line: cluster",
+    legendCluster: "Blue line: connected in the cluster. Broken line: not connected",
     legendMove: "Drag to move, Ctrl and the wheel to zoom",
     overview: {
       title: "Overview",
@@ -3616,8 +3722,10 @@ export const en = {
       nodesOne: "1 node",
       nodesMany: "{count} nodes",
       unserved: "Connected, but its runner does not fit this panel",
+      silent: "CloudNet is down or cut off",
       waiting: "Waiting for its install",
       unknownNetwork: "Unknown network",
+      lastKnown: "{what} (last known)",
     },
   },
   networkFiles: {
@@ -3653,6 +3761,8 @@ export const en = {
       tooLarge: "That is too large.",
       noDiskRoom: "There is not enough free space on the node's disk.",
       backupBusy: "A backup of this service is being restored. Its files cannot be changed until that is done.",
+      notAllRemoved:
+        "The folder could not be deleted whole. It stopped halfway: part of what was in it may be gone. Something in it may belong to another user of the node, or the running server writes in it.",
       refused: "The node did not take it, or it is busy. Try again in a moment.",
       forbidden: "You may not change the files of this network's services any more.",
       maintenance: "The panel is in maintenance: nothing can be changed now.",
@@ -3662,7 +3772,8 @@ export const en = {
     title: "Backups",
     subtitle: "Backups of the network's static services. They are kept on the service's node, where neither CloudNet nor a plugin can reach them.",
     subtitleService: "Backups of this service. They are kept on its node, where neither CloudNet nor a plugin can reach them.",
-    leftOut: "Not in a backup: CloudNet's own files, libraries, versions, caches and links. The server makes them anew.",
+    leftOut:
+      "Not in a backup: links, CloudNet's own files, and the libraries, versions and cache of a Paper server, which it fetches anew. Other servers keep theirs in it.",
     create: "Create backup",
     creating: "Starting",
     chooseService: "Service",
@@ -3677,6 +3788,12 @@ export const en = {
     loginEnded: "Your login has ended. Log in again.",
     accessLost: "You may not see the backups of this network any more.",
     nodeProblem: "{node} cannot say which backups it has: {why}",
+    elsewhere:
+      "{name} is on {node} now, but there are backups of it on: {others}. They can be downloaded, but not restored on {node}.",
+    elsewhereFiles:
+      "These are the files on {node}, where {name} is now. There are backups of it on: {others}. If the files here look new, the old ones are in those backups.",
+    leaving: "Backups of static services on this node: {count}. Once it is removed, the panel can neither restore nor download them. Download what you still need first.",
+    leave: "Leave them on that machine. Their entries stay in the network's backups and can only be deleted there.",
     by: "by {user}",
     state: {
       creating: "Being made",
@@ -3690,7 +3807,9 @@ export const en = {
       stopped: "Made while the service was stopped.",
       none: "Made while it ran. It is not a server with worlds to save.",
     },
+    skippedOne: "One link or special file is not in it.",
     skipped: "{count} links or special files are not in it.",
+    cut: "Files that changed while they were read: {count}. They are in it, but their end is missing.",
     missing: "This backup is not on its node any more.",
     restored: {
       running: "Is being put back. The service is stopped for it.",
@@ -3698,6 +3817,8 @@ export const en = {
       doneStopped: "Last restored {when}. The service is not running now.",
       failed: "Restoring failed {when}: {why}",
       unknown: "Nobody saw how the restore ended that was started {when}. Look at the service before you try again.",
+      leftStart: "The files are in place, but CloudNet did not start the service again. Start it yourself.",
+      leftMaintenance: "{mode} was put in maintenance for this, and CloudNet did not take it out again. An admin of the network can do it in the CloudNet console tab: tasks task {mode} set maintenance false",
     },
     download: "Download the backup of {name} from {when}",
     restore: "Restore the backup of {name} from {when}",
@@ -3708,9 +3829,10 @@ export const en = {
       restoreTitle: "Restore {name}?",
       restoreText:
         "The files of {name} are replaced by those of {when}. Everything that was changed or built since then is gone. If you may need it, create a backup first.",
+      restoreUnconfirmed: "For this backup, the server did not confirm that it saved the world. The last minutes before it may be missing.",
       restoreStop: "The service is stopped for it and started again afterwards, if it runs now. Players on it are moved or disconnected.",
       restoreMaintenance:
-        "CloudNet keeps at least {min} services of {mode} running. So that it does not start one in the middle, {mode} is in maintenance until this is done: normal players cannot join any of its services.",
+        "CloudNet keeps at least {min} of {mode} running. So that it does not start one in the middle, {mode} is in maintenance until this is done: normal players cannot join any of its services.",
       restoreSafe: "If it fails, the files stay as they are now.",
       restoreButton: "Restore",
       deleteTitle: "Delete this backup?",
@@ -3721,7 +3843,7 @@ export const en = {
     },
     rule: {
       title: "What is kept",
-      text: "Applied to a service each time a backup of it was made. The one just made always stays, and so does one that is being restored or downloaded.",
+      text: "Applied to a service each time a backup of it was made, and only to its backups on the same node. The one just made always stays, and so does one that is being restored or downloaded. If the server did not confirm that it saved the world, the last backup for which it did stays as well.",
       keep: "Backups per service",
       keepHint: "The newest ones. Empty: all of them.",
       days: "Days",
@@ -3729,17 +3851,21 @@ export const en = {
       save: "Save",
       savedText: "Saved. It applies after the next backup.",
       all: "All backups are kept until you delete them.",
-      keepOnly: "The newest {keep} backups of each service are kept.",
+      keepOnly: "The newest backups of each service are kept, at most {keep}.",
+      daysOnlyOne: "Backups are kept for one day.",
       daysOnly: "Backups are kept for {days} days.",
-      both: "The newest {keep} backups of each service are kept, for {days} days at most.",
+      bothOne: "The newest backups of each service are kept, at most {keep}, and for one day at most.",
+      both: "The newest backups of each service are kept, at most {keep}, and for {days} days at most.",
       invalid: "Enter a whole number from 1 to {max}, or leave it empty.",
     },
     errors: {
       generic: "That did not work. Try again.",
       load: "The backups could not be loaded.",
+      nodeAway: "It is not connected right now.",
       busy: "The node is already working on a backup of this service, or on as many as it takes at once. Try again when it is done.",
       nodeUpdating: "CloudNet or the runner of this node is being updated. Try again once that is done.",
       inUse: "This backup is being made, restored or downloaded.",
+      filesChanging: "A file of this service was being changed. Try again when that is done.",
       notStopped: "The service did not stop in time.",
       noDiskRoom: "There is not enough free space on the node's disk. Delete old backups or other files there.",
       tooLarge: "The service's folder holds more than a backup takes.",
@@ -3756,6 +3882,18 @@ export const en = {
     },
   },
   networkCluster: {
+    line: {
+      connected: "Cluster",
+      apart: "Not connected",
+      joining: "Joining",
+      unknown: "Not known",
+    },
+    linkTo: {
+      connected: "In the cluster with {nodes}",
+      apart: "Not connected to {nodes}",
+      joining: "Not yet in the cluster with {nodes}",
+      unknown: "Not known whether connected to {nodes}",
+    },
     link: {
       alone: "Runs on its own",
       joining: "Being connected",
@@ -3771,7 +3909,7 @@ export const en = {
       "These nodes were revoked: {nodes}. The network's other nodes let them in no more, unless one is named here. Remove them to take them off the list.",
     stillIn: {
       away: "{node} was away and may still let {revoked} in. It is told as soon as it is back.",
-      note: "The network's other nodes let this machine in no more from then on. That restarts nothing.",
+      note: "The network's other nodes let this machine in no more from then on. That restarts nothing. If someone else had control of the machine, look at the tasks, groups and templates of the other nodes: what was put there stays, and runs on.",
       trying: "{node} has not confirmed yet that it lets {revoked} in no more. The panel keeps asking it.",
     },
     actions: {
@@ -3783,7 +3921,7 @@ export const en = {
       waiting:
         "{node} runs on its own so far. Connect it, so the network's services can run on it and its proxy reaches them. That restarts CloudNet, so pick a quiet moment.",
       templates:
-        "Templates and the files of static services are on each machine by itself: CloudNet does not copy them to the other nodes. A task needs its templates on every node it runs on. In the console of the node that has them, this command copies one to the others, over what they have under that name:",
+        "Templates and the files of static services are on each machine by itself: CloudNet does not copy them to the other nodes. A task needs its templates on every node it runs on. Copy to the other nodes in the Templates tab sends one there, over what they have under that name. In the console of the node that has it, this command does the same:",
       templatesExample: "cluster push templates local:Lobby/default",
       reconnect:
         "Nodes find each other when CloudNet starts. One that was cut off for a while stays apart until you connect it again. Tasks you deleted while a node was away can come back with it: look at the tasks then, and delete them again.",
@@ -3812,7 +3950,8 @@ export const en = {
         remove: "{node} could not be removed",
         standalone: "{node} could not be taken back to a single node",
       },
-      again: "Nothing is lost: you can start it again, and it goes on from where it stopped.",
+      again:
+        "What was done until then stays. Where CloudNet was restarted or stopped, its services ended with it; the files of static services and the templates are still there. You can start it again, and it goes on from where it stopped.",
       nodes: "Nodes: {nodes}",
       running: "Step {step} of {count}",
       dismiss: "Hide",
@@ -3867,6 +4006,10 @@ export const en = {
     loose: {
       hint: "These tasks keep their files, but are tied to no node: {tasks}. When the node with their files is away, CloudNet starts them on another one with empty files, and a world looks as if it were gone. Tie each one to its node in the console:",
       example: "tasks task Survival add node Node-1",
+    },
+    orphans: {
+      hint: "The nodes these tasks are tied to are gone, so they start nowhere: {tasks}. The files of the static ones are still on the old machine. If you need them, copy them to a node of this network first.",
+      commands: "Then give each task its new node, with these commands in the console:",
     },
     reach: {
       loopback:
@@ -3933,10 +4076,11 @@ export const en = {
       isFirst: "The other nodes are connected to this one. Connect one of the others.",
       nodeOffline: "A node that is needed for this is not connected to the panel.",
       noEndpoint: "It is not known where a node is reached. Set it with Address.",
-      badEndpoint: "That is no address another node can use. Enter an IP address and a port from 1 to 65535. Addresses from 10.64.0.0 to 10.127.255.255 are for the clusters themselves.",
+      badEndpoint: "That is no address another node can use. Enter an IP address and a port from 1 to 65535. Addresses from 10.64.0.0 to 10.127.255.255, and the network's own private range, are for the clusters themselves.",
+      sameKey: "A node gave a WireGuard key that another node has. If one machine is a copy of the other, install the node on it anew. If not, someone else may have control of the node named here: revoke it.",
       sameEndpoint: "Two nodes have the same address and port. Behind one router, each needs a port of its own, which the router passes on to it.",
-      noRange: "No private address range is left that none of the machines uses.",
-      rangeUsed: "The network's private range is in use on one of the machines. Nothing was changed there.",
+      noRange: "No private address range is left that none of the machines uses. The networks and routes of the machines named here are in the way.",
+      rangeUsed: "The machine named here uses the network's private range already, or has a route to it. Nothing was changed there.",
       noHandshake:
         "The nodes do not reach each other over WireGuard. Check their addresses, and that your provider's firewall lets UDP port 51820 through. On the panel's own machine your own firewall has to let it in too: Connect names the commands. No CloudNet was restarted.",
       firstNotBack: "CloudNet on the first node did not come back with its new address. It was put back to how it was. The node's console and its log say more.",
@@ -3949,6 +4093,7 @@ export const en = {
       notInOne: "This network has no cluster.",
       notRemoving: "Nothing is waiting for this node's services any more.",
       interrupted: "The panel was restarted in the middle of it.",
+      rightLost: "Whoever started it may not manage this network's nodes any more, so it went no further. Someone who may can start it again.",
     },
   },
   networkUpdates: {

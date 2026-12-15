@@ -22,7 +22,7 @@ vi.mock("@/context/locale-context", async () => {
 });
 
 import { consoleCommandProblem } from "@/host/protocol/cloudnet";
-import { takeConsoleInserts } from "@/components/networks/console-insert";
+import { INSERT_WAIT_MS, takeConsoleInserts } from "@/components/networks/console-insert";
 import { FirstStepsWhenEmpty } from "@/components/networks/first-steps-when-empty";
 import { NetworkFirstSteps } from "@/components/networks/network-first-steps";
 import { consoleNoteFor, dialogHintFor } from "@/lib/networks/console-dialogs";
@@ -104,6 +104,20 @@ describe("the card", () => {
     expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
+  it("does not leave a command waiting for a console that is opened much later", () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      show();
+      fireEvent.click(screen.getByRole("button", { name: `Insert ${COMMANDS[0]}` }));
+      vi.setSystemTime(Date.now() + INSERT_WAIT_MS);
+      const taken: string[] = [];
+      takeConsoleInserts("lobby", (command) => taken.push(command))();
+      expect(taken).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("never puts a command into another network's console", () => {
     show();
     fireEvent.click(screen.getByRole("button", { name: `Insert ${COMMANDS[0]}` }));
@@ -162,6 +176,7 @@ describe("beside the console", () => {
 
   it.each([
     ["has a service", { services: [{ name: "Lobby-1" }] }],
+    ["has a game mode without a service", { tasks: [{ name: "Lobby" }] }],
     ["was not read yet", { readAt: null }],
     ["is only known from before", { stale: true }],
     ["could not be read", { problem: "CLOUDNET_UNREACHABLE" }],

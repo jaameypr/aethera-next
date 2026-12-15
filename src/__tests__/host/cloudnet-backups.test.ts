@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { HostError } from "@/host/errors";
@@ -12,7 +14,7 @@ import { newLines, SavedListener, Saving } from "@/host/cloudnet/backups/saving"
 import { BackupStore } from "@/host/cloudnet/backups/store";
 import { BACKUP_JOBS_MAX } from "@/host/protocol/cloudnet-files";
 import { FakeCloudnet, type FakeService } from "./fake-cloudnet";
-import { filesStand, gathered, type FilesStand } from "./cloudnet-files-stand";
+import { filesStand, gathered, pieces, type FilesStand } from "./cloudnet-files-stand";
 
 // Backups of static services on the node: the real files helper, store,
 // journal and save flow, over a CloudNet that behaves as 4.0.0-RC17 did on a
@@ -44,17 +46,17 @@ afterEach(async () => {
   await stand.close();
 });
 
-const FAST = { stopMs: 300, forceMs: 300, lookMs: 2, startMs: 30, retryMs: [5] };
+const FAST = { stopMs: 300, forceMs: 300, lookMs: 2, startMs: 30, retryMs: [5], giveUpAfter: 1000 };
 const FAST_SAVING = { flushMs: 60, lookMs: 2, pollMs: 4, retryMs: [5] };
 
 /** A runner's backups, as a start of it makes them. `files`: what the files helper does instead. */
-async function runner(files: Record<string, unknown> = {}) {
+async function runner(files: Record<string, unknown> = {}, more: { giveUpAfter?: number; control?: ServiceControl } = {}) {
   const log: string[] = [];
   const journal = new BackupJournal(dir);
   await journal.load();
   const store = new BackupStore(dir);
   await store.clean();
-  const control = new ServiceControl({ call: (c) => cloudnet.call(c), follow: cloudnet.follow });
+  const control = more.control ?? new ServiceControl({ call: (c) => cloudnet.call(c), follow: cloudnet.follow });
   const own = { log: (line: string) => log.push(line), signal: stop.signal };
   const saving = new Saving({ control, journal, timing: FAST_SAVING, ...own });
   const client = stand.client;
@@ -66,6 +68,8 @@ async function runner(files: Record<string, unknown> = {}) {
     maintenance: new Maintenance({ control, journal }),
     files: {
       measure: client.measure.bind(client),
+      free: client.free.bind(client),
+      clear: client.clear.bind(client),
       pack: client.pack.bind(client),
       unpack: client.unpack.bind(client),
       swapBack: client.swapBack.bind(client),
@@ -78,7 +82,7 @@ async function runner(files: Record<string, unknown> = {}) {
       },
       ...files,
     },
-    timing: FAST,
+    timing: { ...FAST, ...(more.giveUpAfter !== undefined ? { giveUpAfter: more.giveUpAfter } : {}) },
     ...own,
   });
   return { backups, store, journal, saving, log };
@@ -103,7 +107,7 @@ describe("a backup of a running server", () => {
     const made = await backups.create(S, ID);
     expect(cloudnet.commands).toEqual(["save-off", "save-all flush", "save-on"]);
     expect(s.saving).toBe(true);
-    expect(made).toMatchObject({ saved: "saved", entries: 2, bytes: 5, skipped: 0 });
+    expect(made).toMatchObject({ saved: "saved", entries: 2, bytes: 5, skipped: 0, cut: 0 });
     const archive = await readFile(path.join(dir, `${ID}.tar.gz`));
     expect(made).toMatchObject({ size: archive.byteLength, sha256: createHash("sha256").update(archive).digest("hex") });
     expect(await store.list()).toEqual([{ ...made, backup: ID, service: S, createdAt: expect.any(Number) }]);
@@ -139,9 +143,46 @@ describe("a backup of a running server", () => {
     expect(await backups.create(S, ID)).toMatchObject({ saved: "saved" });
   });
 
-  it("holds nothing of CloudNet's own folder, whose key would be in it, nor what a start makes anew", async () => {
+  const fetched = ["libraries", "versions", "cache"];
+  /** A service's folder with what servers have there, and a loader an installer put there. */
+  async function server(paper: boolean, ...loader: string[]) {
+    for (const name of [".inject", "temp", ...fetched]) {
+      await mkdir(path.join(stand.folder, name));
+      await writeFile(path.join(stand.folder, name, `of-${name}.jar`), "x");
+    }
+    if (paper) await writeFile(path.join(stand.folder, "cache", "mojang_26.2.jar"), "x");
+    if (loader.length) await mkdir(path.join(stand.folder, "libraries", ...loader), { recursive: true });
+  }
+  async function packedNames(): Promise<string> {
     cloudnet.add(S);
-    for (const name of [".inject", "libraries", "versions", "cache", "temp"]) {
+    const { backups, store } = await runner();
+    await backups.create(S, ID);
+    return gunzipSync(await gathered(store.read(await store.meta(ID)))).toString("latin1");
+  }
+
+  it("leaves out the libraries of a Paper server, which fetches them at each start", async () => {
+    await server(true);
+    const tar = await packedNames();
+    expect(tar).toContain("world/level.dat");
+    for (const name of [".inject", "temp", ...fetched]) expect(tar).not.toContain(`of-${name}`);
+  });
+
+  it.each<[string, boolean, string[]]>([
+    ["nobody knows", false, []],
+    ["Forge", false, ["net", "minecraftforge", "forge"]],
+    ["NeoForge where a Paper server was before", true, ["net", "neoforged", "neoforge"]],
+    ["Fabric", false, ["net", "fabricmc", "fabric-loader"]],
+    ["Fabric where a Paper server was before", true, ["net", "fabricmc", "fabric-loader"]],
+  ])("holds the libraries of a server that would not start without them: %s", async (_what, paper, loader) => {
+    await server(paper, ...loader);
+    const tar = await packedNames();
+    for (const name of fetched) expect(tar).toContain(`${name}/of-${name}.jar`);
+    for (const name of [".inject", "temp"]) expect(tar).not.toContain(`of-${name}`);
+  });
+
+  it("holds nothing of CloudNet's own folder, whose key would be in it, nor what CloudNet makes anew", async () => {
+    cloudnet.add(S);
+    for (const name of [".inject", "temp"]) {
       await mkdir(path.join(stand.folder, name));
       await writeFile(path.join(stand.folder, name, "left-out.jar"), "x");
     }
@@ -287,7 +328,7 @@ describe("what is not backed up", () => {
 
   it("is a folder that holds too much, or that there is no room for: asked before the server is told anything", async () => {
     cloudnet.add(S);
-    const { backups } = await runner({ measure: async () => ({ entries: 1, bytes: 2 ** 50, free: 0 }) });
+    const { backups } = await runner({ measure: async () => ({ entries: 1, bytes: 2 ** 50 }) });
     await expect(backups.create(S, ID)).rejects.toMatchObject({ code: "TOO_LARGE" });
     const { store } = await runner();
     await expect(store.assertRoom({ entries: 1, bytes: 2 ** 52 })).rejects.toMatchObject({ code: "NO_DISK_ROOM" });
@@ -307,6 +348,7 @@ describe("what is not backed up", () => {
           yield Buffer.alloc(4096, 65);
           return { ok: true };
         })(),
+        close: () => {},
       }),
     });
     await expect(backups.create(S, ID)).rejects.toMatchObject({ code: "REFUSED" });
@@ -364,6 +406,8 @@ describe("a restore", () => {
     return { s, ...one };
   }
   const beside = async () => (await readdir(stand.services)).filter((name) => name.startsWith("."));
+  /** What lies next to the folder goes after the restore is over: nothing waits for it. */
+  const cleared = () => until(async () => (await beside()).length === 0);
 
   it("brings the old world back, and the server runs again", async () => {
     const { s, backups, journal } = await backedUp();
@@ -371,8 +415,8 @@ describe("a restore", () => {
     expect(await level()).toBe("day 1");
     expect((await readdir(stand.folder)).sort()).toEqual([".wrapper", "world"]);
     expect(s.running).toBe(true);
-    expect(await beside()).toEqual([]);
     expect(journal.now.restores).toEqual({});
+    await cleared();
     // Told on its own console: a stop over REST holds up every other call, and `restart` destroys some services.
     expect(cloudnet.commands).toEqual(["stop"]);
     expect(changes()).toEqual([`PATCH /api/v3/service/${S}/lifecycle start`]);
@@ -396,13 +440,30 @@ describe("a restore", () => {
     expect(changes()).toEqual([`PATCH /api/v3/service/${S}/lifecycle stop`, `PATCH /api/v3/service/${S}/lifecycle start`]);
   });
 
-  it("leaves what a start makes anew as it is: no backup holds it", async () => {
-    await mkdir(path.join(stand.folder, "libraries"));
-    await writeFile(path.join(stand.folder, "libraries", "forge.jar"), "made once");
+  it("leaves what the backup does not hold as it is, and replaces what it holds", async () => {
+    for (const name of ["libraries", "cache", "versions"]) await mkdir(path.join(stand.folder, name));
+    await writeFile(path.join(stand.folder, "cache", "mojang_26.2.jar"), "x");
+    await writeFile(path.join(stand.folder, "libraries", "paper.jar"), "fetched");
     const { backups } = await backedUp();
     await backups.restore(S, ID);
-    expect(await readFile(path.join(stand.folder, "libraries", "forge.jar"), "utf-8")).toBe("made once");
+    expect(await readFile(path.join(stand.folder, "libraries", "paper.jar"), "utf-8")).toBe("fetched");
     expect(await readFile(path.join(stand.folder, ".wrapper", "wrapper.json"), "utf-8")).toContain("secret");
+  });
+
+  it("brings back the libraries a server had, not those of another kind that was put there since", async () => {
+    await mkdir(path.join(stand.folder, "libraries"));
+    await mkdir(path.join(stand.folder, "versions"));
+    await writeFile(path.join(stand.folder, "libraries", "loader.jar"), "old");
+    await writeFile(path.join(stand.folder, "cache"), "old");
+    const { backups } = await backedUp();
+    await writeFile(path.join(stand.folder, "libraries", "loader.jar"), "new");
+    await writeFile(path.join(stand.folder, "cache"), "new");
+    await writeFile(path.join(stand.folder, "versions", "new.jar"), "new");
+    await backups.restore(S, ID);
+    expect(await readFile(path.join(stand.folder, "libraries", "loader.jar"), "utf-8")).toBe("old");
+    // A file, and on Linux an empty folder, a rename replaces without a word.
+    expect(await readFile(path.join(stand.folder, "cache"), "utf-8")).toBe("old");
+    expect(await readdir(path.join(stand.folder, "versions"))).toEqual([]);
   });
 
   it("replaces nothing before no process works in the folder any more", async () => {
@@ -482,7 +543,7 @@ describe("a restore", () => {
     await expect(backups.restore(S, ID)).rejects.toMatchObject({ code: "BACKUP_BUSY" });
     expect(await level()).toBe("day 2, burnt down");
     expect(s.running).toBe(true);
-    expect(await beside()).toEqual([]);
+    await cleared();
     expect(journal.now.restores).toEqual({});
     expect(cloudnet.tasks.get("Survival")).toMatchObject({ maintenance: false });
   });
@@ -497,7 +558,7 @@ describe("a restore", () => {
     expect(await level()).toBe("day 2, burnt down");
     expect(changes()).toEqual([]);
     expect(s.running).toBe(true);
-    expect(await beside()).toEqual([]);
+    await cleared();
   });
 
   it("puts the old files back and starts the service again when it could not be started with the new ones", async () => {
@@ -513,7 +574,7 @@ describe("a restore", () => {
     await expect(backups.restore(S, ID)).rejects.toThrow(/start/);
     expect(await level()).toBe("day 2, burnt down");
     expect(s.running).toBe(true);
-    expect(await beside()).toEqual([]);
+    await cleared();
   });
 
   /** CloudNet goes down with all its services, and is back a little later: a stopped static service is in no list then. */
@@ -531,12 +592,13 @@ describe("a restore", () => {
     expect(await backups.restore(S, ID)).toEqual({ started: true });
     expect(await level()).toBe("day 1");
     expect(cloudnet.services.get(S)?.running).toBe(true);
-    expect(await beside()).toEqual([]);
     expect(journal.now.restores).toEqual({});
+    await cleared();
   });
 
   it("puts the old files back, and the service runs, when CloudNet is restarted between the swap and the start", async () => {
-    await backedUp();
+    const { s } = await backedUp();
+    const given = structuredClone(cloudnet.configuration(s));
     const { backups, journal } = await runner({
       swap: async (name: string, backup: string) => {
         await stand.client.swap(name, backup);
@@ -549,12 +611,14 @@ describe("a restore", () => {
     await until(() => Object.keys(journal.now.restores).length === 0);
     expect(await level()).toBe("day 2, burnt down");
     expect(cloudnet.services.get(S)?.running).toBe(true);
-    expect(await beside()).toEqual([]);
+    // From all CloudNet had said of it, though it was not to go with its stop.
+    expect(cloudnet.posted.at(-1)).toEqual({ ...given, retryConfiguration: null });
+    await cleared();
   });
 
   it("comes to an end when the service's game mode is gone meanwhile: nothing is left to start it as", async () => {
     await backedUp();
-    const { backups } = await runner({
+    const { backups, journal } = await runner({
       swap: async (name: string, backup: string) => {
         await stand.client.swap(name, backup);
         restarts();
@@ -563,9 +627,9 @@ describe("a restore", () => {
       },
     });
     await expect(backups.restore(S, ID)).rejects.toThrow();
-    await until(() => !backups.busy);
+    await until(() => Object.keys(journal.now.restores).length === 0);
     expect(await level()).toBe("day 2, burnt down");
-    expect(await beside()).toEqual([]);
+    await cleared();
   });
 
   it("says that the server does not run when CloudNet took the start and did not carry it out", async () => {
@@ -582,7 +646,7 @@ describe("a restore", () => {
     await mkdir(path.join(stand.services, "Other-1"));
     await expect(backups.restore("Other-1", ID)).rejects.toMatchObject({ code: "REFUSED" });
     await expect(backups.restore(S, ID2)).rejects.toMatchObject({ code: "NOT_FOUND" });
-    const full = await runner({ measure: async () => ({ entries: 2, bytes: 5, free: 1000 }) });
+    const full = await runner({ free: async () => 1000 });
     await expect(full.backups.restore(S, ID)).rejects.toMatchObject({ code: "NO_DISK_ROOM" });
     expect(await level()).toBe("day 2, burnt down");
     expect(changes()).toEqual([]);
@@ -597,7 +661,7 @@ describe("a restore", () => {
     const kept = await store.meta(ID);
     const tar = gunzipSync(await gathered(store.read(kept)));
     await journal.change((j) => {
-      j.restores[S] = { backup: ID, made: { task: "Survival", number: 1, node: "Node-1" }, run: true, back: false };
+      j.restores[S] = { backup: ID, made: MADE, run: true, back: false, settled: false, tries: 0 };
       j.maintenance.Survival = [S];
     });
     cloudnet.tasks.set("Survival", { maintenance: true, minServiceCount: 1 });
@@ -610,16 +674,253 @@ describe("a restore", () => {
 
     const next = await runner();
     expect((await next.backups.list()).running).toEqual([{ backup: ID, service: S, work: "restore" }]);
-    expect(() => next.backups.assertKept(S)).toThrow(/restored/);
+    await expect(next.backups.change(S, async () => {})).rejects.toThrow(/restored/);
     await expect(next.backups.create(S, ID2)).rejects.toMatchObject({ code: "BACKUP_BUSY" });
     next.backups.recover();
     await until(() => s.running);
     await until(() => Object.keys(next.journal.now.restores).length === 0);
     expect(await level()).toBe(world);
-    expect(await beside()).toEqual([]);
+    await cleared();
     expect(cloudnet.tasks.get("Survival")).toMatchObject({ maintenance: false });
     expect(next.journal.now.maintenance).toEqual({});
-    expect(() => next.backups.assertKept(S)).not.toThrow();
+    await next.backups.change(S, async () => {});
+  });
+
+  const MADE = { task: "Survival", number: 1, node: "Node-1" };
+
+  it("puts the old folder back where CloudNet made one of its own in the middle of the swap", async () => {
+    const { s, journal, store } = await backedUp();
+    const kept = await store.meta(ID);
+    const tar = gunzipSync(await gathered(store.read(kept)));
+    await stand.client.unpack(S, ID, { entries: kept.entries, bytes: kept.bytes }, pieces(tar));
+    // Between the two renames somebody pressed start: the service runs, in a folder CloudNet made.
+    await rename(stand.folder, path.join(stand.services, `.aethera-old-${ID}`));
+    await mkdir(stand.folder);
+    await writeFile(path.join(stand.folder, "eula.txt"), "fresh");
+    await journal.change((j) => {
+      j.restores[S] = { backup: ID, made: MADE, run: true, back: false, settled: false, tries: 0 };
+    });
+    let wrong = true;
+    const next = await runner({
+      settle: async (name: string, backup: string) => {
+        if (wrong && s.running) {
+          wrong = false;
+          throw new HostError("BACKUP_BUSY", "The service runs in a folder that is not its own");
+        }
+        return stand.client.settle(name, backup);
+      },
+    });
+    next.backups.recover();
+    await until(() => Object.keys(next.journal.now.restores).length === 0);
+    expect(cloudnet.commands).toEqual(["stop"]);
+    expect(await level()).toBe("day 2, burnt down");
+    expect(s.running).toBe(true);
+    await cleared();
+  });
+
+  it("goes on where the node went down while the old folder was put back", async () => {
+    const { s, journal } = await backedUp();
+    s.running = false;
+    await rename(stand.folder, path.join(stand.services, `.aethera-old-${ID}`));
+    await journal.change((j) => {
+      j.restores[S] = { backup: ID, made: MADE, run: true, back: true, settled: false, tries: 0 };
+    });
+    // The helper's own look at the folder, as on Linux: there is none.
+    const next = await runner({ working: stand.client.working.bind(stand.client) });
+    next.backups.recover();
+    await until(() => Object.keys(next.journal.now.restores).length === 0);
+    expect(s.running).toBe(true);
+    expect(await level()).toBe("day 2, burnt down");
+    await cleared();
+  });
+
+  it("is not held up by what cannot be removed next to the folder, and lets the service run", async () => {
+    const { s } = await backedUp();
+    const { backups, journal, log } = await runner({
+      clear: async () => {
+        throw new Error("Operation not permitted");
+      },
+    });
+    expect(await backups.restore(S, ID)).toEqual({ started: true });
+    expect(await level()).toBe("day 1");
+    expect(s.running).toBe(true);
+    expect(journal.now.restores).toEqual({});
+    expect(backups.busy).toBe(false);
+    await backups.change(S, async () => {});
+    await until(() => log.some((line) => line.includes("could not be removed")));
+  });
+
+  it("can mend a service whose folder a plugin nested deeper than the node reads", async () => {
+    const { backups } = await backedUp();
+    await mkdir(path.join(stand.folder, ...Array.from({ length: 130 }, () => "d")), { recursive: true });
+    expect(await backups.restore(S, ID)).toEqual({ started: true });
+    expect((await readdir(stand.folder)).sort()).toEqual([".wrapper", "world"]);
+    await cleared();
+  });
+
+  it("gives up on starting the service after enough tries, says so, and locks nothing any more", async () => {
+    const { s } = await backedUp({ autoDelete: true });
+    const { backups, journal, log } = await runner({}, { giveUpAfter: 3 });
+    const real = cloudnet.call;
+    cloudnet.call = async (c) => {
+      if (c.path.includes("/create/") || c.path.includes("/cluster/")) return { status: 500, contentType: null, body: "" };
+      return real(c);
+    };
+    await expect(backups.restore(S, ID)).rejects.toThrow();
+    // The files are in place again, so they may be changed; and the runner may be replaced.
+    expect(await level()).toBe("day 2, burnt down");
+    expect(backups.busy).toBe(false);
+    expect([Object.keys(journal.now.restores), await notedJobs(dir)]).toEqual([[S], []]);
+    await backups.change(S, async () => {});
+    await until(() => Object.keys(journal.now.restores).length === 0);
+    expect((await backups.list()).left).toEqual([{ backup: ID, service: S, start: true, maintenance: null }]);
+    expect(log.filter((line) => line.includes("given up"))).toHaveLength(1);
+    expect((await runner()).journal.now.left[S]).toMatchObject({ backup: ID, start: true });
+    // The next restore of the service is told nothing of it.
+    cloudnet.call = real;
+    cloudnet.services.set(S, s);
+    cloudnet.start(s);
+    await until(() => backups.create(S, ID2).then(() => true, () => false));
+    await backups.restore(S, ID);
+    expect((await backups.list()).left).toEqual([]);
+  });
+
+  it("gives up on ending the game mode's maintenance, and names the game mode", async () => {
+    const { s } = await backedUp();
+    cloudnet.tasks.set("Survival", { maintenance: false, minServiceCount: 1 });
+    cloudnet.stuckMaintenance = true;
+    const { backups, journal } = await runner({}, { giveUpAfter: 3 });
+    expect(await backups.restore(S, ID)).toEqual({ started: true });
+    await until(() => Object.keys(journal.now.restores).length === 0);
+    expect((await backups.list()).left).toEqual([{ backup: ID, service: S, start: false, maintenance: "Survival" }]);
+    expect(journal.now.maintenance).toEqual({});
+    expect(s.running).toBe(true);
+    expect(await level()).toBe("day 1");
+  });
+
+  it("never gives up on a folder that is not in its place yet", async () => {
+    const { s } = await backedUp();
+    let refusals = 0;
+    const { backups, journal } = await runner(
+      {
+        settle: async (name: string, backup: string) => {
+          if (refusals++ < 30) throw new Error("not yet");
+          return stand.client.settle(name, backup);
+        },
+      },
+      { giveUpAfter: 1 },
+    );
+    expect(await backups.restore(S, ID)).toEqual({ started: true });
+    await expect(backups.change(S, async () => {})).rejects.toMatchObject({ code: "BACKUP_BUSY" });
+    await until(() => Object.keys(journal.now.restores).length === 0);
+    expect(refusals).toBe(31);
+    expect(s.running).toBe(true);
+    expect(journal.now.left).toEqual({});
+  });
+
+  it("waits longer for a CloudNet that does not answer than for one that refuses", async () => {
+    const { s } = await backedUp();
+    s.running = false;
+    const { backups, journal } = await runner({}, { giveUpAfter: 3 });
+    await journal.change((j) => {
+      j.restores[S] = { backup: ID, made: MADE, run: true, back: false, settled: true, tries: 0 };
+    });
+    cloudnet.down = true;
+    cloudnet.calls = [];
+    backups.recover();
+    await until(() => cloudnet.calls.length >= 12);
+    cloudnet.down = false;
+    await until(() => s.running);
+    await until(() => Object.keys(journal.now.restores).length === 0);
+    expect(journal.now.left).toEqual({});
+  });
+
+  it("touches nothing where CloudNet could not be kept from starting the service", async () => {
+    const name = "~Sky-1";
+    const s = cloudnet.add(name);
+    await mkdir(path.join(stand.services, name));
+    cloudnet.tasks.set("~Sky", { maintenance: false, minServiceCount: 1 });
+    const { backups, journal } = await runner();
+    await backups.create(name, ID);
+    cloudnet.commands = [];
+    await expect(backups.restore(name, ID)).rejects.toMatchObject({ code: "REFUSED" });
+    expect(cloudnet.commands).toEqual([]);
+    expect(s.running).toBe(true);
+    expect(journal.now).toMatchObject({ restores: {}, maintenance: {} });
+  });
+
+  it("does not begin while a file of the service is being written, and no file is while it runs", async () => {
+    const { backups } = await backedUp();
+    let written!: () => void;
+    const write = backups.change(S, () => new Promise<void>((resolve) => (written = resolve)));
+    await expect(backups.restore(S, ID)).rejects.toMatchObject({ code: "FILES_CHANGING" });
+    expect(await level()).toBe("day 2, burnt down");
+    written();
+    await write;
+    const restoring = backups.restore(S, ID);
+    await expect(backups.change(S, async () => {})).rejects.toMatchObject({ code: "BACKUP_BUSY" });
+    await restoring;
+    await backups.change(S, async () => {});
+  });
+
+  it("has CloudNet make the service from all it was, and that goes nowhere else", async () => {
+    const s = cloudnet.add(S, { autoDelete: true });
+    // Through the runner's own relay, which leaves out of every answer to the panel what may be a secret.
+    const server = http.createServer(async (req, res) => {
+      const { pathname, searchParams } = new URL(req.url!, "http://x");
+      if (pathname === "/api/v3/auth") return void res.end(JSON.stringify({ accessToken: { token: "t.o.k", expiresIn: 600_000 } }));
+      const body = (await gathered(req)).toString();
+      const answer = await cloudnet.call({
+        method: req.method as never,
+        path: pathname,
+        query: Object.fromEntries(searchParams),
+        ...(body ? { body: JSON.parse(body) } : {}),
+      });
+      res.statusCode = answer.status;
+      res.end(answer.body);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const given = structuredClone(cloudnet.configuration(s));
+      const kept: string[] = [];
+      const one = await runner(
+        {
+          swap: async (name: string, backup: string) => {
+            const file = path.join(dir, `${ID}.service.json`);
+            expect(JSON.parse(await readFile(file, "utf-8"))).toEqual(given);
+            if (process.platform !== "win32") expect((await stat(file)).mode & 0o777).toBe(0o600);
+            kept.push(await readFile(path.join(dir, "under-way.json"), "utf-8"));
+            return stand.client.swap(name, backup);
+          },
+        },
+        { control: ServiceControl.to(url, async () => ({ user: "u", password: "p" })) },
+      );
+      const answers = [await one.backups.create(S, ID), await one.backups.restore(S, ID), await one.backups.list()];
+      expect(cloudnet.posted).toEqual([{ ...given, retryConfiguration: null }]);
+      expect(JSON.stringify(given)).toContain("hunter2");
+      expect(kept).toHaveLength(1);
+      expect(JSON.stringify([answers, one.log, kept, one.journal.now])).not.toContain("hunter2");
+      // Gone once it is of no use any more.
+      for (const name of await readdir(dir)) expect((await readFile(path.join(dir, name))).toString("latin1"), name).not.toContain("hunter2");
+      expect(await ofBackup(ID)).toEqual([`${ID}.json`, `${ID}.tar.gz`]);
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+
+  it("leaves no configuration behind that a killed runner kept", async () => {
+    const { journal } = await backedUp();
+    await journal.keepConfiguration(ID, { a: 1 });
+    await journal.keepConfiguration(ID2, { b: 2 });
+    await journal.change((j) => {
+      j.restores[S] = { backup: ID2, made: MADE, run: true, back: false, settled: false, tries: 0 };
+    });
+    const next = new BackupJournal(dir);
+    await next.load();
+    expect(await next.configurationOf(ID)).toBeNull();
+    expect(await next.configurationOf(ID2)).toEqual({ b: 2 });
   });
 });
 

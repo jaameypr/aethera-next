@@ -15,7 +15,7 @@ import { assertPortsFree } from "@/lib/services/port-check.service";
 import {
   isPortKeyTaken,
   keyedAs,
-  keysOn,
+  keysForChange,
   ownPorts,
   portTakenRefusal,
   serverChanged,
@@ -388,6 +388,7 @@ type Stored = Pick<
   | "host"
   | "port"
   | "rconPort"
+  | "portKeys"
   | "status"
   | "route"
   | "move"
@@ -484,7 +485,7 @@ export async function setServerRouting(serverId: string, body: unknown, actorId:
       await assertRouteRoom(host);
       await assertRouteQuota(host, server.projectKey, name);
       // Its game port is no longer its own: only its other ports stay reserved.
-      const reserved = keysOn(host, ownPorts({ ...server, port: ROUTER_PORT, route: { name } }));
+      const reserved = await keysForChange(server, ownPorts({ ...server, port: ROUTER_PORT, route: { name } }));
       const done = await updateOne(serverId, { ...SWITCHABLE, ...keyedAs(server), ...onHost(host) }, {
         $set: { route: { name }, routeKey: routeKeyOf(host, name), port: ROUTER_PORT, portKeys: reserved },
         $inc: { configRevision: 1 },
@@ -509,7 +510,7 @@ export async function setServerRouting(serverId: string, body: unknown, actorId:
       await holdRouteName(host, server.route.name, server.projectKey);
       // The game port is reserved in the same write that gives it: another
       // process that gave it to another server meanwhile has it.
-      const reserved = keysOn(host, ownPorts({ ...server, port, route: null }));
+      const reserved = await keysForChange(server, ownPorts({ ...server, port, route: null }));
       const done = await updateOne(serverId, { ...SWITCHABLE, ...keyedAs(server), ...onHost(host) }, {
         $set: { port, portKeys: reserved },
         $unset: { route: 1, routeKey: 1 },

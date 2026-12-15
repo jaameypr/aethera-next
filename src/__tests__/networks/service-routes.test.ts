@@ -149,6 +149,18 @@ describe("who may what", () => {
     expect(await entries()).toEqual([]);
   });
 
+  it("the services' ports are told to who may start and stop them, in the list and for one; to a viewer in neither", async () => {
+    const ports = async (user: FixtureUser) => {
+      const list = (await call("list", "GET", user)).body.services as { port: number | null }[];
+      const one = (await call("one", "GET", user, "Lobby-1")).body.service as { port: number | null };
+      return [...list.map((s) => s.port), one.port];
+    };
+    expect(await ports("viewer")).toEqual([null, null, null, null]);
+    const told = await ports("manager");
+    expect(told).toHaveLength(4);
+    for (const port of told) expect(port).toEqual(expect.any(Number));
+  });
+
   it("who is not in the network finds none, a superadmin of the panel neither, and nobody without a login", async () => {
     for (const [user, status] of [["outsider", 404], ["superadmin", 404], [null, 401]] as const) {
       for (const answer of [
@@ -350,6 +362,41 @@ describe("start, stop and restart", () => {
     expect(cluster.now.changes).toEqual([]);
   });
 
+  it("send no start to one that was started already, and write none in the log", async () => {
+    expect(await change("Lobby-1", "start")).toMatchObject({ status: 200, body: { outcome: "already", name: "Lobby-1" } });
+    // Its server still comes up.
+    cluster.now.services = [saidService("Lobby", { connectedTime: -1 })];
+    later();
+    expect(await change("Lobby-1", "start")).toMatchObject({ status: 200, body: { outcome: "already" } });
+    expect(cluster.now.changes).toEqual([]);
+    expect(await entries()).toEqual([]);
+    // One that CloudNet has only made does take it.
+    cluster.now.services = [saidService("Lobby", { lifeCycle: "PREPARED", connectedTime: -1, pid: -1 })];
+    later();
+    expect(await change("Lobby-1", "start")).toMatchObject({ status: 200, body: { outcome: "done" } });
+    expect(await entries()).toMatchObject([{ action: "NETWORK_SERVICE_STARTED", service: "Lobby-1" }]);
+  });
+
+  it("are seen by the next look, however new the state the panel has", async () => {
+    const [survival] = cluster.now.services.slice(2);
+    Object.assign(survival, { lifeCycle: "PREPARED", connectedTime: -1, processSnapshot: { pid: -1 } });
+    expect(await view("Survival-1")).toMatchObject({ phase: "stopped" });
+    expect((await change("Survival-1", "start")).status).toBe(200);
+    expect((await call("one", "GET", "viewer", "Survival-1")).body.service).toMatchObject({ phase: "running" });
+  });
+
+  it("are refused above so many in a minute, all of them together, with nothing sent and no entry", async () => {
+    for (let i = 0; i < locks.CONSOLE_COMMANDS_PER_MINUTE; i++) locks.assertWithinChangeLimit(f.id, f.users.manager);
+    for (const action of ["start", "stop", "restart", "force"]) {
+      expect(await change("Survival-1", action)).toMatchObject({ status: 429, body: { code: "ACTION_LIMIT" } });
+    }
+    expect(cluster.now.changes).toEqual([]);
+    expect(await entries()).toEqual([]);
+    // Another user has their own, and a command its own count.
+    expect((await change("Survival-1", "stop", "admin")).status).toBe(200);
+    expect((await command("Lobby-1", "list")).status).toBe(200);
+  });
+
   it("take no other word for a change", async () => {
     for (const action of ["delete", "deleteFiles", "STOP", "", null, ["stop"], undefined]) {
       expect(await change("Lobby-1", action)).toMatchObject({ status: 400, body: { code: "ACTION_INVALID" } });
@@ -473,6 +520,16 @@ describe("a static service CloudNet does not know now", () => {
     expect(await entries()).toMatchObject([{ action: "NETWORK_SERVICE_STARTED", service: "Survival-1", static: true, created: true, nodeId: node }]);
     later();
     expect((await call("one", "GET", "viewer", "Survival-1")).body.service).toMatchObject({ listed: true, static: true });
+  });
+
+  it("is started by a second word when CloudNet makes it and leaves it there", async () => {
+    await forget();
+    cluster.now.leavesNew = true;
+    expect(await change("Survival-1", "start")).toMatchObject({ status: 200, body: { outcome: "done", name: "Survival-1" } });
+    expect(cluster.now.changes).toEqual(["POST /api/v3/service/create/taskName", expect.stringMatching(/lifecycle\?target=start$/)]);
+    // It comes up: without that word it would be there as stopped.
+    expect((await call("one", "GET", "viewer", "Survival-1")).body.service).toMatchObject({ listed: true, phase: "starting" });
+    expect(await entries()).toHaveLength(1);
   });
 
   it("is not stopped, restarted or given a command", async () => {

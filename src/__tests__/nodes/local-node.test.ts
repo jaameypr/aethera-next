@@ -5,6 +5,7 @@ import { generateKeyPair, signBytes } from "@/host/protocol/keys";
 import { sha256Hex } from "@/host/protocol/codec";
 import { statement, type LocalClaim } from "@/host/protocol/messages";
 import { GatewayError } from "@/lib/nodes/limits";
+import { nodeMaker } from "./maker";
 
 // The one CloudNet node on the panel's own machine (#64): given out at the
 // enrollment to who proves to be there, once, and only with ports no server
@@ -88,7 +89,7 @@ let count = 0;
 async function waiting() {
   const { createNetwork } = await import("@/lib/networks/network.service");
   const n = ++count;
-  const network = await createNetwork(`Net ${n}`, `net-${n}`, admin);
+  const network = await createNetwork(`Net ${n}`, `net-${n}`, await nodeMaker(admin));
   return nodes.addNode(`lobby-${n}`, admin, { role: "cloudnet", network: { id: network.id } });
 }
 
@@ -271,7 +272,7 @@ describe("one place", () => {
     expect((await local.localNode())?.id).toBe(a.nodeId);
   });
 
-  it("a revoked node keeps its place and its ports until it is removed: CloudNet runs on there till someone uninstalls it", async () => {
+  it("a revoked node keeps its ports until it is removed: CloudNet runs on there till someone uninstalls it", async () => {
     const added = await waiting();
     expect((await tryEnroll(added.token, proven(added.token))).enrolled).not.toBeNull();
     expect(await local.localNode()).toMatchObject({ id: added.nodeId, live: true });
@@ -331,7 +332,7 @@ describe("the ports of the servers there", () => {
     const { refused } = await tryEnroll(added.token, proven(added.token));
     expect(refused).toEqual({
       status: 403,
-      message: "Port 44960 is a server's on this machine: give CloudNet other ports (--service-ports)",
+      message: "Port 44960 is a server's or a module's on this machine: give CloudNet other ports (--service-ports)",
     });
     expect((await refusals())[0]).toMatchObject({ reason: "local-ports", port: 44960 });
     await ServerModel.deleteOne({ _id: one._id });
@@ -354,6 +355,17 @@ describe("the ports of the servers there", () => {
   ])("%s", async (_what, fields, found) => {
     await server(fields);
     expect(await ports.serverPortIn(["local"], CN)).toEqual(found);
+  });
+
+  it("a module's of the panel's, also while it does not run: on the panel's machine alone", async () => {
+    const { InstalledModuleModel } = await import("@/lib/db/models/installed-module");
+    await InstalledModuleModel.collection.insertMany([{ moduleId: "a", assignedPort: 3100 }, { moduleId: "b", assignedPort: 44960 }, { moduleId: "c" }]);
+    try {
+      expect(await ports.serverPortIn(["local"], CN)).toEqual({ port: 44960, protocol: "tcp" });
+      expect(await ports.serverPortIn(["a".repeat(24)], CN)).toBeNull();
+    } finally {
+      await InstalledModuleModel.collection.deleteMany({});
+    }
   });
 
   it("a server on its way here, and one of the servers runner on this machine", async () => {

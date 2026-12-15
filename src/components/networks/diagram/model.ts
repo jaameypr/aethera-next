@@ -4,6 +4,9 @@ import type {
   NetworkState,
   ServiceKind,
 } from "@/lib/networks/state-types";
+import { isAway, isOld, nodeOf, playersOn, playersOnline } from "@/lib/networks/state-facts";
+
+export { isAway, isOld, nodeOf, playersOn, playersOnline };
 
 /**
  * A network's live state (#58) as its page shows it: the services in their
@@ -15,6 +18,47 @@ import type {
 /** Lobby-2 before Lobby-10, the same for everybody. */
 const byName = new Intl.Collator("en", { numeric: true, sensitivity: "base" }).compare;
 
+/** `letGo`: a static one that CloudNet lists no more since it stopped. The panel remembers it, and it can be started again. */
+export interface ShownService extends NetworkServiceState {
+  letGo?: true;
+}
+
+/** Every service there is to show: those CloudNet lists, and the static ones it let go of, as stopped. */
+export function servicesOf(state: NetworkState): ShownService[] {
+  // Before the first read nobody knows what they do.
+  if (state.readAt === null || state.remembered.length === 0) return state.services;
+  const kinds = new Map(state.tasks.map((task) => [task.name, task.kind]));
+  const names = new Map(state.nodes.map((node) => [node.id, node.cloudnetNode]));
+  return [
+    ...state.services,
+    ...state.remembered.map(
+      ({ name, task, nodeId }): ShownService => ({
+        name,
+        task,
+        nodeId,
+        letGo: true,
+        uniqueId: "",
+        kind: kinds.get(task) ?? "server",
+        static: true,
+        cloudnetNode: (nodeId !== null && names.get(nodeId)) || "",
+        phase: "stopped",
+        players: null,
+        maxPlayers: null,
+        motd: null,
+        startedAt: null,
+        cpuPercent: null,
+        memory: null,
+        port: null,
+      }),
+    ),
+  ];
+}
+
+/** CloudNet was read, and there is neither a game mode nor a service: time for the first steps. */
+export function isEmpty(state: NetworkState): boolean {
+  return state.readAt !== null && state.tasks.length === 0 && servicesOf(state).length === 0;
+}
+
 /** A game mode (or the proxies' task) with its services, by name. */
 export interface TaskView {
   name: string;
@@ -24,7 +68,7 @@ export interface TaskView {
   minServices: number | null;
   maintenance: boolean;
   groups: readonly string[];
-  services: NetworkServiceState[];
+  services: ShownService[];
   /** On all its services; null when nobody knows (no Bridge module). */
   players: number | null;
 }
@@ -35,22 +79,8 @@ export interface MachineView {
   id: string;
   name: string;
   node: NetworkNodeState | null;
-  proxies: NetworkServiceState[];
-  servers: NetworkServiceState[];
-}
-
-/** The players on these services; null when nobody knows. */
-export function playersOn(services: readonly NetworkServiceState[], bridge: boolean | null): number | null {
-  if (bridge === false) return null;
-  const known = services.filter((s) => s.players !== null);
-  if (known.length === 0) return bridge === true ? 0 : null;
-  return known.reduce((sum, s) => sum + (s.players ?? 0), 0);
-}
-
-/** Every player in the network; null when nobody knows. */
-export function playersOnline(state: NetworkState): number | null {
-  // The proxies count them at every read; the list of names may be older, and has an end.
-  return playersOn(state.services.filter((s) => s.kind === "proxy"), state.bridge) ?? state.players?.length ?? null;
+  proxies: ShownService[];
+  servers: ShownService[];
 }
 
 /** The tasks by name, also one that only a service names. */
@@ -59,7 +89,7 @@ export function tasksOf(state: NetworkState): TaskView[] {
   for (const { name, kind, static: keeps, minServices, maintenance, groups } of state.tasks) {
     views.set(name, { name, kind, static: keeps, minServices, maintenance, groups, services: [], players: null });
   }
-  for (const s of state.services) {
+  for (const s of servicesOf(state)) {
     let view = views.get(s.task);
     if (!view) {
       view = { name: s.task, kind: s.kind, static: s.static, minServices: null, maintenance: false, groups: [], services: [], players: null };
@@ -86,7 +116,9 @@ export function machinesOf(state: NetworkState): MachineView[] {
   }
   const order = (a: NetworkServiceState, b: NetworkServiceState) =>
     byName(a.cloudnetNode, b.cloudnetNode) || byName(a.task, b.task) || byName(a.name, b.name);
-  for (const s of [...state.services].sort(order)) {
+  for (const s of [...servicesOf(state)].sort(order)) {
+    // Nobody knows where its files are: it is in its game mode only.
+    if (s.letGo && (s.nodeId === null || !views.has(s.nodeId))) continue;
     let id = s.nodeId !== null && views.has(s.nodeId) ? s.nodeId : `cloudnet:${s.cloudnetNode}`;
     if (!views.has(id) && views.size >= state.nodes.length + UNKNOWN_APART) id = OTHER_UNKNOWN;
     let view = views.get(id);
@@ -97,16 +129,6 @@ export function machinesOf(state: NetworkState): MachineView[] {
     (s.kind === "proxy" ? view.proxies : view.servers).push(s);
   }
   return [...views.values()];
-}
-
-/** The node a service runs on, if the panel knows it. */
-export function nodeOf(service: NetworkServiceState, state: NetworkState): NetworkNodeState | null {
-  return state.nodes.find((n) => n.id === service.nodeId) ?? null;
-}
-
-/** What is shown of it is the last that was known: no node answers, or its own is away. */
-export function isOld(service: NetworkServiceState, state: NetworkState): boolean {
-  return state.stale || nodeOf(service, state)?.connected === false;
 }
 
 /** How many players came in through `proxies` and are on `servers`; null when nobody knows. */
@@ -233,15 +255,15 @@ export function placeServices(before: Places | null, state: NetworkState): Place
 
 /** What a box of at most `cells` cells draws. */
 export interface Cells {
-  shown: { service: NetworkServiceState; cell: number }[];
+  shown: { service: ShownService; cell: number }[];
   /** Not drawn one by one: the last cell stands for them. */
-  folded: NetworkServiceState[];
+  folded: ShownService[];
   /** Cells up to the last one in use. */
   used: number;
 }
 
 export function cellsOf(
-  services: readonly NetworkServiceState[],
+  services: readonly ShownService[],
   places: ReadonlyMap<string, number> | undefined,
   cells: number,
 ): Cells {
@@ -262,7 +284,7 @@ export function cellsOf(
 // ---------------------------------------------------------------------------
 
 export type Subject =
-  | { kind: "service"; service: NetworkServiceState }
+  | { kind: "service"; service: ShownService }
   | { kind: "task"; task: TaskView }
   | { kind: "machine"; machine: MachineView }
   /** The game modes that are not drawn. */
@@ -286,7 +308,7 @@ export function subjectOf(id: string, state: NetworkState): Subject | null {
   const rest = id.slice(cut + 1);
   switch (id.slice(0, cut)) {
     case "service": {
-      const service = state.services.find((s) => s.name === rest);
+      const service = servicesOf(state).find((s) => s.name === rest);
       return service ? { kind: "service", service } : null;
     }
     case "task": {

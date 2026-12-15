@@ -3,7 +3,7 @@ import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import { ImportLimitCard, ImportTotalLine } from "@/components/admin/import-limit-card";
 import { ImportBackupDialog } from "@/components/backups/import-backup-dialog";
-import { uploadChunked } from "@/lib/utils/upload-chunked";
+import { discardChunks, keptChunks, uploadChunked } from "@/lib/utils/upload-chunked";
 
 // The import limit as admins and users see it: the setting and each user's
 // total on Admin → Users, and in the import dialog what the user has, a file
@@ -21,7 +21,12 @@ vi.mock("@/app/(app)/actions/admin", () => actions);
 // The pieces are sent as they are; a test may answer the finish in their place.
 vi.mock("@/lib/utils/upload-chunked", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/utils/upload-chunked")>();
-  return { ...actual, uploadChunked: vi.fn(actual.uploadChunked) };
+  return {
+    ...actual,
+    uploadChunked: vi.fn(actual.uploadChunked),
+    discardChunks: vi.fn(actual.discardChunks),
+    keptChunks: vi.fn(actual.keptChunks),
+  };
 });
 
 const GiB = 1024 * 1024 * 1024;
@@ -149,6 +154,34 @@ describe("the import dialog", () => {
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith("You already have 3 uploads open. Wait until one has finished."),
     );
+  });
+
+  it("lets go of an import that stopped at a full disk once the dialog is closed or another file is taken", async () => {
+    const usage = { stored: 0, inProgress: 0, limit: 100 };
+    panel(usage);
+    const { UploadError } = await import("@/lib/utils/upload-chunked");
+    vi.mocked(keptChunks).mockImplementation(() => usage.inProgress);
+    vi.mocked(uploadChunked).mockImplementationOnce(async () => {
+      usage.inProgress = 80;
+      throw new UploadError("refused", "full", 507, "DISK_FULL", { kept: true });
+    });
+    vi.mocked(discardChunks).mockClear();
+    const onOpenChange = vi.fn();
+    const { baseElement } = render(<ImportBackupDialog open onOpenChange={onOpenChange} />);
+    await screen.findByText("Your imports: 0 B of 100 B");
+    const input = baseElement.querySelector('input[type="file"]') as HTMLInputElement;
+    fireEvent.change(input, { target: { files: [new File([new Uint8Array(80)], "half.tar.gz")] } });
+    fireEvent.click(screen.getByRole("button", { name: "Import" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("The disk is full. Free up some space and try again."),
+    );
+    expect(discardChunks).not.toHaveBeenCalled();
+    // What is kept of it counts as under way: it does not stand in its own way.
+    const importButton = () => screen.getByRole("button", { name: "Import" }) as HTMLButtonElement;
+    await waitFor(() => expect(importButton().disabled).toBe(false));
+    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(discardChunks).toHaveBeenCalledWith("/api/backups/import/chunk");
   });
 
   it("says an upload whose finish is refused for too many open uploads in the user's words", async () => {

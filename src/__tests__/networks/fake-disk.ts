@@ -16,6 +16,7 @@ import {
   type BackupKept,
   type BackupMade,
   type BackupRunning,
+  type RestoreLeft,
 } from "@/host/protocol/cloudnet-files";
 
 /**
@@ -24,7 +25,7 @@ import {
  * protocol's own parsers first, as it would on the way to the runner, and so
  * does what the node answers.
  */
-export const MADE: BackupMade = { size: 7, sha256: "a".repeat(64), entries: 3, bytes: 30, skipped: 1, saved: "saved" };
+export const MADE: BackupMade = { size: 7, sha256: "a".repeat(64), entries: 3, bytes: 30, skipped: 1, cut: 0, saved: "saved" };
 const OTHER = "b".repeat(64);
 
 export class FakeDisk {
@@ -32,6 +33,9 @@ export class FakeDisk {
   services = new Map<string, Map<string, Buffer | null>>();
   backups = new Map<string, BackupKept>();
   running: BackupRunning[] = [];
+  left: RestoreLeft[] = [];
+  /** What it says of the next backup it makes. */
+  made: BackupMade = MADE;
   /** What was asked, as "type path?". */
   asked: string[] = [];
   nodes: string[] = [];
@@ -125,12 +129,12 @@ export class FakeDisk {
       }
       case "cloudnet.backups.create": {
         const { service, backup } = parseBackupOf(args);
-        this.keep(backup, service);
-        return parseBackupMade(MADE);
+        this.keep(backup, service, this.made);
+        return parseBackupMade(this.made);
       }
       case "cloudnet.backups.list":
         noArguments(args);
-        return parseBackupList({ backups: [...this.backups.values()], running: this.running });
+        return parseBackupList({ backups: [...this.backups.values()], running: this.running, left: this.left });
       case "cloudnet.backups.restore":
         parseBackupOf(args);
         return { started: true };

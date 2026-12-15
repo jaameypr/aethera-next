@@ -389,7 +389,7 @@ export function NetworkWizard({ canAddNode, setup }: { canAddNode: boolean; setu
                 <span>{t("networks.install.rootWarning")}</span>
               </div>
               {nodeError && <p className="text-sm text-destructive">{nodeError}</p>}
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <Button asChild variant="outline" type="button">
                   <Link href={networkHref}>{t("networks.wizard.later")}</Link>
                 </Button>

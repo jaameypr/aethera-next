@@ -7,7 +7,8 @@ import path from "node:path";
 import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { generateKeyPair } from "@/host/protocol/keys";
 import { b64url, sha256 } from "@/host/protocol/codec";
-import { signAnnouncement, signOrder } from "@/host/protocol/messages";
+import { signBytes } from "@/host/protocol/keys";
+import { signAnnouncement, signOrder, statement } from "@/host/protocol/messages";
 import type { Host } from "@/host/types";
 import { nodeMaker } from "./maker";
 
@@ -219,6 +220,26 @@ describe("enrolling", () => {
     }
   });
 
+  it("keeps nothing of an answer that is not signed with the key it names, as one changed on its way", async () => {
+    const { token } = await nodes.addNode("node-a", await nodeMaker(admin));
+    let given: Record<string, unknown> | undefined;
+    const changedBy = (change: Record<string, unknown>) =>
+      enrollment.enroll({
+        panelUrl: PANEL,
+        token,
+        stateDir,
+        fetch: async (input, init) => {
+          // The token is used once: each try gets the panel's one answer, changed.
+          given ??= (await (await routedFetch(input, init)).json()) as Record<string, unknown>;
+          return Response.json({ ...given, ...change });
+        },
+      });
+    for (const change of [{ panelPublicKey: generateKeyPair().publicKey }, { generation: 7 }, { nodeId: "65f0000000000000000000a1" }]) {
+      await expect(changedBy(change), Object.keys(change)[0]).rejects.toThrow(/not signed with its key/);
+    }
+    expect(await runnerState.loadState(stateDir)).toBeNull();
+  });
+
   it("refuses to enroll twice, and to enroll with a panel that is not https", async () => {
     await enrolled();
     const { token } = await nodes.addNode("node-b", await nodeMaker(admin));
@@ -272,8 +293,119 @@ describe("running", () => {
     await until(async () => (await NodeModel.findById(nodeId).lean())?.capacity);
 
     await nodes.revokeNode(nodeId, admin);
-    await until(() => logs.some((l) => /refuses this node/i.test(l)));
+    await until(() => logs.some((l) => /revoked this node/i.test(l)));
     await expect(outbox.sendOrder(nodeId, "node.version", {}, 600)).rejects.toThrow(/not active/);
+  });
+
+  describe("a revoked runner (#71)", () => {
+    const asks = () => challenges;
+    let challenges = 0;
+    beforeEach(() => {
+      challenges = 0;
+    });
+    const count = (extra?: (pass: () => Promise<Response>) => Promise<Response> | undefined): Between =>
+      async (url, _init, pass) => {
+        if (url.pathname === "/api/runner/session/challenge") {
+          challenges++;
+          const own = extra?.(pass);
+          if (own) return own;
+        }
+        return pass();
+      };
+
+    it("says so in its log and stops asking until it is enrolled again", async () => {
+      const nodeId = await enrolled();
+      between = count();
+      await nodes.revokeNode(nodeId, admin);
+      start({ refusedWaitMs: 30 });
+      await until(() => logs.some((l) => /revoked this node[\s\S]*enroll it anew/i.test(l)));
+      const seen = asks();
+      await new Promise((r) => setTimeout(r, 400));
+      expect(asks()).toBe(seen);
+      expect(logs.filter((l) => /Trying again/.test(l))).toHaveLength(0);
+    });
+
+    // An answer as a panel with the key pinned would give, for the nonce of the request.
+    const saying = (
+      generation: unknown,
+      options: { signedFor?: number; tamper?: boolean; omitGeneration?: boolean } = {},
+    ): Between =>
+      async (url, init, pass) => {
+        if (url.pathname !== "/api/runner/session/challenge") return pass();
+        challenges++;
+        const { nodeId, nonce } = JSON.parse(String(init?.body)) as { nodeId: string; nonce: string };
+        const { privateKey } = await identity.getPanelIdentity();
+        let sig = signBytes(privateKey, statement("revoked", nodeId, nonce, options.signedFor ?? (generation as number)));
+        if (options.tamper) sig = sig.replace(/.$/, sig.endsWith("A") ? "B" : "A");
+        return json({ error: "Refused", ...(options.omitGeneration ? {} : { generation }), revoked: sig }, 403);
+      };
+
+    it("stops on a generation equal to the highest it has seen (the panel's own word), and on a higher one", async () => {
+      await enrolled();
+      between = saying(7);
+      start({ refusedWaitMs: 30 });
+      await until(() => logs.some((l) => /revoked this node/i.test(l)));
+    });
+
+    it("is not stopped by the word of a panel of a lower generation, and keeps asking", async () => {
+      const nodeId = await enrolled();
+      await nodes.revokeNode(nodeId, admin);
+      // The panel here is at generation 1; this runner has seen 5 (a panel restored from an older copy).
+      const state = (await runnerState.loadState(stateDir))!;
+      await runnerState.saveState(stateDir, { ...state, highestGeneration: 5 });
+      between = count();
+      start({ refusedWaitMs: 30 });
+      await until(() => asks() >= 3);
+      expect(logs.some((l) => /revoked this node/i.test(l))).toBe(false);
+      expect(logs.some((l) => /lower than 5/.test(l))).toBe(true);
+    });
+
+    it.each([
+      ["a generation that is missing", { generation: undefined, options: { signedFor: 1, omitGeneration: true } }],
+      ["a generation that is not an integer", { generation: "1", options: { signedFor: 1 } }],
+      ["a fractional generation", { generation: 1.5, options: {} }],
+      ["a generation other than the one signed", { generation: 2, options: { signedFor: 1 } }],
+      ["a signature that was changed", { generation: 1, options: { tamper: true } }],
+    ] as [string, { generation: unknown; options: Parameters<typeof saying>[1] }][])("is not stopped by %s", async (_what, c) => {
+      await enrolled();
+      between = saying(c.generation, c.options);
+      start({ refusedWaitMs: 30 });
+      await until(() => asks() >= 3);
+      expect(logs.some((l) => /revoked this node/i.test(l))).toBe(false);
+    });
+
+    it("does not stop for the word of another address of the panel, which it only tries as a way to the panel", async () => {
+      await enrolled();
+      const state = (await runnerState.loadState(stateDir))!;
+      // Its own address fails; the other one says "revoked" with a generation that is not higher.
+      await runnerState.saveState(stateDir, { ...state, otherUrls: ["https://other.test"] });
+      between = async (url, init, pass) => {
+        if (url.origin === "https://other.test") return saying(1)(url, init, pass);
+        if (url.pathname === "/api/runner/session/challenge") {
+          challenges++;
+          return json({ error: "Bad gateway" }, 502);
+        }
+        return pass();
+      };
+      start({ refusedWaitMs: 30, switchAfterFailures: 2 } as never);
+      await until(() => logs.some((l) => /Did not switch to https:\/\/other\.test/.test(l)));
+      expect(logs.some((l) => /revoked this node/i.test(l))).toBe(false);
+    });
+
+    it.each([
+      ["a plain 403 JSON from a proxy", () => json({ error: "Forbidden" }, 403)],
+      ["a 403 that names a revocation it did not sign", () => json({ error: "Refused", revoked: "AAAA" }, 403)],
+      ["a 403 web page", () => new Response("<html>blocked</html>", { status: 403, headers: { "content-type": "text/html" } })],
+      ["a 5xx", () => json({ error: "Internal error" }, 500)],
+      ["a bad gateway page", () => new Response("<html>bad gateway</html>", { status: 502, headers: { "content-type": "text/html" } })],
+      ["a network error", () => Promise.reject(new TypeError("fetch failed"))],
+    ] as [string, () => Promise<Response> | Response][])("never reads %s as revoked: it asks again", async (_what, answer) => {
+      await enrolled();
+      between = count(() => Promise.resolve(answer()));
+      start({ refusedWaitMs: 30 });
+      await until(() => asks() >= 3);
+      expect(logs.some((l) => /revoked this node/i.test(l))).toBe(false);
+    });
   });
 
   it("refuses a panel whose generation is lower than one it has seen", async () => {

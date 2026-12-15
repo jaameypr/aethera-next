@@ -187,6 +187,11 @@ describe("the player actions (#62)", () => {
     expect(formatActivityLabel(t, "NETWORK_PLAYER_SENT", "ada", { ...sent, outcome: "refused" })).toContain("not done");
     expect(formatActivityLabel(t, "NETWORK_PLAYER_KICKED", "ada", { ...kicked, playerName: "A\u200bnna" })).not.toContain("\u200b");
   });
+
+  it("says that nobody knows whether it was done", () => {
+    expect(formatActivityLabel(buildT(en), "NETWORK_PLAYER_KICKED", "ada", { ...kicked, outcome: "unknown" })).toContain("outcome unknown");
+    expect(formatActivityLabel(buildT(de), "NETWORK_PLAYER_SENT", "ada", { ...sent, outcome: "unknown" })).toContain("Ergebnis unbekannt");
+  });
 });
 
 describe("the changes of a network's cluster (#63)", () => {
@@ -207,6 +212,10 @@ describe("the changes of a network's cluster (#63)", () => {
           if (action !== "NETWORK_CLUSTER_APPLIED") expect(label).toContain("vm-b");
         }
       }
+      // Who ended the wait of a removal somebody else may have started.
+      const hurried = formatActivityLabel(t, "NETWORK_NODE_REMOVED", "ben", { ...details, result: "now" });
+      expect(hurried).toMatch(/ben.*vm-b.*Hub/);
+      expect(hurried).not.toBe(formatActivityLabel(t, "NETWORK_NODE_REMOVED", "ben", details));
       const shutOut = [undefined, "failed"].map((result) =>
         formatActivityLabel(t, "NETWORK_NODE_SHUT_OUT", "ada", { ...details, revokedName: "vm-x", ...(result ? { result } : {}) }),
       );

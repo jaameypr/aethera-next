@@ -647,3 +647,16 @@ describe("the old move that came along in the bundle", () => {
     expect((await res.json()).prepare.prepared.announced).toEqual({ taken: ["berlin"], notReached: [] });
   });
 });
+
+describe("the migrate script's moves in flight (#140)", () => {
+  it("is the filter of MOVES_IN_FLIGHT, backups being moved back included", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { MOVES_IN_FLIGHT } = await import("@/lib/db/models/server-move");
+    const script = readFileSync("aethera-migrate.sh", "utf8");
+    const line = script.split("\n").find((l) => l.includes("db.servermoves.countDocuments({ $or: [{ state:"));
+    expect(line, "the script counts moves in flight").toBeTruthy();
+    const filter = /db\.servermoves\.countDocuments\((\{ \$or: .*\})\) \+$/.exec(line!.trimEnd())?.[1];
+    expect(filter).toBeTruthy();
+    expect(new Function(`return (${filter})`)()).toEqual(MOVES_IN_FLIGHT);
+  });
+});

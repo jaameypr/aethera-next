@@ -53,7 +53,7 @@ export const GET = withNetwork("network.view", async (_req, { session, access })
       runners,
       runnerUpdateCommand: canManage ? cloudnetUpdateCommand() : null,
       setup: setup.ready ? { ready: true } : { ready: false, reason: setup.reason },
-      ...(canManage ? { localPlace: (await localNode()) ? "taken" : "free" } : {}),
+      ...(canManage ? { localPlace: (await localNode())?.live ? "taken" : "free" } : {}),
       uninstall: canManage ? { keep: cloudnetUninstallCommand(), purge: cloudnetUninstallCommand({ purge: true }) } : null,
     },
     { headers: NO_STORE },
@@ -92,7 +92,7 @@ export const POST = withNetwork(
         { status: 409, headers: NO_STORE },
       );
     }
-    if (local && (await localNode())) {
+    if (local && (await localNode())?.live) {
       return Response.json(
         { error: "This panel has a CloudNet node on its machine already", code: "LOCAL_NODE_EXISTS" },
         { status: 409, headers: NO_STORE },

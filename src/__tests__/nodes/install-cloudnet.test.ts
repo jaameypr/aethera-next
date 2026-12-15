@@ -21,12 +21,14 @@ import path from "node:path";
 import { crc32 } from "node:zlib";
 import { parseCloudnetConfig } from "@/host/cloudnet/config";
 import { parseLocalClaim } from "@/host/protocol/messages";
+import { RELAY_BODY_MAX } from "@/host/protocol/cloudnet";
 import { ENDPOINT_COMMENT, FALLBACK_METRIC, PEER_COMMENT, WIREGUARD_INTERFACE } from "@/host/cloudnet/helper/wireguard-system";
 import { MANIFEST_NAME, SIGNATURE_NAME, cloudnetAsset, manifestText } from "@/host/protocol/release";
 import { LOCAL_PROOF_LABEL, localProofText } from "@/host/rules/local-node";
 import { ADOPTIUM_FINGERPRINT, ADOPTIUM_KEY, CLOUDNET_FILES } from "@/lib/nodes/cloudnet-pins";
 import { installScript, type CloudnetInstall } from "@/lib/nodes/install-script";
-import { CLOUDNET_FUNCTIONS, CLOUDNET_STOP_SECONDS, SERVICE_STOP_SECONDS, cloudnetFunctions } from "@/lib/nodes/install-cloudnet";
+import { CLOUDNET_FUNCTIONS, CLOUDNET_STOP_SECONDS, SERVICE_LOG_LINES, SERVICE_STOP_SECONDS, cloudnetFunctions } from "@/lib/nodes/install-cloudnet";
+import { CONSOLE_LINE_MAX, CONSOLE_LINES_MAX } from "@/lib/networks/console-text";
 import { CLOUDNET_UNINSTALL_ON_NODE } from "@/lib/constants/nodes";
 
 // The install script's CloudNet part (--role cloudnet), run by `sh` with its
@@ -119,13 +121,15 @@ RuntimeDirectory=cloudnet
 RuntimeDirectoryMode=0700
 Environment=CLOUDNET_CONFIG_LISTENERS=127.0.0.1%%1410 CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1 CLOUDNET_CONFIG_IPWHITELIST=127.0.0.1 CLOUDNET_CONFIG_JVMCOMMAND=${java}
 Environment=CLOUDNET_CONFIG_IPALIASES=public;${address} CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS=60
+Environment=CLOUDNET_CONFIG_MAXSERVICECONSOLELOGCACHESIZE=255
+ExecStartPre=-/bin/rm -rf /opt/cloudnet/temp/services
 ExecStartPre=/usr/bin/mkfifo -m 0600 /run/cloudnet/console
 ExecStartPre=/bin/sh -c '[ ! -e /var/lib/aethera/cloudnet-helper/cluster/cluster.json ] || exec /usr/local/bin/aethera-runner cloudnet-config'
 ExecStart=/bin/sh -c 'exec 3<>/run/cloudnet/console; exec "$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' ${java}
 Restart=always
 RestartSec=10
 SuccessExitStatus=143
-TimeoutStopSec=900
+TimeoutStopSec=180
 LimitNOFILE=65535
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -399,6 +403,8 @@ const CN_PATHS: [string, string][] = [
   ["DOCKER_SOCKET", "/run/docker.sock"],
   ["SNAP_BIN", "/snap/bin"],
   ["CN_BACKUPS", "/var/lib/aethera/cloudnet-backups"],
+  ["CN_HELPER_SOCKET", "/run/aethera-cloudnet-helper.sock"],
+  ["CN_FILES_SOCKET", "/run/aethera-cloudnet-files.sock"],
   // --force-local's (install-cloudnet-local.ts).
   ["CL_CGROUP", "/sys/fs/cgroup"],
   ["CL_DOCKER_ROOT", "/var/lib/docker"],
@@ -406,6 +412,8 @@ const CN_PATHS: [string, string][] = [
   ["CL_CONTAINERD_SOCKET", "/run/containerd/containerd.sock"],
   ["CL_NFT_BIN", "/usr/sbin/nft"],
 ];
+/** What systemd leaves of the node's sockets when they stop. */
+const SOCKETS = ["run/aethera-cloudnet-helper.sock", "run/aethera-cloudnet-files.sock"];
 /** Paths the CloudNet part may name outside its constants: what the units hold and what no run touches. */
 const NAMED = [
   // CloudNet's REST path, in a message: no file.
@@ -413,9 +421,8 @@ const NAMED = [
   "/dev/null",
   "/usr/sbin/nologin",
   "/bin/sh",
+  "/bin/rm",
   "/usr/bin/mkfifo",
-  "/run/aethera-cloudnet-helper.sock",
-  "/run/aethera-cloudnet-files.sock",
   // In the units only; /var/run is /run on every machine the install takes (DOCKER_SOCKET).
   "/var/run/docker.sock",
   "/run/containerd",
@@ -548,10 +555,10 @@ const STUBS: Record<string, string[]> = {
     // Docker as a snap: its units.
     '  "list-unit-files --no-legend snap.docker*") [ -z "${STUB_SNAP_DOCKER:-}" ] || echo "snap.docker.dockerd.service enabled enabled" ;;',
     "  daemon-reload) ;;",
-    '  "enable --now aethera-cloudnet-files.socket") [ -z "${STUB_FILES_FAIL:-}" ] || exit 1 ;;',
+    '  "enable --now aethera-cloudnet-files.socket") [ -z "${STUB_FILES_FAIL:-}" ] || exit 1; : > "$STUB_DIR/root/run/aethera-cloudnet-files.sock" ;;',
     // CloudNet starts (its runtime folder, where its console is), unless STUB_CLOUDNET_DEAD.
     '  "enable --now cloudnet.service aethera-cloudnet-helper.socket")',
-    '    mkdir -p "$STUB_DIR/root/run/cloudnet"',
+    '    mkdir -p "$STUB_DIR/root/run/cloudnet"; : > "$STUB_DIR/root/run/aethera-cloudnet-helper.sock"',
     '    [ -n "${STUB_CLOUDNET_DEAD:-}" ] || : > "$STUB_DIR/cloudnet-up" ;;',
     // The runner has its session with the panel, unless STUB_NO_SESSION: session-ok holds its version.
     '  "enable aethera-cloudnet-update.service" | "enable aethera-wireguard.service") ;;',
@@ -984,14 +991,22 @@ describe("the CloudNet part's values", () => {
     expect(set.filter((one) => /PUBLIC_ADDRESS|0\.0\.0\.0/.test(one))).toHaveLength(1);
   });
 
-  it("gives a service the time to save its world, CloudNet the time for all of them, and a reboot its end", () => {
+  it("gives a service the time to save its world, all of them side by side more, and a server that never ends an end", () => {
     expect(SERVICE_STOP_SECONDS).toBeGreaterThanOrEqual(60);
     expect(CLOUDNET_FUNCTIONS).toContain(`CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS=${SERVICE_STOP_SECONDS}\n`);
-    // CloudNet waits for one service after the other.
-    expect(CLOUDNET_STOP_SECONDS).toBeGreaterThanOrEqual(10 * SERVICE_STOP_SECONDS);
-    // reboot.target's JobTimeoutSec.
-    expect(CLOUDNET_STOP_SECONDS).toBeLessThan(30 * 60);
+    // They save at the same time, on one disk.
+    expect(CLOUDNET_STOP_SECONDS).toBeGreaterThanOrEqual(2 * SERVICE_STOP_SECONDS);
+    // A Paper server that still boots never ends by the signal: a restart of CloudNet waits this long for it.
+    expect(CLOUDNET_STOP_SECONDS).toBeLessThanOrEqual(3 * 60);
     expect(CLOUDNET_FUNCTIONS).toContain(`\nTimeoutStopSec=${CLOUDNET_STOP_SECONDS}\n`);
+  });
+
+  it("has CloudNet keep as much of a service's log as fits into one answer, and no more than the page holds", () => {
+    // CloudNet keeps one line more than it is told to.
+    expect(CLOUDNET_FUNCTIONS).toContain(`\nEnvironment=CLOUDNET_CONFIG_MAXSERVICECONSOLELOGCACHESIZE=${SERVICE_LOG_LINES - 1}\n`);
+    expect(SERVICE_LOG_LINES).toBe(256);
+    expect(SERVICE_LOG_LINES * CONSOLE_LINE_MAX).toBeLessThanOrEqual(RELAY_BODY_MAX);
+    expect(SERVICE_LOG_LINES).toBeLessThanOrEqual(CONSOLE_LINES_MAX);
   });
 });
 
@@ -2514,6 +2529,7 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
         [`${UNIT}/cloudnet.service`]: `[Service]\nOOMPolicy=continue\n${cloudnetPaths()} -${sys(BACKUPS)}\n\n[Install]\n`,
         [`${UNIT}/aethera-cloudnet-files.socket`]: expect.any(String),
         [`${UNIT}/aethera-cloudnet-files@.service`]: expect.any(String),
+        "run/aethera-cloudnet-files.sock": "",
         [RESULT]: expect.stringContaining('"ok":true'),
       });
       expect(plain(`${UNIT}/aethera-cloudnet-files.socket`)).toBe(FILES_SOCKET);
@@ -2860,6 +2876,7 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
         "var/lib/aethera",
         "opt/cloudnet",
         "usr/local/bin/aethera-runner",
+        ...SOCKETS,
         ...UNITS.map((unit) => `etc/systemd/system/${unit}`),
       ]) {
         expect(existsSync(sys(part)), part).toBe(false);
@@ -3496,6 +3513,7 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
         "usr/local/bin/aethera-runner",
         "usr/local/bin/aethera-runner.old",
         "usr/local/lib/aethera",
+        ...SOCKETS,
         ...UNITS.map((unit) => `etc/systemd/system/${unit}`),
       ]) {
         expect(existsSync(sys(at)), at).toBe(false);
@@ -3545,6 +3563,7 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
         expect(read(`${at}/${file}`)).toBe(text);
         expect(mode(sys(`${at}/${file}`)) & 0o077, file).toBe(0);
         expect(read(`${at}/${NOTE}`)).toContain("The CloudNet node of Aethera on this machine was removed on ");
+        expect(mode(sys(`${at}/${NOTE}`))).toBe(0o600);
         expect(res.calls).toContain(`chown -h root:root ${sys(at)}\n`);
         expect(res.calls).toContain(`chown -hR root:root ${sys(at)}\n`);
       }

@@ -28,6 +28,8 @@ export class FakeServices extends FakeCluster {
   readonly changes: string[] = [];
   /** Runs when a call that changes something comes in, before it does. */
   beforeChange: () => Promise<void> | void = () => {};
+  /** It makes a service and leaves it there, though it was told to start it, as it was seen to do now and then. */
+  leavesNew = false;
   private made = 100;
   private runs = 0;
   private readonly stopping: string[] = [];
@@ -116,7 +118,7 @@ export class FakeServices extends FakeCluster {
     service.configuration.serviceId.uniqueId = `cccccccc-0000-4000-8000-${String(this.made++).padStart(12, "0")}`;
     this.services = [...this.services, service];
     const answer = json({ state: "CREATED", creationId: service.configuration.serviceId.uniqueId, serviceInfo: structuredClone(service) }, 201);
-    this.run(service);
+    if (!this.leavesNew) this.run(service);
     return answer;
   }
 }

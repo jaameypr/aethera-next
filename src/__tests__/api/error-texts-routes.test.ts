@@ -10,9 +10,6 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 // as every other answer: the panel's own messages as they are, anything else
 // (here a Docker error, an error of the file system) as one generic text.
 
-vi.mock("@/lib/auth/jwt", () => ({
-  verifyAccessToken: async (token: string) => ({ sub: token, roles: [], iss: "x", type: "access" }),
-}));
 let currentUser = "";
 vi.mock("@/lib/auth/guards", () => ({
   requireSession: async () => ({ userId: currentUser, roles: [] }),
@@ -80,10 +77,8 @@ describe("the metrics of a server", () => {
     const route = await import("@/app/api/servers/[id]/metrics/snapshot/route");
 
     const res = await route.GET(
-      new NextRequest(`http://localhost/api/servers/${serverId}/metrics/snapshot`, {
-        headers: { cookie: `access_token=${OWNER}` },
-      }),
-      { params: Promise.resolve({ id: serverId }) },
+      new NextRequest(`http://localhost/api/servers/${serverId}/metrics/snapshot`),
+      { id: serverId } as unknown as never,
     );
 
     expect(res.status).toBe(500);

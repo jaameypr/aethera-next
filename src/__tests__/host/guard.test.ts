@@ -279,6 +279,18 @@ describe("a guarded host's containers", () => {
   });
 });
 
+describe("a guarded host's port check", () => {
+  it("asks for a port over TCP or UDP, and of nothing else", async () => {
+    const host = guardHost(inner);
+    for (const options of [{ protocol: "sctp" }, { protocol: "" }, { protocol: null }, { protocol: ["udp"] }, { protocol: 17 }]) {
+      await expect(host.ports.check(24454, options as never)).rejects.toMatchObject(refused);
+    }
+    expect(inner.ports.check).not.toHaveBeenCalled();
+    await host.ports.check(24454, { protocol: "udp" });
+    expect(inner.ports.check).toHaveBeenCalledWith(24454, { protocol: "udp" });
+  });
+});
+
 describe("a guarded host's backups", () => {
   it("reads at most 8 MiB at once", async () => {
     const host = guardHost(inner);
@@ -493,6 +505,8 @@ describe("what was left open (A15)", () => {
     });
     await expect(guardHost(inner).addons.uploadStream(SERVER, "mods", "a.jar", big)).rejects.toMatchObject({
       code: "TOO_LARGE",
+      message: "An add-on holds at most 128 MiB",
+      limit: ADDON_MAX_BYTES,
     });
     expect(read).toBeLessThanOrEqual(ADDON_MAX_BYTES);
   });

@@ -2,6 +2,7 @@ import "server-only";
 
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
+import { InstalledModuleModel } from "@/lib/db/models/installed-module";
 import { ServerModel } from "@/lib/db/models/server";
 import { HttpError, badRequest } from "@/lib/api/errors";
 import { hostFor, LOCAL_HOST_ID } from "@/lib/hosts";
@@ -18,7 +19,7 @@ export { PORT_IN_USE };
 /**
  * Is a port free for a server?
  *
- * A port is taken per host and per protocol. Three things are asked, because
+ * A port is taken per host and per protocol. These are asked, because
  * none answers alone:
  *
  *   - the reservations: does another server hold the port (its `portKeys`,
@@ -26,10 +27,13 @@ export { PORT_IN_USE };
  *     one on its way to the host, and also the source a moving server left.
  *   - the database: does another server of the same host have the port in
  *     its settings, as its game port or its RCON port? This is what sees a
- *     server stored before reservations, whose keys are not written yet.
+ *     server stored before reservations, whose keys are not written yet. On
+ *     the panel's machine, also the installed modules' ports, whether the
+ *     module runs or not.
  *   - the host: does a container publish the port, or does something listen
- *     on it? This is what sees everything the panel knows nothing of. Only
- *     over TCP: a port over UDP is not asked of the host (its start says).
+ *     on it? This is what sees everything the panel knows nothing of. A node
+ *     whose runner is older than protocol 5 cannot say it over UDP: that is
+ *     "unknown", and the start says it.
  *
  * A server reached by name (hostname routing) has no game port of its own:
  * its `port` is not counted, its RCON port is. On a host with a players'
@@ -54,6 +58,8 @@ export interface PortQuestion {
   host?: string | null;
   /** The server that asks, when it has settings already: its own ports do not count. */
   exceptServerId?: string;
+  /** The module that asks (module-manager): its own port does not count. */
+  exceptModuleId?: string;
   /** The server's own container, whose use of the port does not count on the host. */
   ignoreContainerId?: string;
   /**
@@ -67,7 +73,7 @@ export interface PortQuestion {
 export interface PortUse {
   port: number;
   protocol: PortProtocol;
-  by: "server" | "container" | "listener" | "router" | "cloudnet";
+  by: "server" | "module" | "container" | "listener" | "router" | "cloudnet";
 }
 
 function isLocal(host: string | null | undefined): boolean {
@@ -94,7 +100,7 @@ function portsAsked(ports: readonly unknown[]): PublishedPort[] {
 
 /** Who has one of the ports on the host, or null if all of them are free. */
 export async function findPortUse(question: PortQuestion): Promise<PortUse | null> {
-  const { host, exceptServerId, ignoreContainerId, quick } = question;
+  const { host, exceptServerId, exceptModuleId, ignoreContainerId, quick } = question;
   const asked = portsAsked(question.ports);
   if (asked.length === 0) return null;
   await connectDB();
@@ -129,11 +135,22 @@ export async function findPortUse(question: PortQuestion): Promise<PortUse | nul
   const other = ports.length > 0 ? await settingsHolder(ports, host, except) : null;
   if (other) return { port: other, protocol: "tcp", by: "server" };
 
+  // A module of the panel has it: they publish over TCP, on the panel's machine.
+  if (hostId === LOCAL_HOST_ID && ports.length > 0) {
+    const held = await InstalledModuleModel.findOne({
+      assignedPort: { $in: ports },
+      ...(exceptModuleId ? { moduleId: { $ne: exceptModuleId } } : {}),
+    })
+      .select("assignedPort")
+      .lean<{ assignedPort: number }>();
+    if (held) return { port: held.assignedPort, protocol: "tcp", by: "module" };
+  }
+
   const onHost = hostFor({ host });
-  for (const { port } of asked.filter((p) => p.protocol === "tcp")) {
+  for (const { port, protocol } of asked) {
     let answer;
     try {
-      answer = await onHost.ports.check(port, { ignoreContainerId, quick });
+      answer = await onHost.ports.check(port, { ignoreContainerId, quick, protocol });
     } catch (err) {
       // The page's check while the user types: a node that is away says
       // nothing about the port, as "unknown" does. The create asks in full.
@@ -142,7 +159,7 @@ export async function findPortUse(question: PortQuestion): Promise<PortUse | nul
     }
     // "unknown": the host could not be asked. That says nothing about the
     // port; the start of the container will.
-    if (answer.status === "taken") return { port, protocol: "tcp", by: answer.by };
+    if (answer.status === "taken") return { port, protocol, by: answer.by };
   }
   return null;
 }
@@ -185,9 +202,10 @@ async function settingsHolder(
 
 /**
  * The first port of CloudNet's (`ports`) that a server of these hosts has, or
- * is on its way to take there; stopped servers too. Null: none. Asked before
- * a CloudNet node may run on the panel's machine: the servers there keep
- * their ports, and CloudNet takes others.
+ * is on its way to take there, or a module of the panel's has on the panel's
+ * machine; stopped ones too. Null: none. Asked before
+ * a CloudNet node may run on the panel's machine: they keep their ports, and
+ * CloudNet takes others.
  */
 export async function serverPortIn(hosts: readonly string[], ports: LocalPorts): Promise<PublishedPort | null> {
   await connectDB();
@@ -213,27 +231,32 @@ export async function serverPortIn(hosts: readonly string[], ports: LocalPorts):
       if (isCloudnetLocalPort(ports, port.port, port.protocol)) taken.push(port);
     }
   }
+  const modules = local ? await InstalledModuleModel.find({ assignedPort: { $gt: 0 } }).select("assignedPort").lean<{ assignedPort: number }[]>() : [];
+  for (const { assignedPort: port } of modules) if (isCloudnetLocalPort(ports, port, "tcp")) taken.push({ port, protocol: "tcp" });
   return taken.sort((a, b) => a.port - b.port)[0] ?? null;
 }
 
 /**
  * Refuses with 409 when one of the ports is in use. The answer says which
- * port and whether it is a server's or the host's, never whose: the other
+ * port and whether it is a server's, a module's or the host's, never whose: the other
  * server may be in a project the one who asks cannot see.
  */
 export async function assertPortsFree(question: PortQuestion): Promise<void> {
   const use = await findPortUse(question);
   if (!use) return;
+  const port = use.protocol === "udp" ? `Port ${use.port} (UDP)` : `Port ${use.port}`;
 
   throw new HttpError(
     409,
     use.by === "server"
-      ? `Port ${use.port} is already used by another server`
+      ? `${port} is already used by another server`
       : use.by === "router"
-        ? `Port ${use.port} belongs to the router of this host, which reaches servers by name`
-        : use.by === "cloudnet"
-          ? `Port ${use.port} is kept for CloudNet on this machine`
-          : `Port ${use.port} is already in use on the host`,
+        ? `${port} belongs to the router of this host, which reaches servers by name`
+        : use.by === "module"
+          ? `${port} is already used by a module of the panel`
+          : use.by === "cloudnet"
+            ? `${port} is kept for CloudNet on this machine`
+            : `${port} is already in use on the host`,
     PORT_IN_USE,
   );
 }

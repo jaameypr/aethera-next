@@ -25,8 +25,9 @@ export function service(over: Partial<NetworkServiceState> & Pick<NetworkService
   };
 }
 
+/** Of another name it is one of another task, as CloudNet names a service by its task. */
 export const survival = (nodeId: string | null, over: Partial<NetworkServiceState> = {}) =>
-  service({ name: "Survival-1", task: "Survival", uniqueId: SURVIVAL_ID, static: true, nodeId, ...over });
+  service({ name: "Survival-1", task: (over.name ?? "Survival-1").replace(/-\d+$/, ""), uniqueId: SURVIVAL_ID, static: true, nodeId, ...over });
 export const lobby = (nodeId: string | null, over: Partial<NetworkServiceState> = {}) =>
   service({ name: "Lobby-1", task: "Lobby", uniqueId: LOBBY_ID, nodeId, ...over });
 export const proxy = (nodeId: string | null, over: Partial<NetworkServiceState> = {}) =>
@@ -48,6 +49,7 @@ const node = (id: string, connected = true): NetworkNodeState => ({
   cloudnetNode: "Node-1",
   connected,
   disconnectedSince: null,
+  cloudnetAlive: true,
   local: false,
   draining: false,
   cloudnetVersion: "4.0.0-RC17",

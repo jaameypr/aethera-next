@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
+import { uploadForm } from "@/lib/api/upload-form";
 import { errorResponse, notFound } from "@/lib/api/errors";
 import { getServer } from "@/lib/services/server.service";
 import { addonKindFits, listPlugins, uploadPlugin } from "@/lib/services/addon.service";
@@ -27,7 +28,7 @@ export const POST = withAuth(async (req: NextRequest, { session, params }) => {
     const unfit = addonKindFits(server, "plugins");
     if (unfit) return Response.json({ error: unfit }, { status: 400 });
 
-    const formData = await req.formData();
+    const formData = await uploadForm(req);
     const file = formData.get("file") as File | null;
     if (!file) {
       return Response.json({ error: "file is required" }, { status: 400 });

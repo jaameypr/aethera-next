@@ -343,8 +343,8 @@ export function templateFileProblem(path: unknown): string | null {
 export const TEMPLATE_UPLOAD_MAX_BYTES = 1024 * 1024 * 1024;
 /** A file of a template, or a template as a zip: the most that is fetched. */
 export const TEMPLATE_DOWNLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024;
-/** The list of all files of a template, as CloudNet's JSON: about 70 000 of them. */
-export const TEMPLATE_LIST_MAX_BYTES = 16 * 1024 * 1024;
+/** The list of all files of a template, as CloudNet's JSON: what the largest the panel shows takes (FILE_TREE_MAX_ENTRIES). */
+export const TEMPLATE_LIST_MAX_BYTES = 10 * 1024 * 1024;
 
 const TEMPLATE = "\\/api\\/v3\\/template\\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}\\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}\\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}";
 /** The endpoint `rest` of any template, and nothing below it. */
@@ -422,7 +422,8 @@ const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
  * hold more than the panel's pages need:
  * passwords in environment variables and Java options, players' addresses.
  * module-rest has no narrower ones, so the runner takes that out before they
- * leave the node (leftOutOf).
+ * leave the node (leftOutOf), and what plugins say that the panel does not
+ * read (KEPT_PROPERTIES).
  *
  * What a template holds is code the node runs: changing it is
  * network.templates. Its files themselves go as bytes, by orders of their
@@ -436,10 +437,13 @@ const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
  * defence in depth, not a boundary, as this console is code execution as
  * `cloudnet` (isRestCommand says what it does not see).
  *
- * The three pairs of #59 that change something have their rules there too,
- * for their query as well: the lifecycle is one of SERVICE_TARGETS, a command
- * one line that serviceCommandProblem finds nothing wrong with, and a new
- * service nothing but the name of its task.
+ * The three pairs of #59 that change something have their rules there too:
+ * the lifecycle is one of SERVICE_TARGETS, a command one line that
+ * serviceCommandProblem finds nothing wrong with, and a new service nothing
+ * but the name of its task.
+ *
+ * A pair that changes something takes no query but the one its rule names
+ * (QUERY_RULES); without a rule, none.
  *
  * Never allowed, whatever a later feature wants (module-rest 0.5.1):
  *   - auth*, user*, module/cloudnet-rest*: CloudNet's tokens and REST users;
@@ -507,7 +511,15 @@ const LEFT_OUT: ReadonlyArray<readonly [RelayMethod, RegExp, ReadonlySet<string>
     new Set(["address", "listener", "xBoxId", "lastNetworkPlayerProxyInfo", "onlineProperties"]),
   ],
 ];
-/** Bytes of CloudNet's answer the runner reads before it takes fields out; what is left is RELAY_BODY_MAX at most. */
+/**
+ * In these answers, all that goes on of an object named `properties`: what a
+ * plugin has its service or a player say, in any size and shape. These are
+ * the names the panel reads, and they go on as single values only.
+ */
+export const KEPT_PROPERTIES: ReadonlySet<string> = new Set([
+  "isJavaProxy", "isPeProxy", "Online", "State", "Motd", "Extra", "Online-Count", "Max-Players",
+]);
+/** Bytes of CloudNet's answer the runner goes through to take fields out; what is left is RELAY_BODY_MAX at most. */
 export const RELAY_WHOLE_MAX = 16 * 1_048_576;
 
 /** The fields the runner takes out of the answer to this call; null: it goes as it is. */
@@ -516,13 +528,12 @@ export function leftOutOf(method: string, path: string): ReadonlySet<string> | n
 }
 
 /**
- * What the body of a pair must be, by method and path, and its query where
- * that says what is done: each rule throws a ProtocolError for any other
- * (for no body at all too). Kept apart from
+ * What the body of a pair must be, by method and path: each rule throws a
+ * ProtocolError for any other (for no body at all too). Kept apart from
  * RELAY_ALLOWED and written out in full, so that a pair added later gets no
  * rule, and no exception from one, by accident.
  */
-const BODY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (body: unknown, query: Record<string, string>) => void]> = [
+const BODY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (body: unknown) => void]> = [
   [
     "POST",
     /^\/api\/v3\/cluster\/[^/]+\/command$/,
@@ -531,30 +542,21 @@ const BODY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (body: unknown, q
       if (problem) fail(problem);
     },
   ],
-  [
-    "PATCH",
-    /^\/api\/v3\/service\/[^/]+\/lifecycle$/,
-    (body, query) => {
-      if (!SERVICE_TARGETS.includes(object(query, ["target"]).target as string)) fail("Not a target for a service's lifecycle");
-      if (body !== undefined) fail("A change of a lifecycle has no body");
-    },
-  ],
+  ["PATCH", /^\/api\/v3\/service\/[^/]+\/lifecycle$/, noBody],
   [
     "POST",
     /^\/api\/v3\/service\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\/command$/,
-    (body, query) => {
+    (body) => {
       const problem = serviceCommandProblem(object(body, ["command"]).command);
       if (problem) fail(problem);
-      object(query, []);
     },
   ],
   [
     "POST",
     /^\/api\/v3\/service\/create\/taskName$/,
-    (body, query) => {
+    (body) => {
       const { taskName } = object(body, ["taskName"]);
       if (typeof taskName !== "string" || !TASK_NAME.test(taskName)) fail("Not the name of a task");
-      if (object(query, ["start"]).start !== "true") fail("A service is made to be started");
     },
   ],
   [
@@ -596,13 +598,25 @@ function pathQuery(query: Record<string, string>): void {
   if (problem) fail(problem);
 }
 
+/** A query of one `name`, with one of `values`. */
+function oneOf(name: string, values: readonly string[]): (query: Record<string, string>) => void {
+  return (query) => {
+    queryOf(query, [name]);
+    if (!values.includes(query[name])) fail(`Not a value for ${name}`);
+  };
+}
+
 /**
  * What the query of a pair must be, as BODY_RULES for a body. CloudNet
- * resolves a path in it as it stands, so each is checked here.
+ * resolves a path in it as it stands, so each is checked here. A pair that
+ * changes something and has no rule here takes no query at all; a GET without
+ * one takes any.
  */
 const QUERY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (query: Record<string, string>) => void]> = [
-  ["POST", ofTemplate("create"), (q) => queryOf(q, [])],
-  ["DELETE", ofTemplate(), (q) => queryOf(q, [])],
+  ["PATCH", /^\/api\/v3\/cluster\/[^/]+\/drain$/, oneOf("draining", ["true", "false"])],
+  ["PATCH", /^\/api\/v3\/service\/[^/]+\/lifecycle$/, oneOf("target", SERVICE_TARGETS)],
+  // A service is made to be started.
+  ["POST", /^\/api\/v3\/service\/create\/taskName$/, oneOf("start", ["true"])],
   ["GET", ofTemplate("exists"), (q) => queryOf(q, [])],
   ["POST", ofTemplate("directory/create"), pathQuery],
   ["GET", ofTemplate("file/exists"), pathQuery],
@@ -693,11 +707,11 @@ export function parseRestCall(v: unknown, o: RelayCheckOptions = {}): RestCall {
     call.body = c.body;
   }
   for (const [method, pattern, check] of BODY_RULES) {
-    if (method === call.method && pattern.test(call.path)) check(call.body, call.query);
+    if (method === call.method && pattern.test(call.path)) check(call.body);
   }
-  for (const [method, pattern, check] of QUERY_RULES) {
-    if (method === call.method && pattern.test(call.path)) check(call.query);
-  }
+  const rules = QUERY_RULES.filter(([method, pattern]) => method === call.method && pattern.test(call.path));
+  for (const [, , check] of rules) check(call.query);
+  if (rules.length === 0 && call.method !== "GET") queryOf(call.query, []);
   return call;
 }
 

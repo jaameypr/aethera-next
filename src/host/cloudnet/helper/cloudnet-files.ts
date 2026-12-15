@@ -1,8 +1,6 @@
-import { execFile } from "node:child_process";
 import { constants, type Dirent } from "node:fs";
 import { access, chmod, copyFile, cp, lstat, mkdir, open, readdir, readFile, rename, rm, statfs, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
 import { receiveMargin } from "../../limits";
 import { syncFolder } from "../../local/write-whole";
 import { isUpdateId, placedName, type PlacedFile } from "../../protocol/cloudnet-releases";
@@ -201,7 +199,14 @@ export async function makeReady(o: {
  * and keeps what was there. CloudNet is stopped. All is copied before the
  * first file is replaced, each in one step.
  */
-export async function swapIn(o: { dir: string; staged: string; id: string; files: readonly PlacedFile[] }): Promise<void> {
+export async function swapIn(o: {
+  dir: string;
+  staged: string;
+  id: string;
+  files: readonly PlacedFile[];
+  /** Brings what was written to the disk a folder is on there, whole, should the power fail (system.ts). */
+  sync?: (folder: string) => Promise<void>;
+}): Promise<void> {
   const kept = await makeRoom(o.dir, o.id);
   // A module that is not there (the owner took the Bridge out) stays out.
   const files: PlacedFile[] = [];
@@ -233,8 +238,7 @@ export async function swapIn(o: { dir: string; staged: string; id: string; files
     }
     const plan = JSON.stringify({ files: files.map((f) => f.path), leftOut } satisfies Plan);
     if (Buffer.byteLength(plan) > PLAN_MAX_BYTES) throw new Error("Too many files of CloudNet's settings cannot be copied");
-    // The copies are on the disk before anything is replaced, should the power fail: the whole disk at once, not file by file.
-    if (process.platform === "linux") await promisify(execFile)("/usr/bin/sync", ["-f", kept]).catch(() => {});
+    await o.sync?.(kept).catch(() => {});
     await writeFile(path.join(kept, PLAN), plan, { flag: "wx", mode: 0o600, flush: true });
     await syncFolder(kept);
   } catch (err) {

@@ -32,6 +32,7 @@ import { assertInstallerFits, pinAtEnrollment } from "@/lib/networks/cloudnet-ve
 import { canonicalId } from "@/lib/networks/ids";
 import { dropLocalRoute } from "@/lib/networks/local-route.service";
 import { resolveNetworkAccessById } from "@/lib/networks/network-access";
+import { countBackupsOfNode, settleBackupsOfNode } from "@/lib/networks/backups-of-node";
 import { forgetServicesOfNode } from "@/lib/networks/service-records";
 import { checkPermission } from "@/lib/services/permission-check";
 import { forgetActiveNodeIds } from "./gateway";
@@ -372,7 +373,7 @@ async function enrollLocal(request: EnrollRequest, claim: LocalClaim, tokenHash:
     if (server) {
       const option = server.port === claim.proxyPort ? "--proxy-port" : "--service-ports";
       return refuseEnrollment(tokenHash, "local-ports", request.role, {
-        message: `Port ${server.port} is a server's on this machine: give CloudNet other ports (${option})`,
+        message: `Port ${server.port} is a server's or a module's on this machine: give CloudNet other ports (${option})`,
         port: server.port,
       });
     }
@@ -540,6 +541,7 @@ export async function revokeNode(nodeId: string, actorId: string, options: { tol
   }
   if (roleOf(node) === "cloudnet") {
     await forgetServicesOfNode(nodeId).catch((err) => console.warn("[nodes] The services of a revoked node are still remembered:", err));
+    await settleBackupsOfNode(nodeId).catch((err) => console.warn("[nodes] Backups a revoked node was at are not settled yet:", err));
   }
 }
 
@@ -578,7 +580,8 @@ export async function leftOnNode(
     BackupModel.countDocuments({ $or: [{ host: nodeId }, { "copies.host": nodeId }] }),
     restoreCopiesLeft(nodeId),
   ]);
-  return { servers, backups, restoreCopies };
+  // Those of a CloudNet node's static services have records of their own.
+  return { servers, backups: backups + (await countBackupsOfNode(nodeId)), restoreCopies };
 }
 
 /**
@@ -666,6 +669,18 @@ export async function removeNode(
   );
   if (!removed) throw conflict("The node changed meanwhile");
   forgetNode(nodeId);
+  // An update is logged with its outcome, which nobody hears any more.
+  const { update } = removed;
+  if (update?.state === "running") {
+    await audit("NODE_UPDATED", update.by, {
+      nodeId,
+      nodeName: node.name,
+      result: "failed",
+      from: update.fromVersion ?? "",
+      ...(roleOf(node) === "cloudnet" ? { to: update.to } : { image: update.to }),
+      error: "The node was removed before the update ended",
+    });
+  }
   await audit("NODE_REMOVED", actorId, {
     nodeId,
     nodeName: node.name,
@@ -673,6 +688,8 @@ export async function removeNode(
     backups: left.backups,
   });
   if (roleOf(node) === "cloudnet") {
+    // Once more: a node that was revoked before, when this could not be done.
+    await settleBackupsOfNode(nodeId).catch((err) => console.warn("[nodes] Backups a removed node was at are not settled yet:", err));
     return { ...left, uninstall: cloudnetUninstallCommand(), purge: cloudnetUninstallCommand({ purge: true }) };
   }
   const url = panelUrl();

@@ -298,7 +298,7 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
     async function newNode(): Promise<{ nodeId: string; token: string; network: { id: string; key: string } }> {
       const { createNetwork } = await import("@/lib/networks/network.service");
       const n = `${++networkCount}${letter}`;
-      const made = await createNetwork(`Local ${n}`, `local${n}`, admin);
+      const made = await createNetwork(`Local ${n}`, `local${n}`, await nodeMaker(admin));
       const added = await nodes.addNode(`local-${n}`, await nodeMaker(admin), { role: "cloudnet", network: { id: made.id } });
       return { nodeId: added.nodeId, token: added.token, network: { id: made.id, key: made.key } };
     }

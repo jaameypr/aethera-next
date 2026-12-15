@@ -298,7 +298,7 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
     // Networks are made on their own, and a node joins one by its id (#57).
     const addCloudnetNode = async (name: string) => {
       const { createNetwork } = await import("@/lib/networks/network.service");
-      const network = await createNetwork(`Network ${m.name} ${++networkCount}`, `n${networkCount}${m.name.slice(-6)}`, admin);
+      const network = await createNetwork(`Network ${m.name} ${++networkCount}`, `n${networkCount}${m.name.slice(-6)}`, await nodeMaker(admin));
       networkKey = network.key;
       return nodes.addNode(name, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
     };
@@ -323,6 +323,8 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
     /** The SHA-256 of a file on the machine, "" when there is none. */
     const sha = (at: string) => exec(m.name, `sha256sum ${at} 2>/dev/null | cut -d' ' -f1`).out.trim();
     const BIN = "/usr/local/bin/aethera-runner";
+    /** What systemd does when CloudNet's process ends, and when the machine has no memory left for one of its services. */
+    const whenItEnds = () => ok(exec(m.name, "systemctl show cloudnet -p Restart -p OOMPolicy"), "show").trim().split("\n").sort();
     /** A port opens and closes: the runner, its helper and their socket work as before an update. */
     async function helperWorks() {
       await cloudnet.openNodePort(nodeId, { port: 25572, proto: "tcp" }, admin);
@@ -433,14 +435,16 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       expect(ok(exec(m.name, "ip6tables -S INPUT"), "ip6tables INPUT")).toContain("-P INPUT DROP");
     }, 20 * MINUTE);
 
-    it("6b: CloudNet took the unit's settings: a name for the proxy's address, the node itself on 127.0.0.1, a minute for each stop", () => {
+    it("6b: CloudNet took the unit's settings: a name for the proxy's address, the node itself on 127.0.0.1, a minute for each stop, 256 lines of each log", () => {
       const config = JSON.parse(ok(exec(m.name, "cat /opt/cloudnet/config.json"), "config.json"));
       expect(config).toMatchObject({
         hostAddress: "127.0.0.1",
         ipAliases: { public: "0.0.0.0" },
         processTerminationTimeoutSeconds: 60,
+        maxServiceConsoleLogCacheSize: 255,
       });
       expect(ok(exec(m.name, "systemctl show cloudnet -p TimeoutStopUSec"), "show").trim()).toBe("TimeoutStopUSec=15min");
+      expect(whenItEnds()).toEqual(["OOMPolicy=continue", "Restart=always"]);
     });
 
     it("7: the runner has its own user, no Docker, and its hardening", () => {
@@ -710,9 +714,11 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       const stale = exec(
         m.name,
         [
+          // Before the helper's 5 s run: the copy of 120 MB takes seconds on a busy machine.
+          `cp -p ${BIN} ${BIN}.x`,
           `runuser -u aethera-runner -- perl -MIO::Socket::UNIX -e 'my $s = IO::Socket::UNIX->new(Peer => "/run/aethera-cloudnet-helper.sock") or die $!; sleep 4; print $s "{\\"verb\\":\\"update\\",\\"version\\":\\"${dead.version}\\"}\\n"; $s->flush; print <$s>;' > /tmp/stale &`,
           "sleep 2",
-          `cp -p ${BIN} ${BIN}.x && mv -f ${BIN}.x ${BIN}`,
+          `mv -f ${BIN}.x ${BIN}`,
           "wait",
           "cat /tmp/stale",
         ].join("\n"),
@@ -724,8 +730,13 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       expect(presence.isOnline(nodeId)).toBe(true);
     }, 8 * MINUTE);
 
-    it("11d: the update by hand puts this panel's runner in place, an older one too", async () => {
+    it("11d: the update by hand puts this panel's runner in place, an older one too, and gives a node from before them its unit's settings while CloudNet runs on", async () => {
       pin(first);
+      const unit = "/etc/systemd/system/cloudnet.service";
+      ok(exec(m.name, `sed -i '/^OOMPolicy=/d; /^StartLimitIntervalSec=/d; s/^Restart=always$/Restart=on-failure/' ${unit} && systemctl daemon-reload`), "the unit as it was");
+      expect(whenItEnds()).not.toContain("Restart=always");
+      const running = () => ok(exec(m.name, "systemctl show cloudnet -p InvocationID --value"), "InvocationID").trim();
+      const was = running();
       const run = await execAsync(m.name, `curl -fsSL ${harness.panelUrl}/api/nodes/install.sh | sh -s -- --role cloudnet --update`, {
         timeoutMs: 5 * MINUTE,
       });
@@ -733,6 +744,8 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       expect(run.status).toBe(0);
       expect(sha(BIN)).toBe(first.sha256.amd64);
       expect(sha(`${BIN}.old`)).toBe(next.sha256.amd64);
+      expect(whenItEnds()).toEqual(["OOMPolicy=continue", "Restart=always"]);
+      expect(running()).toBe(was);
       await until("its version", async () => (await row(nodeId))?.runnerVersion === first.version, MINUTE);
       await until("online", () => presence.isOnline(nodeId), MINUTE);
       const last = async () => (await audited("NODE_UPDATED")).filter((d) => d.nodeId === nodeId).at(-1);
@@ -1061,7 +1074,7 @@ describe.skipIf(LOOP < 1)(`the CloudNet install, ${LOOP} times on one Debian 12`
     it(`install ${round} of ${LOOP}`, async () => {
       const since = ok(exec(m.name, "date +%s"), "date").trim();
       const { createNetwork } = await import("@/lib/networks/network.service");
-      const network = await createNetwork(`Loop ${round}`, `loop${round}`, admin);
+      const network = await createNetwork(`Loop ${round}`, `loop${round}`, await nodeMaker(admin));
       const { token } = await nodes.addNode(`loop-${round}`, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
       const started = Date.now();
       const run = await execAsync(m.name, `${setup.cloudnetInstallCommand(harness.panelUrl, token, 25565)} --ca-cert ${CA_FILE} --accept-eula`, {

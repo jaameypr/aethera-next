@@ -24,6 +24,9 @@ import { useNetworkService } from "./service-frame";
 const WORKING_POLL_MS = 3_000;
 const POLL_MS = 15_000;
 
+/** Why a node says nothing: what the text for a change that failed says is of no use here. */
+const NODE_AWAY: ReadonlySet<string> = new Set(["NODE_OFFLINE", "HOST_UNREACHABLE"]);
+
 type ServiceFacts = Pick<ServiceView, "name" | "task" | "node" | "minServices">;
 
 /** The Backups tab of a static service (#61). */
@@ -179,7 +182,12 @@ function Backups({
       )}
       {data.problems.map(({ node, code }) => (
         <p key={node} role="status" className="break-words text-sm text-warning">
-          {t("networkBackups.nodeProblem", { node, why: backupErrorText(code, t) })}
+          {t("networkBackups.nodeProblem", { node, why: NODE_AWAY.has(code) ? t("networkBackups.errors.nodeAway") : backupErrorText(code, t) })}
+        </p>
+      ))}
+      {data.elsewhere.map(({ service, node, backupsOn }) => (
+        <p key={service} role="status" className="break-words text-sm text-warning">
+          {t("networkBackups.elsewhere", { name: service, node, others: backupsOn.join(", ") })}
         </p>
       ))}
 

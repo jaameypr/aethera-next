@@ -799,6 +799,19 @@ describe("removing a CloudNet node", () => {
     expect(calls.filter((c) => c === `POST /api/nodes/${CN_NODE.id}/remove`)).toEqual([]);
   });
 
+  it("says how many backups of static services are on a CloudNet node, and asks before they are left there", async () => {
+    routes[`GET /api/nodes/${CN_NODE.id}/remove`] = () => ({ status: 200, body: { servers: 0, backups: 7 } });
+    routes[`GET /api/nodes/${CN_NODE.id}/ports`] = () => ({ status: 200, body: { opened: [], fixed: [] } });
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[CN_NODE]} setup={{ ready: true }} />);
+    fireEvent.click(screen.getByRole("button", { name: "Remove lobby" }));
+    const dialog = screen.getByRole("dialog");
+    expect((await within(dialog).findByText(/Backups of static services on this node: 7/)).textContent).toContain("Download");
+    const remove = within(dialog).getByRole("button", { name: "Remove" }) as HTMLButtonElement;
+    expect(remove.disabled).toBe(true);
+    fireEvent.click(within(dialog).getByRole("checkbox"));
+    await waitFor(() => expect(remove.disabled).toBe(false));
+  });
+
   it("says nothing of CloudNet when a servers node is removed", async () => {
     routes[`GET /api/nodes/${NODE.id}/remove`] = () => ({ status: 200, body: { servers: 0, backups: 0 } });
     render(<NodesPanel initialLocal={LOCAL} initialNodes={[NODE]} setup={{ ready: true }} />);

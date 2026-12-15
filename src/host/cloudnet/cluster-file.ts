@@ -1,6 +1,6 @@
 import os from "node:os";
 import path from "node:path";
-import { isIpv4, parseClusterConfigSpec, rangeTouches, CLUSTER_BLOCK, type ClusterConfigSpec, type ClusterMember } from "../protocol/cluster";
+import { isClusterAddress, parseClusterConfigSpec, type ClusterConfigSpec, type ClusterMember } from "../protocol/cluster";
 import { fail, object, ProtocolError } from "../protocol/check";
 import { writeWhole } from "../local/write-whole";
 import { loadCloudnetConfig, readSmall } from "./config";
@@ -47,7 +47,7 @@ export function parseClusterFile(value: unknown): ClusterFile {
   if (mode !== "cluster") fail("Not a mode of CloudNet's config");
   const o = object(value, ["mode", "clusterId", "self", "address", "nodes"]);
   const spec: ClusterConfigSpec = parseClusterConfigSpec({ clusterId: o.clusterId, self: o.self, nodes: o.nodes, restart: false });
-  if (!isIpv4(o.address) || !rangeTouches(CLUSTER_BLOCK, [`${o.address}/32`])) fail("Not an address of a network's range");
+  if (!isClusterAddress(o.address)) fail("Not an address of a network's range");
   if (spec.nodes.some((n) => n.address === o.address)) fail("An address is named twice");
   return { mode, clusterId: spec.clusterId, self: spec.self, address: o.address, nodes: spec.nodes };
 }

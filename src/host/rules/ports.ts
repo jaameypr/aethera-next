@@ -19,6 +19,15 @@ export function saysPortInUse(text: string): boolean {
  */
 export const PORT_IN_USE_STATUS = "Port already in use";
 
+/** The code of a refused start of a server one of whose ports another server of its host reserves. */
+export const PORT_RESERVED = "PORT_RESERVED";
+
+/** The code of a refused start of a server whose RCON port another server reserves, when its host has no free one for it. */
+export const RCON_PORT_NONE_FREE = "RCON_PORT_NONE_FREE";
+
+/** What is stored of a server whose start ended that way: the page shows its own text for it. */
+export const RCON_PORT_NONE_FREE_STATUS = "No free RCON port";
+
 /** What a port of the host is published over. The same number over TCP and over UDP are two ports. */
 export type PortProtocol = "tcp" | "udp";
 

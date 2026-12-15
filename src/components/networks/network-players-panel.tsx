@@ -27,6 +27,7 @@ interface PlayersAnswer {
   readAt: number | null;
   problem: string | null;
   players: NetworkPlayerState[] | null;
+  online: number | null;
   servers: { name: string; task: string }[];
   canAct: boolean;
 }
@@ -142,7 +143,9 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
         setProblem(text);
         return;
       }
-      toast.success(done);
+      const answer = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (answer?.outcome === "unknown") toast.warning(t("networkPlayers.unknownOutcome", { name: player.name }));
+      else toast.success(done);
       closeDialogs();
       await load(true);
     } catch {
@@ -155,6 +158,12 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
   const canAct = data?.canAct === true;
   const noBridge = data !== null && (data.bridge === false || data.players === null);
   const servers = data?.servers ?? [];
+  // Who is on this list may have left long ago, and nothing can be sent: an open question cannot be answered either.
+  const old = data?.stale === true;
+  const stateProblem = data?.problem ? networkErrorText({ code: data.problem }, t, t("networkState.errors.failed")) : null;
+  const oldText =
+    old && (data.readAt ? t("networkPlayers.stale", { time: new Date(data.readAt).toLocaleTimeString() }) : t("networkPlayers.notRead"));
+  const online = data?.online ?? players.length;
   const visible = matching.slice(0, shown);
 
   return (
@@ -173,14 +182,10 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
           {t("networkPlayers.refreshFailed")}
         </p>
       )}
-      {data?.stale && !noBridge && (
+      {data && !noBridge && (old || stateProblem) && (
         <div role="status" className="flex items-start gap-3 rounded-xl border border-warning/40 bg-warning-muted px-4 py-3 text-sm">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
-          <span>
-            {data.readAt
-              ? t("networkPlayers.stale", { time: new Date(data.readAt).toLocaleTimeString() })
-              : t("networkPlayers.notRead")}
-          </span>
+          <span>{[stateProblem, oldText].filter(Boolean).join(" ")}</span>
         </div>
       )}
 
@@ -188,7 +193,7 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
         <EmptyState
           icon={<Users className="h-6 w-6" />}
           title={data?.bridge === false ? t("networkPlayers.noBridge.title") : t("networkPlayers.unknown.title")}
-          description={data?.bridge === false ? t("networkPlayers.noBridge.text") : t("networkPlayers.unknown.text")}
+          description={data?.bridge === false ? t("networkPlayers.noBridge.text") : (stateProblem ?? t("networkPlayers.unknown.text"))}
           className="py-10"
         />
       )}
@@ -214,7 +219,8 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
             <p role="status" aria-live="polite" className="text-sm text-muted-foreground">
               {query.trim()
                 ? t("networkPlayers.matching", { shown: matching.length, total: players.length })
-                : t("networkPlayers.online", { count: players.length })}
+                : t("networkPlayers.online", { count: online })}
+              {online > players.length && ` · ${t("networkPlayers.cut", { count: players.length })}`}
             </p>
           </div>
 
@@ -268,9 +274,9 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
                           <Button
                             variant="ghost"
                             size="sm"
-                            disabled={servers.length === 0}
+                            disabled={old || servers.length === 0}
                             aria-label={`${t("networkPlayers.send")} ${player.name}`}
-                            title={servers.length === 0 ? t("networkPlayers.noServers") : t("networkPlayers.send")}
+                            title={!old && servers.length === 0 ? t("networkPlayers.noServers") : t("networkPlayers.send")}
                             onClick={() => {
                               setProblem(null);
                               setTarget(servers.find((s) => s.name !== player.server)?.name ?? servers[0]?.name ?? "");
@@ -283,6 +289,7 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
                           <Button
                             variant="ghost"
                             size="sm"
+                            disabled={old}
                             className="text-destructive hover:bg-destructive/10 hover:text-destructive"
                             aria-label={`${t("networkPlayers.kick")} ${player.name}`}
                             onClick={() => {
@@ -333,7 +340,7 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
                   placeholder={t("networkPlayers.reasonPlaceholder")}
                   onChange={(e) => setReason(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && kicking && !busy) {
+                    if (e.key === "Enter" && kicking && !busy && !old) {
                       e.preventDefault();
                       void order(kicking, "kick", { reason: reason.trim() }, t("networkPlayers.kicked", { name: kicking.name }));
                     }
@@ -343,9 +350,9 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
                   {t("networkPlayers.reasonHint", { max: KICK_REASON_MAX })}
                 </p>
               </div>
-              {problem && (
+              {(problem || oldText) && (
                 <p role="alert" className="text-sm text-destructive">
-                  {problem}
+                  {problem || oldText}
                 </p>
               )}
               <DialogFooter>
@@ -354,7 +361,7 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
                 </Button>
                 <Button
                   variant="destructive"
-                  disabled={busy}
+                  disabled={busy || old}
                   onClick={() =>
                     kicking && void order(kicking, "kick", { reason: reason.trim() }, t("networkPlayers.kicked", { name: kicking.name }))
                   }
@@ -389,9 +396,9 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
                   ))}
                 </select>
               </div>
-              {problem && (
+              {(problem || oldText) && (
                 <p role="alert" className="text-sm text-destructive">
-                  {problem}
+                  {problem || oldText}
                 </p>
               )}
               <DialogFooter>
@@ -399,7 +406,7 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
                   {t("networkPlayers.cancel")}
                 </Button>
                 <Button
-                  disabled={busy || target === ""}
+                  disabled={busy || old || target === ""}
                   onClick={() =>
                     sending &&
                     void order(sending, "send", { target }, t("networkPlayers.sent", { name: sending.name, server: target }))

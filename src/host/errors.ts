@@ -68,12 +68,16 @@ export type HostErrorCode =
   | "FILE_EXISTS"
   /** A text was to be saved over a file that is another one than it was read from. */
   | "FILE_CHANGED"
+  /** A folder was to be removed and something in it could not be: the rest of it may be gone. */
+  | "NOT_ALL_REMOVED"
   /** A file opened as text that is none. */
   | "NOT_TEXT"
   /** The disk has no room for it, with a margin left free. */
   | "NO_DISK_ROOM"
   /** Another backup or restore of the service is under way, the backup is being used, or the service still runs. */
   | "BACKUP_BUSY"
+  /** A file of the service is being changed, so no backup of it is restored now. */
+  | "FILES_CHANGING"
   /** CloudNet or the runner of the node is being updated: no backup is made or restored meanwhile. */
   | "NODE_UPDATING"
   /** The node has no files helper: it was installed before there was one. */
@@ -81,16 +85,35 @@ export type HostErrorCode =
   /** A cluster's range that holds an address or a network a CloudNet node uses already. */
   | "RANGE_TAKEN";
 
+/** What removing a container only if it is stopped refuses a running one with. */
+export const CONTAINER_RUNNING_TEXT = "The container is running: it is not removed";
+
+/**
+ * How full a disk is that has no room for something: what would be needed
+ * (with the margin that stays free), what is free, and how much of that is
+ * promised to others; in bytes, or in inodes (files and folders). For a log:
+ * whoever asked is told only that there is no room.
+ */
+export interface RoomFigures {
+  unit: "bytes" | "inodes";
+  needed: number;
+  free: number;
+  promised: number;
+}
+
 /**
  * What a refusal names besides its code, for a page that says it in its
- * user's language. Only the code and the text travel from a node to the
- * panel: a node's refusal arrives without these.
+ * user's language. A node's refusal arrives with these from a runner that
+ * knows them (Order.detail); from one of before, with the code and the text
+ * alone.
  */
 export interface HostErrorDetail {
-  /** What the refusal is, where its code says too little (NO_DISK_ROOM for a REFUSED). */
+  /** What the refusal is, where its code says too little (NO_DISK_ROOM for a REFUSED). From a node: one of rules/host-reasons.ts. */
   reason?: string;
   /** The limit the refusal names, in bytes. */
   limit?: number;
+  /** For a NO_DISK_ROOM: the figures, for the log. */
+  room?: RoomFigures;
 }
 
 export class HostError extends Error {
@@ -98,6 +121,8 @@ export class HostError extends Error {
   // Declared only: an error without them has no such properties at all.
   declare readonly reason?: string;
   declare readonly limit?: number;
+  /** Not listed among its properties: nothing that stores or shows an error has the figures of a disk. */
+  declare readonly room?: RoomFigures;
 
   constructor(code: HostErrorCode, message: string, detail: HostErrorDetail = {}) {
     super(message);
@@ -105,6 +130,7 @@ export class HostError extends Error {
     this.code = code;
     if (detail.reason !== undefined) this.reason = detail.reason;
     if (detail.limit !== undefined) this.limit = detail.limit;
+    if (detail.room !== undefined) Object.defineProperty(this, "room", { value: detail.room, enumerable: false });
   }
 }
 

@@ -18,6 +18,7 @@ const CODE_KEYS: Readonly<Record<string, string>> = {
   BAD_DESCRIPTION: "networks.errors.badDescription",
   NOTHING_TO_CHANGE: "networks.errors.nothingToChange",
   MAINTENANCE: "networks.errors.maintenance",
+  ACTION_LIMIT: "networks.errors.actionLimit",
   // Nodes
   NETWORK_FULL: "networks.errors.networkFull",
   WAITING_OTHER_NETWORK: "networks.errors.waitingOtherNetwork",
@@ -54,6 +55,7 @@ const CODE_KEYS: Readonly<Record<string, string>> = {
   CLUSTER_NO_ENDPOINT: "networkCluster.errors.noEndpoint",
   CLUSTER_BAD_ENDPOINT: "networkCluster.errors.badEndpoint",
   CLUSTER_SAME_ENDPOINT: "networkCluster.errors.sameEndpoint",
+  CLUSTER_SAME_KEY: "networkCluster.errors.sameKey",
   CLUSTER_NO_RANGE: "networkCluster.errors.noRange",
   CLUSTER_RANGE_USED: "networkCluster.errors.rangeUsed",
   CLUSTER_NO_HANDSHAKE: "networkCluster.errors.noHandshake",
@@ -67,6 +69,7 @@ const CODE_KEYS: Readonly<Record<string, string>> = {
   CLUSTER_NOT_IN_ONE: "networkCluster.errors.notInOne",
   CLUSTER_NOT_REMOVING: "networkCluster.errors.notRemoving",
   CLUSTER_INTERRUPTED: "networkCluster.errors.interrupted",
+  CLUSTER_RIGHT_LOST: "networkCluster.errors.rightLost",
   // Members
   MEMBER_CHANGED: "networks.members.errors.memberChanged",
   ALREADY_MEMBER: "networks.members.errors.alreadyMember",

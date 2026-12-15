@@ -3,6 +3,7 @@ import { withPermission } from "@/lib/auth/guards";
 import { listAllRoles, createRole } from "@/lib/services/role.service";
 import { errorResponse } from "@/lib/api/errors";
 import { assertMayChangeRole } from "@/lib/services/grant-limits";
+import { changingAccounts } from "@/lib/services/access-turns";
 
 export const GET = withPermission("admin.roles", async () => {
   try {
@@ -25,8 +26,10 @@ export const POST = withPermission("admin.roles", async (req: NextRequest, { ses
       );
     }
 
-    await assertMayChangeRole(session.userId, null, { name, permissions: permissions || [] });
-    const role = await createRole({ name, description, permissions: permissions || [] });
+    const role = await changingAccounts(async () => {
+      await assertMayChangeRole(session.userId, null, { name, permissions: permissions || [] });
+      return createRole({ name, description, permissions: permissions || [] });
+    });
     return Response.json(role);
   } catch (error) {
     if (

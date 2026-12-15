@@ -7,6 +7,7 @@ import { networkLogKey } from "@/lib/constants/nodes";
 import { FakeCluster } from "./fake-cluster";
 import { saidService, saidTask } from "./cloudnet-samples";
 import { activeCloudnetNode, callRoute, networkFixture, setUpNetworkDb, type NetworkFixture } from "./fixture";
+import { networkPermissionsOf } from "@/lib/networks/permissions";
 
 // Deleting a network (#65): its owner, by its name, and only when no node is
 // in it. What the panel keeps for it goes with it, also what a read of the
@@ -229,7 +230,7 @@ describe("a read of the network that is under way while it is deleted", () => {
 
   it("leaves no record, and nothing of it stays in memory", async () => {
     const held = await heldNode();
-    const read = views.listNetworkServices(f.id);
+    const read = views.listNetworkServices({ id: f.id, permissions: networkPermissionsOf("owner") });
     await held.asked;
     await NodeModel.updateOne({ _id: held.nodeId }, { $set: { state: "revoked" } });
     expect((await del(f.users.owner, { confirm: NAME })).status).toBe(200);
@@ -244,7 +245,7 @@ describe("a read of the network that is under way while it is deleted", () => {
   it("makes the record of a network that is there, so that the test above says something", async () => {
     const held = await heldNode();
     held.open();
-    await views.listNetworkServices(f.id);
+    await views.listNetworkServices({ id: f.id, permissions: networkPermissionsOf("owner") });
     expect(await NetworkServiceModel.countDocuments({ network: f.id })).toBe(1);
   });
 

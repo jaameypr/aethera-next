@@ -1,21 +1,26 @@
 import "server-only";
 
 import { posix } from "node:path";
-import { HostError, type HostErrorCode } from "@/host/errors";
+import { HostError, isHostError, type HostErrorCode, type HostErrorDetail } from "@/host/errors";
 import { TEXT_FILE_MAX_BYTES } from "@/host/limits";
 import {
   FIREWALL_PROTOCOL,
   orderTimeoutMs,
+  PORT_UDP_PROTOCOL,
+  RESTORE_PROGRESS_PROTOCOL,
   ROUTING_PROTOCOL,
   TRANSFER_MAX_BYTES,
   type OrderType,
 } from "@/host/protocol/messages";
+import { isHostReason } from "@/host/rules/host-reasons";
+import { NO_DISK_ROOM, NODE_NO_DISK_ROOM, roomText } from "@/host/rules/room-figures";
 import type {
   AddonFile,
   BackupArchive,
   BackupContents,
   BackupJob,
   BackupJobResult,
+  BackupProgress,
   ContainerInspection,
   ContainerMetrics,
   ContainerSummary,
@@ -156,15 +161,34 @@ async function nodeName(nodeId: string): Promise<string> {
   }
 }
 
+/**
+ * What a node's refusal names besides its code, as the panel keeps it: the
+ * node's disk is named as the node's, and the figures of a full one go to
+ * the panel's log (the node's own has them too), never to whoever asked. A
+ * name no host gives is dropped: the refusal is then told by its code.
+ */
+function refusalDetail(nodeId: string, message: string, { reason, limit, room }: HostErrorDetail): HostErrorDetail {
+  if (room) console.warn(`[nodes] Node ${nodeId} refused for want of room: ${message}: ${roomText(room)}`);
+  return {
+    ...(reason !== undefined && isHostReason(reason) ? { reason: reason === NO_DISK_ROOM ? NODE_NO_DISK_ROOM : reason } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  };
+}
+
 async function fromOrder(nodeId: string, err: unknown): Promise<Error> {
   if (!(err instanceof OrderError)) return err instanceof Error ? err : new Error(String(err));
   if (UNREACHABLE.has(err.code)) return unreachable(nodeId);
   if (err.code === "BUSY") return new HostError("HOST_UNREACHABLE", "The node has too many orders waiting");
   const message = err.detail ?? err.message;
-  if (HOST_CODES.has(err.code as HostErrorCode)) return new HostError(err.code as HostErrorCode, message);
+  const detail = refusalDetail(nodeId, message, err.refusal);
+  if (HOST_CODES.has(err.code as HostErrorCode)) return new HostError(err.code as HostErrorCode, message, detail);
   // A text the node's host wrote for the user: shown as the panel's own host's
   // would be, with the node's name in front, so it is told where it came from.
-  if (err.code === "HOST_MESSAGE") return new Error(`Node ${await nodeName(nodeId)}: ${message}`);
+  if (err.code === "HOST_MESSAGE") {
+    const told = new Error(`Node ${await nodeName(nodeId)}: ${message}`);
+    // What it is, for a page that says it in its user's language (NOT_A_PLAIN_FILE).
+    return detail.reason === undefined ? told : Object.assign(told, { reason: detail.reason });
+  }
   return new NodeError(err.code, message);
 }
 
@@ -218,6 +242,28 @@ export async function runningBackupJobs(nodeId: string): Promise<{ restores: str
     };
   } catch (err) {
     throw await fromOrder(nodeId, err);
+  }
+}
+
+/**
+ * How far a restore into a server is that the node's runner still runs, as it
+ * says now (`progress` null: it said nothing yet). Null when it runs none, and
+ * when that is not known: the node is away or does not answer, or its runner
+ * is from before the order. For a page that shows it, so never an error.
+ */
+export async function restoreProgressOf(
+  nodeId: string,
+  serverId: string,
+): Promise<{ progress: BackupProgress | null } | null> {
+  if (!isOnline(nodeId)) return null;
+  if ((runnerFactsOf(nodeId)?.protocol ?? RESTORE_PROGRESS_PROTOCOL) < RESTORE_PROGRESS_PROTOCOL) return null;
+  const args = { serverId };
+  try {
+    return (await sendOrder(nodeId, "backups.progress", args, orderTimeoutMs("backups.progress", args))) as {
+      progress: BackupProgress | null;
+    } | null;
+  } catch {
+    return null;
   }
 }
 
@@ -358,11 +404,22 @@ export function createRemoteHost(nodeId: string): Host {
     },
 
     ports: {
-      check: (port, options) => {
+      check: async (port, options) => {
         const args: Record<string, unknown> = { port };
         if (options?.ignoreContainerId !== undefined) args.ignoreContainerId = options.ignoreContainerId;
         if (options?.quick !== undefined) args.quick = options.quick;
-        return call<PortCheck>("ports.check", args);
+        if ((options?.protocol ?? "tcp") === "tcp") return call<PortCheck>("ports.check", args);
+
+        // A runner that asks over TCP only refuses the field: what it would
+        // say of the port over TCP says nothing about the one over UDP.
+        const unknown: PortCheck = { status: "unknown", reason: "The runner on this node checks ports over TCP only" };
+        if ((runnerFactsOf(nodeId)?.protocol ?? PORT_UDP_PROTOCOL) < PORT_UDP_PROTOCOL) return unknown;
+        try {
+          return await call<PortCheck>("ports.check", { ...args, protocol: options!.protocol });
+        } catch (err) {
+          if (isHostError(err) && err.code === "REFUSED" && err.message === 'This order does not take "protocol"') return unknown;
+          throw err;
+        }
       },
     },
 
@@ -437,7 +494,7 @@ export function createRemoteHost(nodeId: string): Host {
       upload: (server, kind, filename, data, by) =>
         sending<AddonFile>("addons.upload", server, { kind, filename }, data, by),
       // The same order: the node fetches the add-on as it fetches the bytes,
-      // a piece at a time from the panel's side.
+      // a piece at a time, and writes each as it arrives (ADDON_STREAM_PROTOCOL).
       uploadStream: (server, kind, filename, data, by) =>
         sending<AddonFile>("addons.upload", server, { kind, filename }, data, by),
       remove: (server, kind, filename) => call<void>("addons.remove", { server: ref(server), kind, filename }),

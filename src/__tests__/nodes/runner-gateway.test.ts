@@ -336,7 +336,7 @@ describe("a flood of junk on the session routes", () => {
     60_000,
   );
 
-  it("serves challenges to callers without a session from the list of active nodes, not from the database", async () => {
+  it("serves challenges to callers without a session from the lists of active and revoked nodes, not from the database", async () => {
     const { nodeId } = await enrolled();
     const queries: string[] = [];
     mongoose.set("debug", (collection: string, method: string) => {
@@ -352,8 +352,8 @@ describe("a flood of junk on the session routes", () => {
     } finally {
       mongoose.set("debug", false);
     }
-    // The list, once; nothing per request.
-    expect(queries.filter((q) => q.startsWith("nodes."))).toEqual(["nodes.find"]);
+    // The two lists, the active nodes' and the revoked ones', once each; nothing per request.
+    expect(queries.filter((q) => q.startsWith("nodes."))).toEqual(["nodes.find", "nodes.find"]);
     expect(queries.filter((q) => !q.startsWith("nodes."))).toEqual([]);
   });
 
@@ -630,6 +630,16 @@ describe("sessions", () => {
     }
   });
 
+  it("refuses a node's calls past those a node has in a minute, and no other node's", async () => {
+    const loud = await enrolled("node-a");
+    const calm = await enrolled("node-b");
+    const ofLoud = as(await session(loud.nodeId, loud.key), loud.nodeId);
+    const ofCalm = as(await session(calm.nodeId, calm.key), calm.nodeId);
+    for (let i = 0; i < limits.RATES.perNode; i++) limits.withinRate("nodes", loud.nodeId, limits.RATES.perNode, 60_000);
+    expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, ofLoud)).status).toBe(429);
+    expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, ofCalm)).status).toBe(200);
+  });
+
   it("ends a session when it runs out", async () => {
     const { key, nodeId } = await enrolled();
     const token = await session(nodeId, key);
@@ -768,6 +778,19 @@ describe("orders and sessions", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("lets only so many orders wait for a node that does not answer, and none of them for another", async () => {
+    const { nodeId } = await enrolled("node-a");
+    const { nodeId: other } = await enrolled("node-b");
+    const given = Array.from({ length: 257 }, () => outbox.sendOrder(nodeId, "node.version", {}, 60_000).then(() => "done", (err) => err.code));
+    expect(await given[256]).toBe("BUSY");
+    expect(outbox.pendingOrders(nodeId)).toHaveLength(256);
+    const last = outbox.sendOrder(other, "node.version", {}, 60_000).catch(() => {});
+    await vi.waitFor(() => expect(outbox.pendingOrders(other)).toHaveLength(1));
+    outbox.dropNode(nodeId, "test");
+    outbox.dropNode(other, "test");
+    await Promise.all([...given, last]);
   });
 
   it("signs every order for the session that fetches it", async () => {

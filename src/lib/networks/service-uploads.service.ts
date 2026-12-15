@@ -15,9 +15,8 @@ import {
   jobProgress,
   keyOf,
   openLimits,
-  rememberCancel,
-  wasCancelled,
 } from "@/lib/services/server-uploads.service";
+import { cancelledUpload, rememberCancel, wasCancelled } from "@/lib/services/upload-tombstones";
 import { assertStillHolding } from "./network-access";
 import { servicePathOf, servicePlace, type ServicePlace } from "./service-disk";
 import { putServiceFile } from "./service-files.service";
@@ -57,7 +56,7 @@ export async function acceptServicePiece(
   const key = keyOf(userId, uploadId);
   return inTurn(key, async () => {
     if (handOvers.has(key)) throw beingFinished();
-    if (offset === 0 && wasCancelled(userId, uploadId)) throw new HttpError(410, "This upload was cancelled", "UPLOAD_CANCELLED");
+    if (offset === 0 && (await wasCancelled("service", userId, uploadId))) throw cancelledUpload();
     return panelStore().pieceUploads.append(
       userId,
       uploadId,
@@ -90,7 +89,7 @@ export async function cancelServiceUpload(place: ServicePlace, userId: string, u
     if (handOvers.has(key)) throw beingFinished();
     const there = await panelStore().pieceUploads.get(userId, uploadId);
     if (there) await uploadOf(place, userId, uploadId);
-    rememberCancel(userId, uploadId);
+    await rememberCancel("service", userId, uploadId);
     await panelStore().pieceUploads.remove(userId, uploadId);
     if (!there) throw notFound("No such upload");
   });

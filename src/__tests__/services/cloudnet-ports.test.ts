@@ -179,8 +179,10 @@ describe("whose ports they are", () => {
     expect(await ask(44950)).toBeNull();
   });
 
-  it("free again once the node is revoked", async () => {
+  it("free again once the node is removed, not when it is revoked: CloudNet may still run there", async () => {
     await nodes.revokeNode(nodeId, OWNER);
+    expect(await checks.findPortUse({ ports: [44960] })).toMatchObject({ by: "cloudnet" });
+    await nodes.removeNode(nodeId, OWNER, { leaveData: false });
     expect(await checks.findPortUse({ ports: [44960] })).toBeNull();
     await expect(create({ port: 44960 })).resolves.toBeTruthy();
   });
