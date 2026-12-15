@@ -38,15 +38,15 @@ export function decidingPermission(
   const wildcard = merged.find((p) => p.name === "*");
   if (wildcard) return wildcard;
 
-  // Check scoped wildcard (e.g., "project.*" matches "project.read")
-  const parts = name.split(".");
-  for (let i = parts.length - 1; i > 0; i--) {
-    const pattern = parts.slice(0, i).join(".") + ".*";
-    const scoped = merged.find((p) => p.name === pattern);
-    if (scoped) return scoped;
+  // Check scoped wildcard (e.g., "project.*" matches "project.read"): the
+  // longest one the name is under. One pass over the entries, whatever the
+  // name: trying each of a long name's parts would take minutes.
+  let scoped: PermissionEntry | null = null;
+  for (const p of merged) {
+    if (typeof p.name !== "string" || !p.name.endsWith(".*") || !name.startsWith(p.name.slice(0, -1))) continue;
+    if (!scoped || p.name.length > scoped.name.length) scoped = p;
   }
-
-  return null;
+  return scoped;
 }
 
 export function hasPermission(

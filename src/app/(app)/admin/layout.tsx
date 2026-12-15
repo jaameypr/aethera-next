@@ -17,11 +17,11 @@ export default async function AdminLayout({
   const allRoles = await listAllRoles();
   const userRoles = allRoles.filter((r) => user.roles.includes(r.name));
   const rolePermissions: PermissionEntry[] = userRoles.flatMap(
-    (r) => r.permissions,
+    (r) => r.permissions ?? [],
   );
 
   // Whoever may open one admin page gets in; every page asks for its own permission again.
-  if (!adminAccess(user.permissions, rolePermissions).area) {
+  if (!adminAccess(user.permissions ?? [], rolePermissions).area) {
     redirect("/unauthorized");
   }
 

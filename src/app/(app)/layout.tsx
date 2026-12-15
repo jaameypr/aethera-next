@@ -22,27 +22,29 @@ export default async function AppLayout({
 }) {
   const session = await requireSession();
   const user = await getUserById(session.userId);
-  if (!user) redirect("/login");
+  if (!user || user.enabled === false) redirect("/login");
 
   const [allRoles, projectDocs] = await Promise.all([
     listAllRoles(),
     listProjects(session.userId),
   ]);
   const userRoles = allRoles.filter((r) => user.roles.includes(r.name));
-  const rolePermissions: PermissionEntry[] = userRoles.flatMap((r) => r.permissions);
+  const rolePermissions: PermissionEntry[] = userRoles.flatMap((r) => r.permissions ?? []);
+
+  const userPermissions: PermissionEntry[] = user.permissions ?? [];
 
   // The sidebar offers only the admin pages this user may open.
-  const admin = adminAccess(user.permissions, rolePermissions);
+  const admin = adminAccess(userPermissions, rolePermissions);
   // Networks: for who may make one, and for whoever owns or belongs to one
   // (a global admin who is in none and cannot make one has nothing to see there).
   const showNetworks =
-    hasPermission(user.permissions, rolePermissions, "networks.create") ||
+    hasPermission(userPermissions, rolePermissions, "networks.create") ||
     (await hasAnyNetwork(session.userId));
   // While the panel moves (or a restore waits to be checked) every page says so.
   const maintenance = getMaintenanceNotice();
 
   // A module's link opens /api/modules/<id>/launch, which needs module.access.
-  const canOpenModules = hasPermission(user.permissions, rolePermissions, "module.access");
+  const canOpenModules = hasPermission(userPermissions, rolePermissions, "module.access");
   const moduleSidebar = canOpenModules ? await getModuleSidebarItems().catch(() => []) : [];
   const projects = projectDocs.map((p) => ({
     _id: p._id.toString(),
@@ -59,11 +61,11 @@ export default async function AppLayout({
       _id: r._id.toString(),
       name: r.name,
       description: r.description,
-      permissions: r.permissions,
+      permissions: r.permissions ?? [],
       createdAt: r.createdAt.toISOString(),
       updatedAt: r.updatedAt.toISOString(),
     })),
-    permissions: user.permissions,
+    permissions: userPermissions,
     createdAt: user.createdAt.toISOString(),
     updatedAt: user.updatedAt.toISOString(),
   };

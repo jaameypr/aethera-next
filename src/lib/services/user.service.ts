@@ -1,5 +1,6 @@
 import "server-only";
 
+import { badRequest } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { assertNotChanged, COUNTED, stillAs, type RecordVersion } from "@/lib/db/record-version";
 import { UserModel, type IUser } from "@/lib/db/models/user";
@@ -110,6 +111,10 @@ export async function updateUser(
   expected?: RecordVersion,
 ): Promise<PublicUser | null> {
   await connectDB();
+  // A request's body has whatever it was sent.
+  for (const field of ["username", "email"] as const) {
+    if (patch[field] !== undefined && typeof patch[field] !== "string") throw badRequest(`Invalid ${field}`);
+  }
   const update: Record<string, unknown> = {};
   if (patch.username !== undefined) update.username = patch.username.toLowerCase();
   if (patch.email !== undefined) update.email = patch.email.toLowerCase();
