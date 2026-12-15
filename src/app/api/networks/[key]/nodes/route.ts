@@ -1,7 +1,14 @@
 import { addNode, isNodeName } from "@/lib/nodes/node.service";
-import { cloudnetInstallCommand, cloudnetSetup, cloudnetUninstallCommand, isProxyPort } from "@/lib/nodes/setup";
+import {
+  cloudnetInstallCommand,
+  cloudnetSetup,
+  cloudnetUninstallCommand,
+  cloudnetUpdateCommand,
+  isProxyPort,
+} from "@/lib/nodes/setup";
 import { checkPermission } from "@/lib/services/permission-check";
-import { listNodesOfNetwork } from "@/lib/networks/network-nodes";
+import { networkCloudnetView } from "@/lib/networks/cloudnet-update";
+import { listNodesOfNetwork, runnersOfNetwork } from "@/lib/networks/network-nodes";
 import { jsonObject, notAnObject, withNetwork } from "@/lib/networks/route";
 import { PROXY_PORT_DEFAULT } from "@/host/protocol/cloudnet";
 
@@ -17,7 +24,9 @@ const PORT_RULE = "The proxy's port is one from 1024 to 65535, and none of 1410,
  * GET /api/networks/<key>/nodes — the network's nodes (a narrow row), whether
  * the user may add and change them (the global nodes.manage), and whether
  * the panel can add CloudNet nodes now (without its address or runner pin).
- * Who may change nodes also gets what takes one off its machine.
+ * Who may change nodes also gets what takes one off its machine, and what
+ * each runner needs (`runners`, by node id) with the command that updates one
+ * by hand. `cloudnet` is the network's CloudNet version and its update.
  */
 export const GET = withNetwork("network.view", async (_req, { session, access }) => {
   const [nodes, canManage] = await Promise.all([
@@ -25,10 +34,17 @@ export const GET = withNetwork("network.view", async (_req, { session, access })
     checkPermission(session.userId, "nodes.manage"),
   ]);
   const setup = cloudnetSetup();
+  const [cloudnet, runners] = await Promise.all([
+    networkCloudnetView(access.id, canManage),
+    canManage ? runnersOfNetwork(access.id) : null,
+  ]);
   return Response.json(
     {
       nodes,
       canManage,
+      cloudnet,
+      runners,
+      runnerUpdateCommand: canManage ? cloudnetUpdateCommand() : null,
       setup: setup.ready ? { ready: true } : { ready: false, reason: setup.reason },
       uninstall: canManage ? { keep: cloudnetUninstallCommand(), purge: cloudnetUninstallCommand({ purge: true }) } : null,
     },

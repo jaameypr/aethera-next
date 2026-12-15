@@ -70,6 +70,7 @@ const HOST_CODES = new Set<HostErrorCode>([
   "TOO_LARGE",
   "REFUSED",
   "NOT_FOUND",
+  "UPDATE_REFUSED",
 ]);
 
 /** Orders that did not reach a runner that answers, or that it could not take now. */
@@ -87,6 +88,7 @@ const REFUSED_BEFORE_ACTING = new Set([
   "TOO_MANY_PORTS",
   "OPEN_OUTSIDE_PANEL",
   "REFUSED",
+  "UPDATE_REFUSED",
   "WRONG_ROLE",
   "UNKNOWN_ORDER",
   "INVALID_NODE",

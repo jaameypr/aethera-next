@@ -26,6 +26,7 @@ import { fingerprint, signBytes, verifyBytes } from "@/host/protocol/keys";
 import { parseEnrollRequest, statement, type NodeRole } from "@/host/protocol/messages";
 import { NetworkModel } from "@/lib/db/models/network";
 import { accountIsOpen } from "@/lib/networks/account";
+import { assertInstallerFits, pinAtEnrollment } from "@/lib/networks/cloudnet-version";
 import { canonicalId } from "@/lib/networks/ids";
 import { resolveNetworkAccessById } from "@/lib/networks/network-access";
 import { checkPermission } from "@/lib/services/permission-check";
@@ -119,6 +120,7 @@ async function networkFor(
     ...(waiting ? { _id: { $ne: waiting._id } } : {}),
   });
   if (other) throw addRefused("NETWORK_HAS_NODE");
+  await assertInstallerFits(found._id.toString(), waiting?._id.toString());
   return found._id;
 }
 
@@ -350,6 +352,12 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
     ...(request.hostname ? { hostname: request.hostname } : {}),
     ...(request.role === "cloudnet" ? { nodeRole: "cloudnet", networkId: String(taken.network ?? "") } : {}),
   });
+  if (taken.network) {
+    // A network's CloudNet version begins with its first node; the node's own word follows within a minute.
+    await pinAtEnrollment(taken.network.toString(), nodeId).catch((err) =>
+      console.warn("[nodes] A network's CloudNet version could not be noted:", err),
+    );
+  }
   const issuedAt = Date.now();
   return {
     nodeId,

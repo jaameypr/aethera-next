@@ -83,6 +83,8 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   NETWORK_MEMBER_ROLE_CHANGED: { Icon: Users, className: "text-warning" },
   NETWORK_MEMBER_REMOVED: { Icon: UserMinus, className: "text-destructive" },
   NETWORK_CONSOLE_COMMAND: { Icon: TerminalSquare, className: "text-info" },
+  NETWORK_CLOUDNET_UPDATED: { Icon: ArrowUpCircle, className: "text-info" },
+  NETWORK_DELETED: { Icon: Trash2, className: "text-destructive" },
   ROUTE_LIMITS_CHANGED: { Icon: Network, className: "text-warning" },
   ROUTE_HOLD_RELEASED: { Icon: Network, className: "text-warning" },
 };

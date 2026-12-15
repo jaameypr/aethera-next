@@ -35,7 +35,12 @@ const NETWORK_CHANGES = new Set([
   "NETWORK_MEMBER_ADDED",
   "NETWORK_MEMBER_ROLE_CHANGED",
   "NETWORK_MEMBER_REMOVED",
+  "NETWORK_CLOUDNET_UPDATED",
+  "NETWORK_DELETED",
 ]);
+
+/** An update of a network's CloudNet that began or failed (`result`), or was done on its node: its own label. */
+const CLOUDNET_UPDATE_RESULTS: Record<string, string> = { started: "STARTED", failed: "FAILED" };
 
 /** A node console command that got a hint, or was refused, instead of being sent: its own label. */
 const CONSOLE_OUTCOMES: Record<string, string> = { hint: "NETWORK_CONSOLE_COMMAND_HINT", refused: "NETWORK_CONSOLE_COMMAND_REFUSED" };
@@ -131,6 +136,12 @@ export function activityLabelParts(
   // A port change or a CloudNet restart asked for, refused, or whose outcome the node did not say.
   if (CLOUDNET_CHANGES.has(action) && typeof details.result === "string" && Object.hasOwn(CHANGE_RESULTS, details.result)) {
     key = `${action}_${CHANGE_RESULTS[details.result]}`;
+  }
+  if (action === "NETWORK_CLOUDNET_UPDATED") {
+    if (details.byHand === true) key = "NETWORK_CLOUDNET_UPDATED_BY_HAND";
+    else if (typeof details.result === "string" && Object.hasOwn(CLOUDNET_UPDATE_RESULTS, details.result)) {
+      key = `NETWORK_CLOUDNET_UPDATED_${CLOUDNET_UPDATE_RESULTS[details.result]}`;
+    }
   }
   if (
     action === "NETWORK_CONSOLE_COMMAND" &&

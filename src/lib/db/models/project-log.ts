@@ -83,6 +83,13 @@ export const PROJECT_LOG_ACTIONS = [
   "NETWORK_MEMBER_REMOVED",
   /** A CloudNet node console command, with its full text (`command`) and `outcome`: requested, hint or refused (`reason`). */
   "NETWORK_CONSOLE_COMMAND",
+  /**
+   * An update of the network's CloudNet (networkId, networkKey, networkName, from, to; `result`: started,
+   * updated, failed with `node` and `error`, or `byHand: true` for one done on its node).
+   */
+  "NETWORK_CLOUDNET_UPDATED",
+  /** A network was deleted by its owner (networkId, networkKey, networkName, members, nodes). */
+  "NETWORK_DELETED",
 ] as const;
 
 export { NODES_LOG_KEY } from "@/lib/constants/nodes";

@@ -114,10 +114,16 @@ export function RunnerUpdateButton({
   node,
   updateCommand,
   onStarted,
+  updateUrl = `/api/nodes/${node.id}/update`,
+  errorText,
 }: {
   node: RunnerNode;
   updateCommand: string | null;
   onStarted: () => void;
+  /** Where the update is ordered; a network's Nodes tab has its own route. */
+  updateUrl?: string;
+  /** The text of a refusal, for a route whose codes have texts; else the API's own. */
+  errorText?: (body: Record<string, unknown>) => string;
 }) {
   const { t } = useLocale();
   const [busy, setBusy] = useState(false);
@@ -131,10 +137,10 @@ export function RunnerUpdateButton({
     }
     setBusy(true);
     try {
-      const res = await fetch(`/api/nodes/${node.id}/update`, { method: "POST" });
+      const res = await fetch(updateUrl, { method: "POST" });
       if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(body?.error ?? String(res.status));
+        const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        throw new Error(errorText ? errorText(body) : typeof body.error === "string" ? body.error : String(res.status));
       }
       toast.success(t("admin.nodes.runner.started", { name: node.name }));
       onStarted();

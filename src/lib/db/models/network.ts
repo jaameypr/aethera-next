@@ -25,6 +25,34 @@ export interface INetworkMember {
   addedAt: Date;
 }
 
+/** A node in an update of the network's CloudNet (#65): one after another, in this order. */
+export interface INetworkUpdateNode {
+  nodeId: string;
+  name: string;
+  state: "waiting" | "running" | "done" | "failed" | "skipped";
+  /** The id of the node's order, by which its end is told from another update's; and when it was given. */
+  orderId?: string;
+  orderedAt?: Date;
+  /** What it does now, as the node said it last. */
+  step?: "download" | "stop" | "start" | "back";
+  /** Why it failed, and whether CloudNet runs there again as the version before. */
+  error?: string;
+  back?: boolean;
+  /** Static services that ran before it and did not start again: to start by hand. */
+  missing?: string[];
+}
+
+/** The network's last update of CloudNet, or the one under way (lib/networks/cloudnet-update.ts). */
+export interface INetworkCloudnetUpdate {
+  to: string;
+  from: string | null;
+  by: mongoose.Types.ObjectId;
+  at: Date;
+  state: "running" | "done" | "failed";
+  endedAt?: Date;
+  nodes: INetworkUpdateNode[];
+}
+
 export interface INetwork extends Document {
   _id: mongoose.Types.ObjectId;
   /** Shown; trimmed, 1–40 characters. */
@@ -42,8 +70,14 @@ export interface INetwork extends Document {
    * Null on a record from before #57 (#63 fills it).
    */
   clusterId: string | null;
-  /** The CloudNet version pinned when the network was made; null on a record from before #57. */
+  /**
+   * The CloudNet version the network is pinned to: the installer's when its
+   * first node enrolls, then what its updates put there, or what its nodes
+   * say when that was done on them (lib/networks/cloudnet-version.ts). Null
+   * on a record from before #57 until a node says one.
+   */
   cloudnetVersion: string | null;
+  cloudnetUpdate?: INetworkCloudnetUpdate;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -53,6 +87,34 @@ const NetworkMemberSchema = new Schema<INetworkMember>(
     userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
     role: { type: String, enum: NETWORK_ROLES, required: true },
     addedAt: { type: Date, default: Date.now },
+  },
+  { _id: false },
+);
+
+const UpdateNodeSchema = new Schema<INetworkUpdateNode>(
+  {
+    nodeId: { type: String, required: true },
+    name: { type: String, required: true },
+    state: { type: String, enum: ["waiting", "running", "done", "failed", "skipped"], required: true },
+    orderId: { type: String },
+    orderedAt: { type: Date },
+    step: { type: String, enum: ["download", "stop", "start", "back"] },
+    error: { type: String, maxlength: 500 },
+    back: { type: Boolean },
+    missing: { type: [String], default: undefined },
+  },
+  { _id: false },
+);
+
+const CloudnetUpdateSchema = new Schema<INetworkCloudnetUpdate>(
+  {
+    to: { type: String, required: true },
+    from: { type: String, default: null },
+    by: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    at: { type: Date, required: true },
+    state: { type: String, enum: ["running", "done", "failed"], required: true },
+    endedAt: { type: Date },
+    nodes: { type: [UpdateNodeSchema], required: true },
   },
   { _id: false },
 );
@@ -75,6 +137,7 @@ const NetworkSchema = new Schema<INetwork>(
     // before #57 reads as missing, not as a new id made up on each read.
     clusterId: { type: String, default: null, select: false, immutable: true },
     cloudnetVersion: { type: String, default: null },
+    cloudnetUpdate: { type: CloudnetUpdateSchema },
   },
   { timestamps: true },
 );

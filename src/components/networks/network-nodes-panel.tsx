@@ -18,11 +18,13 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { CloudnetResidue } from "@/components/admin/cloudnet-residue";
 import { NodePortsDialog } from "@/components/admin/node-ports-dialog";
+import { RunnerBadge, RunnerNote, RunnerUpdateButton, type RunnerNode, type RunnerSupportView } from "@/components/admin/node-runner";
 import { useLocale } from "@/context/locale-context";
 import { cn } from "@/lib/utils";
 import { AddNetworkNodeDialog } from "./add-network-node-dialog";
 import { networkErrorText } from "./error-text";
 import { SetupProblemText } from "./install-command";
+import { NetworkCloudnetCard, type CloudnetView } from "./network-cloudnet-card";
 import type { CloudnetSetupView } from "./network-wizard";
 import { UninstallCommands, type CloudnetUninstall } from "./node-commands";
 
@@ -34,20 +36,50 @@ interface NetworkNodeView {
   cloudnetVersion: string | null;
 }
 
+interface RunnerView {
+  version: string | null;
+  support: RunnerSupportView | null;
+  updatesItself: boolean;
+  update: { state: "running" | "failed"; at: string; error: string | null } | null;
+}
+
 interface NodesAnswer {
   nodes: NetworkNodeView[];
   canManage: boolean;
   setup: CloudnetSetupView;
+  /** The network's CloudNet version, and its update. */
+  cloudnet?: CloudnetView;
+  /** What each active node's runner needs, by node id, and how one is updated by hand; null for who may not manage nodes. */
+  runners?: Record<string, RunnerView> | null;
+  runnerUpdateCommand?: string | null;
   /** What takes a node off its machine; null for who may not manage nodes. */
   uninstall?: CloudnetUninstall | null;
+}
+
+/** How often the list is asked again, and while something is being updated. */
+const REFRESH_MS = 15_000;
+const REFRESH_UPDATING_MS = 5_000;
+
+/** A node as the runner's badge, note and button take it (the same as on the admin's page); they draw nothing without a runner. */
+function runnerNode(node: NetworkNodeView, runner: RunnerView | undefined): RunnerNode {
+  return {
+    id: node.id,
+    name: node.name,
+    state: node.state,
+    connected: node.online,
+    runnerSupport: runner?.support,
+    updatesItself: runner?.updatesItself,
+    update: runner?.update,
+  };
 }
 
 /**
  * The Nodes tab (#57): the network's CloudNet nodes, with their state and
  * CloudNet version. Who also holds the global nodes.manage (`canManage`,
- * from the server) can add a node here, revoke one, and open or close its
- * ports; for everyone else those controls are not drawn. The server decides
- * on every call all the same.
+ * from the server) can add a node here, revoke one, open or close its
+ * ports, and update its runner and the network's CloudNet (#65); for everyone
+ * else those controls are not drawn. The server decides on every call all
+ * the same.
  */
 export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
   const { t } = useLocale();
@@ -102,12 +134,17 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
   useEffect(() => {
     mounted.current = true;
     void load();
-    const timer = setInterval(() => void load(true), 15_000);
     return () => {
       mounted.current = false;
-      clearInterval(timer);
     };
   }, [load]);
+
+  const updating =
+    data?.cloudnet?.update?.state === "running" || Object.values(data?.runners ?? {}).some((r) => r.update?.state === "running");
+  useEffect(() => {
+    const timer = setInterval(() => void load(true), updating ? REFRESH_UPDATING_MS : REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [load, updating]);
 
   const closeRevoke = () => {
     setRevoking(null);
@@ -145,6 +182,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
 
   const canManage = data?.canManage === true;
   const setup = data?.setup;
+  const hasCloudnet = data?.nodes.some((n) => n.state === "active") || !!data?.cloudnet?.update;
 
   return (
     <div className="space-y-4">
@@ -189,6 +227,15 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
         />
       )}
 
+      {data?.cloudnet && hasCloudnet && (
+        <NetworkCloudnetCard
+          networkKey={networkKey}
+          cloudnet={data.cloudnet}
+          canManage={canManage}
+          onStarted={() => void load(true)}
+        />
+      )}
+
       <div className="space-y-2">
         {data?.nodes.map((node) => (
           <Card key={node.id} data-testid="network-node-row" className={cn(node.state === "revoked" && "opacity-60")}>
@@ -217,6 +264,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                   ) : (
                     <StatusBadge variant="disabled">{t("networks.nodes.offline")}</StatusBadge>
                   )}
+                  <RunnerBadge node={runnerNode(node, data.runners?.[node.id])} t={t} />
                 </div>
                 {node.cloudnetVersion && (
                   <p className="text-sm text-muted-foreground">
@@ -225,8 +273,18 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                     })}
                   </p>
                 )}
+                <RunnerNote node={runnerNode(node, data.runners?.[node.id])} byHand={data.runnerUpdateCommand ?? null} t={t} />
               </div>
               <div className="ml-auto flex flex-wrap items-center justify-end gap-1">
+                {canManage && (
+                  <RunnerUpdateButton
+                    node={runnerNode(node, data.runners?.[node.id])}
+                    updateCommand={data.runnerUpdateCommand ?? null}
+                    updateUrl={`/api/networks/${networkKey}/nodes/${node.id}/update`}
+                    errorText={(body) => networkErrorText(body, t, t("networkUpdates.errors.update"))}
+                    onStarted={() => void load(true)}
+                  />
+                )}
                 {canManage && node.state === "pending" && (
                   <Button
                     variant="ghost"

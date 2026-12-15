@@ -148,6 +148,15 @@ export async function register() {
       console.error("[instrumentation] watchRunnerUpdates failed:", error);
     }
 
+    // What nodes say of their CloudNet, and updates of a network's CloudNet
+    // the last process left under way: the nodes went on with them.
+    try {
+      const { watchCloudnetUpdates } = await import("@/lib/networks/cloudnet-update");
+      await watchCloudnetUpdates();
+    } catch (error) {
+      console.error("[instrumentation] watchCloudnetUpdates failed:", error);
+    }
+
     // Restarts that were planned before the panel went down: the plans are
     // on record, the timers that carry them out are not.
     try {

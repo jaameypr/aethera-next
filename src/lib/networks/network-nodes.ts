@@ -5,7 +5,9 @@ import { connectDB } from "@/lib/db/connection";
 import { NodeModel, type INode } from "@/lib/db/models/node";
 import { HttpError } from "@/lib/api/errors";
 import type { NodeRow } from "@/lib/nodes/node.service";
+import { recordedSupport, settleRunnerUpdates, updatesItself } from "@/lib/nodes/node-update.service";
 import { isOnline } from "@/lib/nodes/presence";
+import type { RunnerSupport } from "@/lib/nodes/runner-support";
 import { canonicalId } from "./ids";
 import type { NetworkAccess } from "./network-access";
 
@@ -21,6 +23,14 @@ export interface NetworkNodeRow {
   online: boolean;
   /** The CloudNet version the node's runner said; null until it said one. */
   cloudnetVersion: string | null;
+}
+
+/** What a node's runner needs (#65), for who may manage nodes: whether the panel serves it, and its update. */
+export interface NetworkNodeRunner {
+  version: string | null;
+  support: RunnerSupport | null;
+  updatesItself: boolean;
+  update: { state: "running" | "failed"; at: string; error: string | null } | null;
 }
 
 type NodeDoc = Pick<INode, "_id" | "name" | "state" | "lastSeenAt" | "cloudnetVersion">;
@@ -48,6 +58,29 @@ export async function listNodesOfNetwork(networkId: string): Promise<NetworkNode
   return docs
     .map(toRow)
     .sort((a, b) => (order[a.state] ?? 3) - (order[b.state] ?? 3) || a.name.localeCompare(b.name));
+}
+
+/** The runners of the network's active nodes, by node id. */
+export async function runnersOfNetwork(networkId: string): Promise<Record<string, NetworkNodeRunner>> {
+  const id = canonicalId(networkId);
+  if (!id) return {};
+  await connectDB();
+  // An update whose runner never came back is shown as failed.
+  await settleRunnerUpdates().catch((err) => console.warn("[networks] Settling runner updates failed:", err));
+  const docs = await NodeModel.find({ network: id, role: "cloudnet", state: "active" })
+    .select("_id role runnerVersion runnerProtocol runnerImage update")
+    .lean<Pick<INode, "_id" | "role" | "runnerVersion" | "runnerProtocol" | "runnerImage" | "update">[]>();
+  return Object.fromEntries(
+    docs.map((n) => [
+      n._id.toString(),
+      {
+        version: n.runnerVersion ?? null,
+        support: recordedSupport(n),
+        updatesItself: updatesItself(n),
+        update: n.update ? { state: n.update.state, at: new Date(n.update.at).toISOString(), error: n.update.error ?? null } : null,
+      },
+    ]),
+  );
 }
 
 /**
