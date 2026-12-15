@@ -82,7 +82,7 @@ export function RouterState({ hostId, hostName, view }: { hostId: string; hostNa
           </Button>
         )}
       </div>
-      {state?.router === "waiting-port" && state.detail && (
+      {(state?.router === "waiting-port" || (state?.router === "running" && state.current === false)) && state.detail && (
         <details>
           <summary className="cursor-pointer">{t("admin.nodes.router.details")}</summary>
           <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap rounded border border-border p-2 font-mono">

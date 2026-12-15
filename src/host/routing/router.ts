@@ -107,6 +107,35 @@ function shown(value: unknown): string {
   return JSON.stringify(String(value ?? "").slice(0, 200));
 }
 
+/**
+ * How long after a takeover this host does not take a router over again by
+ * itself. When two Aethera hosts share one Docker (the panel's own host and a
+ * runner enrolled on the same machine), each finds the other's router and
+ * would replace it, back and forth. The second finding, soon after the
+ * first, is left alone and says why (see ensureRouter).
+ */
+export const TAKEOVER_COOLDOWN_MS = 10 * 60_000;
+
+const takeovers = new Map<string, number>();
+
+function takeoverKey(o: RouterOwner): string {
+  return `${o.hostId}\n${o.dataDir}`;
+}
+
+/** Forgets the takeovers this process made (for tests). */
+export function forgetTakeovers(): void {
+  takeovers.clear();
+}
+
+/** The detail of a router that another host holds and this one leaves be. */
+function otherHostsText(there: RoutedContainer): string {
+  return (
+    `The router on this machine belongs to another Aethera host (${shown(there.labels["aethera.host"])}) that shares this Docker: ` +
+    "this host took it over a moment ago and does not take it back, so the two do not replace each other's router back and forth. " +
+    "Set AETHERA_LOCAL_HOST=off on the panel, or uninstall that runner, so that one host routes on this machine."
+  );
+}
+
 /** The log line of a takeover: which host's router (and which folder it read) gives way to which. */
 function takeOver(there: RoutedContainer, o: RouterOwner, what: string): void {
   console.warn(
@@ -202,6 +231,14 @@ async function replace(docker: RoutingDocker, o: RouterSetup, there: RoutedConta
 export async function ensureRouter(docker: RoutingDocker, o: RouterSetup): Promise<RouterRun> {
   const c = await docker.inspectContainer(ROUTER_NAME);
   if (c && !isAetheras(c)) return NAME_TAKEN;
+  if (c && !isOurs(c, o)) {
+    const last = takeovers.get(takeoverKey(o));
+    // A router of another host, soon after this host took one over: that host took it back. Left alone.
+    if (last !== undefined && Date.now() - last < TAKEOVER_COOLDOWN_MS) {
+      return { ...(await describe(c, docker, o)), current: false, detail: otherHostsText(c) };
+    }
+    takeovers.set(takeoverKey(o), Date.now());
+  }
   if (!c || !isOurs(c, o)) {
     const id = await replace(docker, o, c);
     return afterStart(docker, o, await startOrWait(docker, id));
