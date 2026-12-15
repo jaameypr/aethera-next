@@ -38,9 +38,10 @@ import { RULE_PORTS_MAX, type PeerRule, type WireguardSystem } from "./wireguard
  * text. At most 15 peers, each with one address of one private /24 (in
  * CLUSTER_BLOCKS) that shares no address with any net this machine is in or
  * has a route to, in any table, nor with its gateways, name servers and
- * neighbours. So such a person can let a machine of theirs reach, over TCP, CloudNet's node port
- * and the ports of its services at this node's address in that net, and
- * nothing else there: not SSH, not REST (peerPorts, from root's config).
+ * neighbours. So such a person can let a machine of theirs reach, over TCP,
+ * CloudNet's node port and the ports of its services at this node's address
+ * in that net (peerPorts, from root's config), and nothing more than
+ * everyone can: SSH and the proxy where ufw lets all in, never REST.
  * They can open UDP 51820 to addresses they choose, on which WireGuard
  * answers nobody without a key it knows. They can stop CloudNet, as they
  * could before. They cannot have the private key, route any other address

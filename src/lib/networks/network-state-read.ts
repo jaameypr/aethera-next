@@ -10,7 +10,7 @@ import { cloudnetIdentity, CloudnetAnswerError, readJson } from "./cloudnet-clie
 import { bridgeSpeaks, byName, parsePlayers, parseServices, parseTasks, PLAYERS_MAX, SERVICES_MAX } from "./cloudnet-parse";
 import { clusterSeenBy, lastWordsOf, LIVE, silentSince, type LastWords, type SeenNode } from "./cluster-cloudnet";
 import { clusterNodesOf, isMember, type ClusterNode } from "./cluster-nodes";
-import { linksOf, speakerOf, type Told } from "./cluster-whole";
+import { caughtUp, linksOf, speakerOf, type Told } from "./cluster-whole";
 import { listNodesOfNetwork, type NetworkNodeRow } from "./network-nodes";
 import { rememberStaticServices, unlistedOf } from "./service-memory";
 import {
@@ -276,7 +276,7 @@ export async function readNetwork(networkId: string, known: Known): Promise<Know
     const last = known.told.find((one) => one.id === by)?.seen;
     const alive = aliveIn(nodes, looks.get(by), (name) => (by === known.answered ? wasAlive(name) : (last?.find((one) => one.cloudnetId === name)?.ready ?? null)), now);
     looks.set(by, lookAfter(looks.get(by), nodes, now));
-    return nodes.map((one) => ({ ...one, ready: alive.get(one.cloudnetId) === true }));
+    return nodes.map((one) => ({ ...one, ready: alive.get(one.cloudnetId) === true, silent: one.ready && !alive.get(one.cloudnetId) }));
   };
   if (answered !== null) {
     const part = async <T>(reading: Promise<T>): Promise<T | null> => {
@@ -302,13 +302,14 @@ export async function readNetwork(networkId: string, known: Known): Promise<Know
         const others = connected.filter(({ id }) => id !== first && !down.has(id) && members.some((node) => node.id === id));
         for (const [id, nodes] of await each(others, clusterSeenBy)) views.set(id, nodes && judged(id, nodes));
       }
-      told = members.map(({ id, cluster }) => ({ id, cloudnetId: cluster!.cloudnetId ?? null, seen: views.get(id) ?? null }));
+      told = caughtUp(members.map(({ id, cluster }) => ({ id, cloudnetId: cluster!.cloudnetId ?? null, seen: views.get(id) ?? null })));
+      seen = told.find(({ id }) => id === first)?.seen ?? seen;
       const speaker = speakerOf(told, first);
       const theirs = speaker === null || speaker === first ? null : await part(servicesSaidBy(speaker));
       if (theirs !== null) {
         answered = speaker!;
         said = theirs;
-        seen = views.get(answered)!;
+        seen = told.find(({ id }) => id === speaker)!.seen!;
         emptied = emptiedNow();
       }
     }
