@@ -32,6 +32,7 @@ import {
   relayCallProblem,
   relayPathProblem,
   servicePath,
+  type RelayMethod,
   type RelayPairs,
 } from "@/host/protocol/cloudnet";
 
@@ -161,6 +162,33 @@ describe("a call the relay makes", () => {
     expect((thrown as HostError).code).toBe("PATH_REFUSED");
   });
 
+  /** One call of every pair that changes something, as the panel makes it: path, query, body. */
+  const CHANGES: [RelayMethod, string, Record<string, string>, unknown?][] = [
+    ["POST", "/api/v3/cluster/Node-1/command", {}, { command: "tasks list" }],
+    ["PATCH", "/api/v3/cluster/Node-1/drain", { draining: "false" }],
+    ["POST", `/api/v3/player/online/${ID}/kick`, {}, { kickMessage: "Bye" }],
+    ["POST", `/api/v3/player/online/${ID}/connectService`, { target: "Lobby-1" }],
+    ["PATCH", `/api/v3/service/${ID}/lifecycle`, { target: "stop" }],
+    ["POST", `/api/v3/service/${ID}/command`, {}, { command: "list" }],
+    ["POST", "/api/v3/service/create/taskName", { start: "true" }, { taskName: "Lobby" }],
+    ["POST", "/api/v3/template/local/Lobby/default/create", {}],
+    ["DELETE", "/api/v3/template/local/Lobby/default", {}],
+    ["POST", "/api/v3/template/local/Lobby/default/directory/create", { path: "a" }],
+    ["DELETE", "/api/v3/template/local/Lobby/default/file", { path: "a" }],
+  ];
+
+  it("takes no query it has no rule for, whichever pair changes something", () => {
+    // A pair that is added has to come with its call here.
+    const changing = RELAY_ALLOWED.filter(([method]) => method !== "GET");
+    expect(changing.map(([method, pattern]) => CHANGES.filter(([m, path]) => m === method && pattern.test(path)).length)).toEqual(changing.map(() => 1));
+    expect(CHANGES).toHaveLength(changing.length);
+    for (const [method, path, query, body] of CHANGES) {
+      const call = { method, path, query, ...(body === undefined ? {} : { body }) };
+      expect(parseRestCall(call), path).toEqual(call);
+      expect(() => parseRestCall({ ...call, query: { ...query, other: "1" } }), path).toThrow(ProtocolError);
+    }
+  });
+
   it.each([
     ["DELETE", "/api/v3/node"], ["POST", "/api/v3/node"], ["PUT", "/api/v3/node"], ["PATCH", "/api/v3/node/ping"],
   ])("refuses an allowed path with another method: %s %s", (method, path) => {
@@ -218,10 +246,10 @@ describe("a call to relay", () => {
     });
     expect(
       parseRestCall(
-        { method: "POST", path: "/api/v3/service/Lobby-1/command", query: { a: "1" }, body: { line: "say hi" } },
+        { method: "POST", path: "/api/v3/service/Lobby-1/command", query: {}, body: { line: "say hi" } },
         { allowed: WITH_BODIES },
       ),
-    ).toEqual({ method: "POST", path: "/api/v3/service/Lobby-1/command", query: { a: "1" }, body: { line: "say hi" } });
+    ).toEqual({ method: "POST", path: "/api/v3/service/Lobby-1/command", query: {}, body: { line: "say hi" } });
   });
 
   it("refuses headers, unknown fields and a body over 1 MiB", () => {
@@ -409,6 +437,9 @@ describe("the call of a console command", () => {
     const drain = { method: "PATCH", path: "/api/v3/cluster/Node-1/drain", query: { draining: "true" } };
     expect(parseRestCall(drain)).toEqual(drain);
     expect(() => parseRestCall({ ...drain, body: {} })).toThrow(/no body/);
+    for (const query of [{}, { draining: "yes" }, { draining: "" }, { draining: "true", force: "1" }]) {
+      expect(() => parseRestCall({ ...drain, query }), JSON.stringify(query)).toThrow(ProtocolError);
+    }
     expect(relayCallProblem("POST", consoleCommandPath("Node-YR18"))).toBeNull();
     for (const id of ["a/b", "", ".", "..", ".hidden", "a b", "a%2Fb", "Node-1\n", "n".repeat(65), "n\u00F6de"]) {
       expect(CLOUDNET_NODE_ID.test(id), JSON.stringify(id)).toBe(false);
