@@ -120,6 +120,10 @@ function isKept(configuration: Obj): boolean {
  *   - What a service said last (`properties`) stays in the answer when it
  *     stops and when it starts again. So it is online only with a process
  *     and a connection as well, never by `Online` alone.
+ *   - A service that ends closes its connection first, then saves, which may
+ *     take a minute, and is RUNNING until its process is gone. One that
+ *     starts has no pid before it is connected, so a pid without a
+ *     connection is one that ends.
  *   - Without the Bridge module nobody says a pid or `Online`: it runs once
  *     it is connected, and rounds are not known.
  *
@@ -134,7 +138,7 @@ function phaseOf(service: Obj, kind: ServiceKind, bridge: boolean): ServicePhase
   }
   // One this panel does not know counts by the connection.
   if (lifeCycle !== "RUNNING" && (lifeCycle === "STOPPED" || connected !== true)) return "stopped";
-  if (connected === false) return "starting";
+  if (connected === false) return process === true ? "stopping" : "starting";
   if (!bridge) return "running";
   const says = obj(service.properties);
   if (says.Online !== true || process === false) return "starting";

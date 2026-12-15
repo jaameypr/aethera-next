@@ -12,11 +12,13 @@
 /**
  * starting: prepared, or running but not yet online. running: online, players
  * may join. inRound: its State, Motd or Extra, as it last reported them,
- * names a round that runs. stopped: CloudNet keeps it without a process (one
- * it does not keep is gone from the list). Without CloudNet's Bridge module
- * there is no online and no round: a service that is connected is `running`.
+ * names a round that runs. stopping: its process is still there and has left
+ * CloudNet, so it saves and ends, whoever told it to. stopped: CloudNet keeps
+ * it without a process (one it does not keep is gone from the list). Without
+ * CloudNet's Bridge module there is no online and no round: a service that is
+ * connected is `running`, and one that ends looks like one that starts.
  */
-export type ServicePhase = "starting" | "running" | "inRound" | "stopped";
+export type ServicePhase = "starting" | "running" | "inRound" | "stopping" | "stopped";
 
 /** A proxy takes the players in; a server is where they play. */
 export type ServiceKind = "proxy" | "server";

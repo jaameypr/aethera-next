@@ -3512,6 +3512,7 @@ export const en = {
       running: "Running",
       waiting: "Waiting for players",
       inRound: "Round running",
+      stopping: "Stopping…",
       stopped: "Stopped",
     },
     static: "static",

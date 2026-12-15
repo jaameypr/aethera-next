@@ -9,8 +9,8 @@ import { networkErrorText } from "../error-text";
 /** How often a page asks for the services' state (ms). */
 export const SERVICE_POLL_MS = 4000;
 
-/** The phases, and what the panel knows beyond them: it told the service to stop. */
-type ShownPhase = ServicePhase | "stopping" | "restarting";
+/** The phases, and what the panel knows beyond them: it told the service to stop, and starts it again. */
+type ShownPhase = ServicePhase | "restarting";
 
 const PHASE_STYLE: Record<ShownPhase, { badge: string; pulse: boolean }> = {
   starting: { badge: "bg-warning-muted text-warning", pulse: true },

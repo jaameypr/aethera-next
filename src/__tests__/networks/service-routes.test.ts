@@ -321,6 +321,19 @@ describe("start, stop and restart", () => {
     expect(await view("Survival-1")).toMatchObject({ phase: "stopped", stopping: null });
   });
 
+  it("take no stop, start or restart of one that ends without the panel's word, but one by force", async () => {
+    const survival = cluster.now.services[2] as { connectedTime: number };
+    survival.connectedTime = -1;
+    // As if the panel had told it to: its page offers force alone.
+    expect(await view("Survival-1")).toMatchObject({ phase: "stopping", stopping: { restart: false, forced: false } });
+    for (const action of ["stop", "start", "restart"]) {
+      expect(await change("Survival-1", action), action).toMatchObject({ status: 409, body: { code: "SERVICE_STOPPING" } });
+    }
+    expect(cluster.now.changes).toEqual([]);
+    expect(await change("Survival-1", "force")).toMatchObject({ status: 200, body: { outcome: "done", name: "Survival-1" } });
+    expect(cluster.now.changes).toEqual([PATCHED(SURVIVAL, "stop")]);
+  });
+
   it("still start it again when a restart is ended by force", async () => {
     await change("Survival-1", "restart");
     expect((await change("Survival-1", "force")).status).toBe(200);
@@ -342,7 +355,7 @@ describe("start, stop and restart", () => {
 
   it("ask for force where there is no command to stop it: it still starts, or the panel does not know it", async () => {
     cluster.now.services = [
-      saidService("Lobby", { lifeCycle: "RUNNING", connectedTime: -1 }),
+      saidService("Lobby", { lifeCycle: "RUNNING", connectedTime: -1, pid: -1 }),
       saidService("Survival", { isStatic: true, autoDeleteOnStop: false, environment: "MINESTOM" }),
     ];
     for (const [name, action] of [["Lobby-1", "stop"], ["Survival-1", "stop"], ["Survival-1", "restart"]] as const) {
@@ -365,7 +378,7 @@ describe("start, stop and restart", () => {
   it("send no start to one that was started already, and write none in the log", async () => {
     expect(await change("Lobby-1", "start")).toMatchObject({ status: 200, body: { outcome: "already", name: "Lobby-1" } });
     // Its server still comes up.
-    cluster.now.services = [saidService("Lobby", { connectedTime: -1 })];
+    cluster.now.services = [saidService("Lobby", { connectedTime: -1, pid: -1 })];
     later();
     expect(await change("Lobby-1", "start")).toMatchObject({ status: 200, body: { outcome: "already" } });
     expect(cluster.now.changes).toEqual([]);

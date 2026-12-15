@@ -21,6 +21,7 @@ const DOT: Record<Tone, string> = {
   running: "bg-brand",
   inRound: "bg-warning",
   starting: "bg-info animate-pulse-soft",
+  stopping: "bg-muted-foreground animate-pulse-soft",
   stopped: "bg-muted-foreground",
   away: "bg-destructive",
 };

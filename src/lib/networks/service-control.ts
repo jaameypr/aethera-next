@@ -123,7 +123,7 @@ async function changeListed(
   if (change === "restart" && now.autoDelete !== false) {
     throw new HttpError(409, "CloudNet deletes this service when it stops, so it cannot restart it", "SERVICE_NO_RESTART");
   }
-  if (change !== "force" && isStopping(access.id, now)) {
+  if (change !== "force" && (now.phase === "stopping" || isStopping(access.id, now))) {
     throw new HttpError(409, "This service is stopping already", "SERVICE_STOPPING");
   }
   const { name, uniqueId, startedAt } = now;

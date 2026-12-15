@@ -156,6 +156,12 @@ describe("the view of the game modes", () => {
     expect(box(picture, "service:Lobby-1").label).toBe("Lobby-1, Lobby, Running, 12 players, vm-1");
   });
 
+  it("says of a server that ends that it does, not that it starts", () => {
+    const state = network();
+    const ending = { ...state, services: state.services.map((s) => (s.name === "Lobby-1" ? { ...s, phase: "stopping" as const, players: null } : s)) };
+    expect(box(logical(ending), "service:Lobby-1")).toMatchObject({ lines: ["Stopping…"], tone: "stopping" });
+  });
+
   it("draws a line as thick as its players are many", () => {
     const picture = logical(network());
     const lobby = line(picture, "service:Proxy-1>task:Lobby");
