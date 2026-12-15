@@ -33,8 +33,11 @@ export const PANEL_PORT = 8443;
 /** Where the stand-ins keep what the harness gives them. */
 export const CA_FILE = "/harness/tls/ca.pem";
 
-const DIND_IMAGE = "docker:dind";
-const REGISTRY_IMAGE = "registry:2";
+// Pinned by digest, as every image the panel's own builds take: they run
+// privileged, and a tag can be moved to other bytes.
+export const DIND_IMAGE =
+  "docker:29.10.1-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679";
+const REGISTRY_IMAGE = "registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373";
 const REPO = path.resolve(__dirname, "../../../..");
 
 export interface Harness {
@@ -369,7 +372,7 @@ export function status(): Record<string, boolean> {
   };
 }
 
-/** Removes everything the harness made, its images too. Images it pulled stay (docker:dind, registry:2, debian, ubuntu). */
+/** Removes everything the harness made, its images too. Images it pulled stay (Docker in Docker, the registry, debian, ubuntu). */
 export function down(log: (line: string) => void = console.log): void {
   // The machines of a move of the panel (vm.ts) and of the firewall's test too.
   for (const name of [

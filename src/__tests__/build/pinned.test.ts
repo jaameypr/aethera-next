@@ -82,6 +82,25 @@ describe("the Dockerfiles", () => {
   });
 });
 
+describe("the nodes test harness", () => {
+  // Only local opt-in tests run it, but they run it with root in Docker
+  // (privileged Docker in Docker): what they pull is pinned as an image is.
+  const HARNESS = ["src/__tests__/nodes/harness/harness.ts", "src/__tests__/nodes/harness/vm.ts"];
+  /** Every Docker in Docker or registry image a file names in a string. */
+  const harnessImages = (text: string) =>
+    [...text.matchAll(/["'`]((?:docker|registry):[\w.-]+(?:@sha256:[0-9a-f]*)?)["'`]/g)].map((m) => m[1]);
+
+  it("names its images", () => {
+    expect(HARNESS.flatMap((file) => harnessImages(read(file)))).toEqual(
+      expect.arrayContaining([expect.stringMatching(/^docker:/), expect.stringMatching(/^registry:/)]),
+    );
+  });
+
+  it.each(HARNESS)("%s names Docker in Docker and the registry by digest, beside their tag", (file) => {
+    expect(harnessImages(read(file)).filter((ref) => !PINNED_IMAGE.test(ref))).toEqual([]);
+  });
+});
+
 describe("the Node version", () => {
   // One Node release line for all: the images, the jobs that test and build
   // them, the bundles built for the images, and the types the code is checked
