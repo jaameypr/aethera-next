@@ -5,7 +5,9 @@ import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { NETWORK_KEY, NetworkModel, type INetwork } from "@/lib/db/models/network";
 import { CLOUDNET_VERSION } from "@/lib/nodes/cloudnet-pins";
-import { badRequest, HttpError } from "@/lib/api/errors";
+import { badRequest, HttpError, unauthorized } from "@/lib/api/errors";
+import { changingAccounts } from "@/lib/services/access-turns";
+import { accountIsOpen } from "./account";
 import { canonicalId, objectIdOf } from "./ids";
 import { DESCRIPTION_RULE, KEY_RULE, NAME_RULE, isNetworkKey, networkDescription, networkName } from "./names";
 import { assertStillHolding, whileHolding } from "./network-access";
@@ -74,7 +76,14 @@ export async function createNetwork(
     "NETWORK_CREATED",
     owner.toString(),
     { networkId: id, networkName: kept, networkKey: key },
-    async () => {
+    // In the accounts' turn, as an account's deletion is: that asks whether the
+    // account owns a network, and one made between its look and its write would
+    // be nobody's.
+    () => changingAccounts(async () => {
+      if (!(await accountIsOpen(owner.toString()))) {
+        outcome.refused = unauthorized();
+        return false;
+      }
       try {
         const made = await NetworkModel.create({
           _id,
@@ -93,7 +102,7 @@ export async function createNetwork(
         outcome.refused = err;
         return false;
       }
-    },
+    }),
   );
   if (outcome.row) return outcome.row;
   if ((outcome.refused as { code?: number }).code === 11000) {
