@@ -39,7 +39,9 @@ import {
   copyForRestore,
   holdRestoreCopy,
   needsCopy,
+  RestoreSourceMoved,
   restoreSource,
+  stillTheSource,
 } from "@/lib/services/backup-copy";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
 import { followedDownload } from "@/lib/services/backup-download-outcome";
@@ -120,18 +122,28 @@ async function restoreInto(
   components?: BackupComponent[],
   userId?: string,
 ): Promise<IServer> {
-  assertRestorable(backup);
-  const found = await ServerModel.findById(serverId).select("host").lean();
-  if (!found) throw new Error("Server not found");
-  assertHostReachable(found);
-  const source = restoreSource(backup, found);
+  // The record may move to another place (the target's backups moved back) between
+  // its read and the claim: the restore asks again, a few times, for the new place.
+  for (let attempt = 1; ; attempt++) {
+    const current = attempt === 1 ? backup : await BackupModel.findById(backup._id).lean<IBackup>();
+    if (!current) throw new Error("Backup not found");
+    assertRestorable(current);
+    const found = await ServerModel.findById(serverId).select("host").lean();
+    if (!found) throw new Error("Server not found");
+    assertHostReachable(found);
+    const source = restoreSource(current, found);
 
-  // A user copies one backup at a time (backup-copy).
-  const copyDone = needsCopy(source, found) && userId ? holdRestoreCopy(userId) : () => {};
-  try {
-    return await restoreClaimed(source, serverId, components, backup.sha256);
-  } finally {
-    copyDone();
+    // A user copies one backup at a time (backup-copy).
+    const copyDone = needsCopy(source, found) && userId ? holdRestoreCopy(userId) : () => {};
+    try {
+      return await restoreClaimed(source, serverId, components, current.sha256, () =>
+        stillTheSource(backup._id, source, found),
+      );
+    } catch (err) {
+      if (!(err instanceof RestoreSourceMoved) || attempt >= 3) throw err;
+    } finally {
+      copyDone();
+    }
   }
 }
 
@@ -140,8 +152,21 @@ async function restoreClaimed(
   serverId: string,
   components?: BackupComponent[],
   sha256?: string,
+  stillThere: () => Promise<boolean> = async () => true,
 ): Promise<IServer> {
   const server = await claimRestore(serverId);
+  // Held now: a record that moved since it was read is seen here, and one that moves from here on keeps its old copy.
+  let moved = false;
+  try {
+    moved = !(await stillThere());
+  } catch (err) {
+    await releaseRestore(serverId);
+    throw err;
+  }
+  if (moved) {
+    await releaseRestore(serverId);
+    throw new RestoreSourceMoved();
+  }
   // Whether the restore was sent to the server's host: from then on, it may write into its folder.
   let sent = false;
   try {

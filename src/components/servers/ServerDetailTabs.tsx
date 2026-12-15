@@ -47,6 +47,8 @@ interface ServerPlain {
   version?: string;
   modLoader?: string;
   serverType?: string;
+  /** A modpack server's loader, as the panel read it from the pack. */
+  resolvedLoader?: string;
   port: number;
   rconPort?: number;
   memory: number;

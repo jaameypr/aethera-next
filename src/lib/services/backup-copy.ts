@@ -7,6 +7,7 @@ import type { TransferFor } from "@/host/types";
 import { backupPlaces, hostFor, isLocalHost, readablePlace, type BackupPlace, type BackupRecordPlaces } from "@/lib/hosts";
 import { HttpError } from "@/lib/api/errors";
 import { RestoreCopyModel } from "@/lib/db/models/restore-copy";
+import { BackupModel } from "@/lib/db/models/backup";
 import { ARCHIVE_CHANGED, ARCHIVE_CHANGED_CODE } from "@/lib/utils/backup-checksum";
 import { BACKUP_NOT_COMPLETED, BACKUP_NOT_COMPLETED_CODE } from "@/lib/utils/backup-status";
 
@@ -55,6 +56,32 @@ function onHostOf(place: BackupPlace, server: { host?: string | null }): boolean
  */
 export function restoreSource(backup: BackupRecordPlaces, server: { host?: string | null }): BackupPlace {
   return backupPlaces(backup).find((place) => onHostOf(place, server)) ?? readablePlace(backup);
+}
+
+/** A restore found the archive it had read from the record of a backup in another place: it asks again. */
+export class RestoreSourceMoved extends Error {
+  constructor() {
+    super("The backup was moved while the restore began");
+  }
+}
+
+/**
+ * Whether the backup's record still names the place the restore reads from.
+ * Asked once the restore holds its server: moving the target's backups back
+ * keeps an old copy that a restore reads, but it looks for one that is
+ * under way (a claimed server, a job), and a restore that has read the record
+ * and holds nothing yet is none. Read after the claim, a record that moved
+ * since is seen; one that moves after it keeps its old copy.
+ */
+export async function stillTheSource(
+  backupId: unknown,
+  source: BackupPlace,
+  server: { host?: string | null },
+): Promise<boolean> {
+  const now = await BackupModel.findById(backupId).lean<BackupRecordPlaces & { status: string }>();
+  if (!now) return false;
+  const place = restoreSource(now, server);
+  return (place.host ?? "") === (source.host ?? "") && place.location === source.location && now.status === "completed";
 }
 
 /**

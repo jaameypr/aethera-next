@@ -22,6 +22,9 @@ import {
 } from "@/lib/services/module-registry.service";
 import { provisionApiKey, ensureInternalApiKey } from "@/lib/services/module-auth.service";
 import { getDataDir, getBackupDir } from "@/lib/docker/storage";
+import { LOCAL_HOST_ID } from "@/lib/hosts";
+import { findPortUse } from "@/lib/services/port-check.service";
+import { withServerNamesLock } from "@/lib/services/server-folders.service";
 import type { ModuleManifest, InstalledModuleResponse } from "@/lib/api/types";
 
 /* ------------------------------------------------------------------ */
@@ -32,6 +35,17 @@ const CONTAINER_PREFIX = "aethera-mod-";
 const NETWORK = "aethera-net";
 const LABEL_PREFIX = "aethera.module";
 const MODULE_PORT_RANGE_START = 4000;
+/** How many ports from the start one allocation looks at before it gives up. */
+const MODULE_PORT_RANGE_SIZE = 2000;
+/** How long a port stays handed out before its module's record names it (the caller saves it after the deploy). */
+const MODULE_PORT_HOLD_MS = 2 * 60_000;
+
+const handedOut = new Map<number, number>();
+
+/** For tests: nothing is held as handed out. */
+export function forgetHandedOutPorts(): void {
+  handedOut.clear();
+}
 
 /* ------------------------------------------------------------------ */
 /*  Helpers                                                            */
@@ -41,17 +55,35 @@ function moduleContainerName(moduleId: string): string {
   return `${CONTAINER_PREFIX}${moduleId}`;
 }
 
-/** Find the next free host port for a module starting from MODULE_PORT_RANGE_START. */
-async function allocateHostPort(): Promise<number> {
+/**
+ * Finds the next free host port for a module from MODULE_PORT_RANGE_START: one
+ * that no other module has, no game server of this machine has (its game or
+ * RCON port, as the servers' own checks see it), and the machine does not
+ * answer as taken. Under the lock the servers' creation holds for this
+ * machine, so a server made at the same moment does not take the one found;
+ * and for a short while it is not handed out again, until the caller has
+ * written it into the module's record.
+ */
+export async function allocateHostPort(): Promise<number> {
   await connectDB();
-  const modules = await InstalledModuleModel.find(
-    { assignedPort: { $exists: true, $ne: null } },
-    { assignedPort: 1 },
-  ).lean();
-  const usedPorts = new Set(modules.map((m) => m.assignedPort));
-  let port = MODULE_PORT_RANGE_START;
-  while (usedPorts.has(port)) port++;
-  return port;
+  return withServerNamesLock(LOCAL_HOST_ID, async () => {
+    const modules = await InstalledModuleModel.find(
+      { assignedPort: { $exists: true, $ne: null } },
+      { assignedPort: 1 },
+    ).lean();
+    const usedPorts = new Set(modules.map((m) => m.assignedPort));
+    const now = Date.now();
+    for (const [held, until] of handedOut) if (until <= now) handedOut.delete(held);
+    for (let port = MODULE_PORT_RANGE_START; port < MODULE_PORT_RANGE_START + MODULE_PORT_RANGE_SIZE; port++) {
+      if (usedPorts.has(port) || handedOut.has(port)) continue;
+      if (await findPortUse({ ports: [port], host: LOCAL_HOST_ID })) continue;
+      handedOut.set(port, now + MODULE_PORT_HOLD_MS);
+      return port;
+    }
+    throw new Error(
+      `There is no free port from ${MODULE_PORT_RANGE_START} to ${MODULE_PORT_RANGE_START + MODULE_PORT_RANGE_SIZE - 1} for the module`,
+    );
+  });
 }
 
 function buildMongoUri(dbName: string): string {

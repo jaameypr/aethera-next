@@ -791,6 +791,17 @@ describe("a server upload in pieces", () => {
     expect((await piece(BOB, serverA, id, 0, randomBytes(4), 10)).status).toBe(200);
   });
 
+  it("still refuses a first piece of a cancelled upload after the panel restarted (#134)", async () => {
+    const id = randomUUID();
+    expect((await cancel(ALICE, serverA, id)).status).toBe(404);
+    // A restart: what the process remembered is gone, the database has it.
+    (await import("@/lib/services/upload-tombstones")).forgetCancelsInMemory();
+
+    const res = await piece(ALICE, serverA, id, 0, randomBytes(4), 10);
+    expect(res.status).toBe(410);
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+  });
+
   it("remembers a user's cancels whatever another user cancels: theirs make only their own forgotten", async () => {
     const alices = randomUUID();
     expect((await cancel(ALICE, serverA, alices)).status).toBe(404);

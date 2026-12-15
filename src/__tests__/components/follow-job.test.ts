@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PANEL_ANSWER_HEADER, PANEL_ANSWER_VALUE } from "@/lib/api/panel-answer";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { buildT, getTranslations } from "@/lib/i18n";
 
@@ -38,7 +39,9 @@ type Noted = { noted: RefreshOutcome };
  * proxy's page for "proxy403" and "proxy404", a 401 the wrapper renewed for
  * (Noted), or the job.
  */
-function answering(...answers: Array<number | "none" | "proxy403" | "proxy404" | Noted | Record<string, unknown>>) {
+function answering(
+  ...answers: Array<number | "none" | "proxy403" | "proxy404" | "proxyJson403" | "proxyJson404" | Noted | Record<string, unknown>>
+) {
   asked = 0;
   renewals = [];
   vi.stubGlobal(
@@ -60,7 +63,14 @@ function answering(...answers: Array<number | "none" | "proxy403" | "proxy404" |
           headers: { "content-type": "text/html" },
         });
       }
-      if (typeof answer === "number") return Response.json({ error: "No" }, { status: answer });
+      // A proxy that answers JSON with an error text too: it adds no header of the panel's.
+      if (answer === "proxyJson403" || answer === "proxyJson404") {
+        return Response.json({ error: "Forbidden by policy" }, { status: answer === "proxyJson403" ? 403 : 404 });
+      }
+      // The panel's own answers carry its header (the middleware sets it).
+      if (typeof answer === "number") {
+        return Response.json({ error: "No" }, { status: answer, headers: { [PANEL_ANSWER_HEADER]: PANEL_ANSWER_VALUE } });
+      }
       if ("noted" in answer) {
         const res = Response.json({ error: "Unauthorized" }, { status: 401 });
         noteRenewalFor(res, answer.noted as RefreshOutcome);
@@ -82,6 +92,17 @@ afterEach(() => {
 });
 
 describe("following a job", () => {
+  it("waits out a 403 or 404 that is JSON with an error text but not the panel's (a proxy's), as it does a proxy's page (#134)", async () => {
+    for (const proxy of ["proxyJson403", "proxyJson404"] as const) {
+      answering(proxy, { status: "done", progress: 100 });
+      expect(await followJob("j1"), proxy).toMatchObject({ status: "done" });
+      expect(asked).toBe(2);
+    }
+    answering("proxyJson403");
+    const err = await followJob("j1").catch((e) => e);
+    expect(err).toMatchObject({ reason: "lost" });
+  });
+
   it("ends at once on a 401, 403 or 404, says why, and names no restore", async () => {
     for (const [status, reason] of [
       [401, "signedOut"],

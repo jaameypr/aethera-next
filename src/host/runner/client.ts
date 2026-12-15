@@ -14,9 +14,23 @@ export class PanelError extends Error {
   constructor(
     message: string,
     readonly status: number,
+    /** The answer's JSON body, when it had one (a refusal's extra fields). */
+    readonly body?: Record<string, unknown>,
   ) {
     super(message);
     this.name = "PanelError";
+  }
+}
+
+/**
+ * The panel's word that this node is revoked: its 403 on a challenge, carrying
+ * the panel's signature over (node id, this request's nonce). Only the panel
+ * can say it; a proxy's 403, a 5xx or a network error never is this.
+ */
+export class NodeRevoked extends PanelError {
+  constructor() {
+    super("The panel says this node is revoked", 403);
+    this.name = "NodeRevoked";
   }
 }
 
@@ -155,11 +169,13 @@ async function refusal(res: Response): Promise<PanelError> {
     );
   }
   let message = `HTTP ${res.status}`;
+  let body: Record<string, unknown> | undefined;
   try {
-    const parsed = JSON.parse(text) as { error?: unknown };
-    if (typeof parsed.error === "string") message = `${message}: ${parsed.error.slice(0, 200)}`;
+    const parsed = JSON.parse(text) as Record<string, unknown> | null;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed;
+    if (typeof parsed?.error === "string") message = `${message}: ${parsed.error.slice(0, 200)}`;
   } catch {
     // not JSON: the status says enough
   }
-  return new PanelError(`The panel refused: ${message}`, res.status);
+  return new PanelError(`The panel refused: ${message}`, res.status, body);
 }

@@ -1032,7 +1032,7 @@ describe("why a move stopped, and the ways out", () => {
         state: "confirmed",
         step: "done",
         errorCode: "MOVE_GIVEN_UP",
-        givenUp: { host: LOCAL, folder: ".aethera-left-m1", archives: ["survival-2026-12-01.tar.gz"] },
+        givenUp: { host: LOCAL, folder: ".aethera-left-m1", archives: ["survival-2026-12-01.tar.gz"], archiveCount: 1 },
       });
       return { status: 202, body: { move } };
     };
@@ -1198,6 +1198,7 @@ describe("why a move stopped, and the ways out", () => {
           host: ON_BERLIN,
           folder: ".aethera-left-m1",
           archives: ["survival-2026-12-01.tar.gz", "survival-2026-12-02.tar.gz"],
+          archiveCount: 2,
         },
       }),
       "The confirmation of the move was given up.",
@@ -1206,6 +1207,20 @@ describe("why a move stopped, and the ways out", () => {
     expect(screen.getByText(".aethera-left-m1")).toBeTruthy();
     expect(screen.getByText("survival-2026-12-01.tar.gz")).toBeTruthy();
     expect(screen.getByText("survival-2026-12-02.tar.gz")).toBeTruthy();
+  });
+
+  it("tells one who may not see the server's backups how many a given-up confirmation left, not their names (#140)", async () => {
+    await showMove(
+      view({
+        state: "confirmed",
+        step: "done",
+        errorCode: "MOVE_GIVEN_UP",
+        givenUp: { host: ON_BERLIN, folder: null, archives: [], archiveCount: 2 },
+      }),
+      "The confirmation of the move was given up.",
+    );
+    expect(screen.getByText("Left on berlin until an admin removes it by hand:")).toBeTruthy();
+    expect(screen.getByText("2 backups")).toBeTruthy();
   });
 });
 

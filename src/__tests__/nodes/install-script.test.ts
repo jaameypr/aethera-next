@@ -528,6 +528,27 @@ describe.skipIf(!shell)("the install script, run", () => {
     expect(bad.out).toMatch(/--allowed-images/);
   });
 
+  it("gives the runner the pids limit of hardened servers (--pids-limit), checked as the panel does (#132)", () => {
+    expect(run([...good(), "--pids-limit", "8192"]).status).toBe(0);
+    const start = log().split("\n").find((l) => l.startsWith("docker run -d"))!;
+    expect(start).toContain("-e AETHERA_SERVER_PIDS_LIMIT=8192");
+    // Without it, the runner keeps its default of 4096.
+    expect(run(good()).status).toBe(0);
+    expect(log()).not.toContain("AETHERA_SERVER_PIDS_LIMIT");
+    // The bounds themselves are taken.
+    for (const edge of ["256", "4194304"]) {
+      expect(run([...good(), "--pids-limit", edge]).status, edge).toBe(0);
+      expect(log()).toContain(`-e AETHERA_SERVER_PIDS_LIMIT=${edge}`);
+    }
+    // Out of range or not a number: not used (the default stays), with a warning, and the install goes on.
+    for (const bad of ["255", "4194305", "lots", "-1", "8192;id", "1e4", "99999999"]) {
+      const res = run([...good(), "--pids-limit", bad]);
+      expect(res.status, bad).toBe(0);
+      expect(res.out, bad).toMatch(/--pids-limit .* is not a whole number from 256 to 4194304: the default, 4096, is used/);
+      expect(log(), bad).not.toContain("AETHERA_SERVER_PIDS_LIMIT");
+    }
+  });
+
   it("gives the runner the range its routing networks are cut from (AETHERA_ROUTING_SUBNET)", () => {
     expect(run([...good(), "--routing-subnet", "10.50.0.0/16"]).status).toBe(0);
     const start = log().split("\n").find((l) => l.startsWith("docker run -d"))!;
