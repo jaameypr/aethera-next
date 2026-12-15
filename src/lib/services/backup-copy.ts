@@ -158,6 +158,35 @@ export function checkedArchive(
 }
 
 /**
+ * `read` of an archive of `size` bytes on this machine, checked against
+ * `sha256` as its pieces are read from its start to its end (as Paperview's
+ * upload reads them): hashed as they pass, and the piece that ends it is
+ * refused with ARCHIVE_CHANGED when the bytes were not those the archive was
+ * made of, so whoever takes them never has the whole of it, as with
+ * checkedArchive. A piece shorter than asked (the file shrank) is refused too;
+ * so is a read out of order, which could not be checked. Without a
+ * checksum, `read` as it is.
+ */
+export function checkedPieces(
+  read: (offset: number, length: number) => Promise<Uint8Array>,
+  size: number,
+  sha256: string | null | undefined,
+): (offset: number, length: number) => Promise<Uint8Array> {
+  if (!sha256) return read;
+  const hash = createHash("sha256");
+  let at = 0;
+  return async (offset, length) => {
+    if (offset !== at) throw new Error("An archive checked as it is read is read from its start to its end");
+    const piece = await read(offset, length);
+    if (piece.byteLength !== length) throw archiveChanged();
+    hash.update(piece);
+    at += piece.byteLength;
+    if (at >= size && hash.digest("hex") !== sha256) throw archiveChanged();
+    return piece;
+  };
+}
+
+/**
  * Refuses (ARCHIVE_CHANGED) the archive at `place` when its bytes, as its
  * host hashes them, are not those its record's checksum was made of: asked
  * before a restore unpacks it there. Without a checksum, nothing to compare.

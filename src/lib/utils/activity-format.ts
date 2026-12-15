@@ -19,6 +19,9 @@ const MOVE_RESULTS: Record<string, string> = {
 const CLOUDNET_CHANGES = new Set(["NODE_PORT_OPENED", "NODE_PORT_CLOSED", "CLOUDNET_RESTARTED"]);
 const CHANGE_RESULTS: Record<string, string> = { requested: "REQUESTED", refused: "REFUSED", unknown: "UNKNOWN" };
 
+/** SERVER_RESTART_DROPPED's `reason`: the label that says why. */
+const DROP_REASONS: Record<string, string> = { maintenance: "MAINTENANCE", panelStopped: "PANEL_STOPPED" };
+
 /** A host as logged: a node's name, or "local" for the panel's own machine. */
 function hostOf(t: TFunction, value: unknown): string {
   return value == null || value === "" || value === "local" ? t("servers.hosts.local") : String(value);
@@ -71,6 +74,10 @@ export function formatActivityLabel(
     if (!vars.from) vars.from = "?";
   }
   if (action === "ROUTER_RESTARTED" && details.result === "failed") key = "ROUTER_RESTARTED_FAILED";
+  // A planned restart dropped: its time passed in maintenance, or while the panel was not running.
+  if (action === "SERVER_RESTART_DROPPED" && typeof details.reason === "string" && Object.hasOwn(DROP_REASONS, details.reason)) {
+    key = `SERVER_RESTART_DROPPED_${DROP_REASONS[details.reason]}`;
+  }
   // A port change or a CloudNet restart asked for, refused, or whose outcome the node did not say.
   if (CLOUDNET_CHANGES.has(action) && typeof details.result === "string" && Object.hasOwn(CHANGE_RESULTS, details.result)) {
     key = `${action}_${CHANGE_RESULTS[details.result]}`;

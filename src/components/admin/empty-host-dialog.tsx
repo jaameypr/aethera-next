@@ -57,7 +57,8 @@ export function EmptyHostDialog({
 
   const sourceName = source?.name ?? t("admin.nodes.localName");
   const targets: TargetHost[] = [
-    { id: LOCAL_HOST, name: null, online: true, capacity: local.capacity },
+    // Switched off, this machine takes no servers.
+    ...(local.switchedOff ? [] : [{ id: LOCAL_HOST, name: null, online: true, capacity: local.capacity }]),
     ...nodes
       .filter((n) => n.state === "active")
       .map((n) => ({ id: n.id, name: n.name, online: n.online, address: n.address ?? null, capacity: n.capacity })),

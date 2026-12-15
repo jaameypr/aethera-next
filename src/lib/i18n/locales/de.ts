@@ -140,8 +140,18 @@ export const de = {
       },
       sharedFolders: "Server mit demselben Ordnernamen",
       sharedFoldersDesc:
-        "Diese Server eines Hosts haben denselben Ordnernamen, aus der Zeit, bevor das Panel das verhindert hat. Es wurde nichts umbenannt. Verschiebe oder lösche alle bis auf einen; ab seinem nächsten Start hält das Panel diesen Namen eindeutig.",
+        "Diese Server eines Hosts haben denselben Ordnernamen, aus der Zeit, bevor das Panel das verhindert hat. Sie nutzen also einen Ordner und eine Welt: Geschrieben hat sie der, der zuletzt lief. Es wurde nichts umbenannt.",
+      sharedFoldersKeep: "Stoppe sie alle und behalte dann den Server, dessen Welt der Ordner enthält.",
+      sharedFoldersOthers:
+        "Erstelle für jeden anderen einen neuen Server mit einem anderen Bezeichner, stelle dort eines seiner Backups wieder her, wenn du seine Welt brauchst, und lösche dann den alten. Das Löschen eines Servers entfernt seinen Eintrag, nicht den Ordner und nicht seine Backups. Ab seinem nächsten Start hält das Panel den Namen eindeutig.",
+      sharedFoldersNoMove:
+        "Verschiebe keinen von ihnen auf einen anderen Host: Die Verschiebung nimmt den Ordner mit, und die Server, die bleiben, verlieren ihre Welt.",
+      sharedFoldersRunning: "läuft gerade: nutzt den Ordner",
       sharedFoldersOn: "auf {host}",
+      keylessServers: "Server ohne ihren Ordnerschlüssel",
+      keylessServersDesc:
+        "Eine Verschiebung hat diese Server auf ihren Host gebracht, während ein anderer Server ihren Ordnerschlüssel hielt. Solange ein Server seinen Schlüssel nicht hat, hält das Panel keinen anderen Server von seinem Ordnernamen fern. Starte das Panel neu: Bei seinem Start bekommt jeder Server den Schlüssel, der zu ihm passt.",
+      keylessServersHeldBy: "Sein Schlüssel liegt bei {server}",
     },
     users: {
       title: "Benutzer",
@@ -392,7 +402,9 @@ export const de = {
       refresh: "Aktualisieren",
       localName: "Diese Maschine",
       localHint: "Hier läuft das Panel",
+      localOffHint: "Hier läuft das Panel, aber keine Server: Die laufen auf dem Node, der auf dieser Maschine läuft (AETHERA_LOCAL_HOST=off)",
       online: "Online",
+      switchedOff: "Abgeschaltet",
       offline: "Offline",
       pending: "Wartet auf Anmeldung",
       revoked: "Gesperrt",
@@ -1752,10 +1764,13 @@ export const de = {
       asyncLabel: "async",
       downloadTitle: "Herunterladen",
       downloadFailed: "Das Backup konnte nicht heruntergeladen werden",
+      downloadBroken: "Der Download des Backups ist fehlgeschlagen: {reason}. Die Datei, die dein Browser gespeichert hat, ist unvollständig; lösche sie.",
+      downloadBrokeOff: "Er brach vor seinem Ende ab",
       nodeAway: "Node {name} ist nicht erreichbar. Das Backup bleibt aufgeführt; seine Aktionen kommen zurück, sobald der Node sich wieder verbindet.",
       nodeRemoved: "Node {name} wurde entfernt. Sein Archiv bleibt auf jener Maschine; hier lässt sich nur der Eintrag löschen.",
       archiveChanged: "Das Backup-Archiv ist nicht das, das erstellt wurde: seine Prüfsumme weicht ab",
       notCompleted: "Das Backup wurde nicht abgeschlossen, sein Archiv kann unvollständig sein: Es wird nicht wiederhergestellt",
+      shareRunning: "Dieses Backup wird bereits geteilt: Versuche es erneut, wenn das Teilen abgeschlossen ist",
       restoreNoRoom:
         "Auf der Festplatte des Servers ist nicht genug Platz frei, um dieses Backup wiederherzustellen. Es wurde nichts wiederhergestellt. Mach etwas Platz frei und versuch es noch einmal.",
       restoreNoRoomCow:
@@ -1791,6 +1806,8 @@ export const de = {
       saveFailed: "Fehler beim Speichern",
       deleted: "Gelöscht",
       deleteFailed: "Fehler beim Löschen",
+      deleteFolderItself: "Der Ordner des Servers selbst kann nicht gelöscht werden; lösche, was darin ist",
+      deleteOutside: "Nur Dateien und Ordner im Ordner des Servers können gelöscht werden",
       moved: "Verschoben",
       moveFailed: "Fehler beim Verschieben",
       uploaded: "Hochgeladen",
@@ -1996,6 +2013,8 @@ export const de = {
       backupRestored: "Backup wiederhergestellt!",
       backupRestoring: "Backup wird wiederhergestellt… {percent} %",
       serverCreated: "Server erstellt!",
+      folderMovedAside:
+        "Auf seinem Host lag ein Ordner eines gelöschten Servers unter dem Namen dieses Servers. Er wurde nach „{folder}“ verschoben und nichts wurde entfernt; der neue Server beginnt mit einem leeren Ordner.",
       modrinthSlugPlaceholder: "all-the-mods-9",
       modrinthIdPlaceholder: "12345678",
       curseforgeSlugPlaceholder: "fabulously-optimized",
@@ -2265,6 +2284,13 @@ export const de = {
       SERVER_VERSION_UPDATED: "{actor} hat Server {server} von {from} auf {to} aktualisiert",
       SERVER_STARTED_BY_NODE: "Node {node} hat Server {server} nach seinem Neustart gestartet",
       SERVER_HALTED_BY_NODE: "Node {node} hat Server {server} gestoppt: er ist {count}-mal hintereinander abgestürzt",
+      SERVER_STOPPED_BY_NODE:
+        "Node {node} hat Server {server} gestoppt gelassen: Er wurde im Server selbst gestoppt, während das Panel den Node nicht erreichen konnte",
+      SERVER_RESTART_DROPPED: "Der von {actor} geplante Neustart von Server {server} wurde verworfen",
+      SERVER_RESTART_DROPPED_MAINTENANCE:
+        "Der von {actor} geplante Neustart von Server {server} wurde verworfen: Seine Zeit ist verstrichen, während das Panel in Wartung war",
+      SERVER_RESTART_DROPPED_PANEL_STOPPED:
+        "Der von {actor} geplante Neustart von Server {server} wurde verworfen: Seine Zeit ist verstrichen, während das Panel nicht lief",
       BACKUP_CREATED: "{actor} hat ein Backup von {server} erstellt",
       BACKUP_RESTORED: "{actor} hat ein Backup von {server} wiederhergestellt",
       BACKUP_DELETED: "{actor} hat ein Backup von {server} gelöscht",
@@ -2388,6 +2414,8 @@ export const de = {
         SERVER_VERSION_UPDATED: "Version aktualisiert",
         SERVER_STARTED_BY_NODE: "Von einem Node gestartet",
         SERVER_HALTED_BY_NODE: "Von einem Node gestoppt",
+        SERVER_STOPPED_BY_NODE: "Von einem Node gestoppt gelassen",
+        SERVER_RESTART_DROPPED: "Geplanter Neustart verworfen",
         BACKUP_CREATED: "Backup erstellt",
         BACKUP_RESTORED: "Backup wiederhergestellt",
         BACKUP_DELETED: "Backup gelöscht",

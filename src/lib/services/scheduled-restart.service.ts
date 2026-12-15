@@ -11,6 +11,7 @@ import { assertServerPermission } from "@/lib/services/server-access";
 import { MaintenanceError, assertNotInMaintenance } from "@/lib/services/maintenance";
 import { HttpError, badRequest, forbidden, notFound } from "@/lib/api/errors";
 import { resolveLocale } from "@/lib/i18n/index";
+import { logAction } from "@/lib/services/project.service";
 import {
   MAX_AHEAD_MS,
   announcementText,
@@ -328,14 +329,15 @@ async function carryOut(serverId: string, at: Date, waited: boolean): Promise<vo
         { $unset: { scheduledRestart: 1 } },
         { returnDocument: "before" },
       )
-        .select("scheduledRestart")
+        .select("scheduledRestart projectKey name")
         .lean<IServer>();
       const plan = before?.scheduledRestart;
-      if (!plan) return;
+      if (!before || !plan) return;
       disarm(serverId);
       console.info(
         `[scheduled-restart] Dropped the restart of ${serverId} planned for ${at.toISOString()}: its time passed while the panel was in maintenance`,
       );
+      await logDropped(before, plan, "maintenance");
       if (plan.announce) await say(serverId, cancellationText(plan.locale ?? "en"));
       return;
     }
@@ -380,6 +382,28 @@ async function carryOut(serverId: string, at: Date, waited: boolean): Promise<vo
 }
 
 /**
+ * A plan dropped because its time passed while the panel could not carry it
+ * out: said in the project's activity, in its planner's name, so whoever
+ * looks at the panel sees it, not only its log. Never throws.
+ */
+async function logDropped(
+  server: Pick<IServer, "_id" | "projectKey" | "name">,
+  plan: IScheduledRestart,
+  reason: "maintenance" | "panelStopped",
+): Promise<void> {
+  try {
+    await logAction(server.projectKey, "SERVER_RESTART_DROPPED", String(plan.createdBy), {
+      serverId: String(server._id),
+      serverName: server.name,
+      at: new Date(plan.at).toISOString(),
+      reason,
+    });
+  } catch (err) {
+    console.warn(`[scheduled-restart] The dropped restart of ${String(server._id)} could not be put in the activity:`, err);
+  }
+}
+
+/**
  * Sets the clocks for the plans on record. Called once when the panel starts:
  * its timers did not survive the restart, the plans did.
  */
@@ -387,8 +411,8 @@ export async function armScheduledRestarts(now: number = Date.now()): Promise<vo
   await connectDB();
 
   const servers = await ServerModel.find({ scheduledRestart: { $exists: true } })
-    .select("scheduledRestart")
-    .lean();
+    .select("scheduledRestart projectKey name")
+    .lean<IServer[]>();
 
   for (const server of servers) {
     const plan = server.scheduledRestart;
@@ -400,13 +424,15 @@ export async function armScheduledRestarts(now: number = Date.now()): Promise<vo
     if (at < now - OVERDUE_GRACE_MS) {
       // Its time passed while the panel was down. A restart out of the blue,
       // hours late, is not what was planned.
-      await ServerModel.updateOne(
+      const dropped = await ServerModel.updateOne(
         { _id: server._id, "scheduledRestart.at": plan.at },
         { $unset: { scheduledRestart: 1 } },
       );
+      if (dropped.modifiedCount !== 1) continue;
       console.info(
         `[scheduled-restart] Dropped the restart of ${serverId} planned for ${new Date(at).toISOString()}: its time passed while the panel was not running`,
       );
+      await logDropped(server, plan, "panelStopped");
       continue;
     }
 

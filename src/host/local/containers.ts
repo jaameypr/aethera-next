@@ -19,7 +19,7 @@ import { hardenedPids, hardenedSecurity, serverHardening, showsHardening } from 
 import { refuseNewServerFolder } from "./new-folder-guard";
 import { toContainerSpec } from "../container-spec";
 import { logTailLines } from "../limits";
-import { HostError, isContainerNotFound } from "../errors";
+import { HostError, isContainerNotFound, nothingToStop } from "../errors";
 import { ROUTE_PROXY_LABEL } from "../rules/routing";
 import { AUTOPAUSE_HARDENED_TEXT, AUTOPAUSE_KEY, enablesAutopause, HARDENED_LABEL, PIDS_LIMIT_ENV } from "../rules/hardening";
 import { ROUTING_OFF_TEXT, type LocalRouting } from "../routing";
@@ -173,11 +173,6 @@ interface StopRun {
 function timeLeft(run: StopRun, timeoutSeconds: number): number {
   if (run.deadline === null) return timeoutSeconds;
   return Math.max(0, Math.ceil((run.deadline - Date.now()) / 1000));
-}
-
-/** Whether a stop failed only because there was nothing to stop. */
-function nothingToStop(err: unknown): boolean {
-  return isContainerNotFound(err) || (err as { code?: string } | null)?.code === "CONTAINER_ALREADY_STOPPED";
 }
 
 /**

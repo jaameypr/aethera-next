@@ -172,7 +172,8 @@ describe("a server that keeps crashing", () => {
     await run(die(A, now));
     await run({ action: "kill", containerId: A, attributes: labels("one"), time: now + 1 });
     await run(die(A, now + 2));
-    await run(die(A, now + 3, 0));
+    // Handed to the panel: one the panel did not get is kept stopped (below).
+    a.observe(die(A, now + 3, 0));
     await run(die(A, now + 4));
     await run(die(A, now + 4 + CRASH_STREAK_GAP_MS + 1));
     expect(host.containers.stop).not.toHaveBeenCalled();
@@ -219,6 +220,142 @@ describe("a server that keeps crashing", () => {
     });
     expect(posted).toHaveLength(3);
     expect(host.containers.stop).not.toHaveBeenCalled();
+  });
+});
+
+describe("a server stopped from inside it (a /stop typed in the game) while the panel cannot be reached", () => {
+  // The panel's own rule: a clean exit that nobody asked for is a stop, and
+  // the server stays stopped. Left to Docker, its restart policy brings the
+  // server back and the /stop is lost.
+  const clean = (at: number) => die(A, at, 0);
+
+  it("is kept stopped by the runner, and that is kept for the panel", async () => {
+    const host = fakeHost();
+    const a = new Autonomy({ dir, host, now: () => now });
+    await a.setList(LIST);
+
+    const event = clean(now);
+    a.observe(event);
+    await a.alone(event);
+
+    expect(host.containers.stop).toHaveBeenCalledTimes(1);
+    expect(host.containers.stop).toHaveBeenCalledWith(A, expect.any(Number));
+    expect(a.pending()).toEqual([
+      { id: expect.any(String), type: "clean-stopped", at: now, server: { projectKey: "proj", identifier: "one" }, containerId: A },
+    ]);
+    const kept = JSON.parse(await readFile(path.join(dir, "autonomy.json"), "utf-8"));
+    expect(kept.items).toEqual(a.pending());
+  });
+
+  it("is the panel's to stop while the panel gets its events", async () => {
+    const host = fakeHost();
+    const a = new Autonomy({ dir, host, now: () => now });
+    await a.setList(LIST);
+    const reporter = new EventReporter({ host, autonomy: a });
+    reporter.setConnected(true);
+    reporter.take(clean(now));
+    await reporter.flush(async () => {});
+
+    expect(host.containers.stop).not.toHaveBeenCalled();
+    expect(a.pending()).toEqual([]);
+  });
+
+  it("is kept stopped when handing its exit to the panel failed", async () => {
+    const host = fakeHost();
+    const a = new Autonomy({ dir, host, now: () => now });
+    await a.setList(LIST);
+    const reporter = new EventReporter({ host, autonomy: a });
+    reporter.setConnected(true);
+    reporter.take(clean(now));
+    await reporter.flush(async () => {
+      throw new Error("the panel is gone");
+    });
+
+    await vi.waitFor(() => expect(host.containers.stop).toHaveBeenCalledTimes(1));
+  });
+
+  it("is not a stop from inside when the exit was asked for, or the server ran out of memory", async () => {
+    const host = fakeHost();
+    const a = new Autonomy({ dir, host, now: () => now });
+    await a.setList(LIST);
+    const run = async (event: HostContainerEvent) => {
+      a.observe(event);
+      await a.alone(event);
+    };
+    // A stop the panel, a user or this runner asked for: Docker leaves that container down.
+    await run({ action: "kill", containerId: A, attributes: labels("one"), time: now });
+    await run(clean(now + 1));
+    // Out of memory: a crash, counted as one.
+    await run({ action: "oom", containerId: A, attributes: labels("one"), time: now + 2 });
+    await run(clean(now + 3));
+
+    expect(host.containers.stop).not.toHaveBeenCalled();
+    expect(a.pending()).toEqual([]);
+  });
+
+  it("is left to Docker by a runner the panel has not given its rules yet", async () => {
+    const host = fakeHost();
+    const a = new Autonomy({ dir, host, now: () => now });
+
+    const event = clean(now);
+    a.observe(event);
+    await a.alone(event);
+
+    expect(host.containers.stop).not.toHaveBeenCalled();
+  });
+
+  it("is not kept for the panel when the stop failed: the panel's compare finds the server as it is", async () => {
+    const host = fakeHost();
+    vi.mocked(host.containers.stop).mockRejectedValueOnce(new Error("Docker is busy"));
+    const lines: string[] = [];
+    const a = new Autonomy({ dir, host, now: () => now, log: (line) => lines.push(line) });
+    await a.setList(LIST);
+
+    const event = clean(now);
+    a.observe(event);
+    await a.alone(event);
+
+    expect(a.pending()).toEqual([]);
+    expect(lines.join("\n")).toMatch(/Could not keep proj\/one stopped.*Docker is busy/);
+  });
+
+  it.each([
+    ["not running (Docker did not start it again)", { code: "CONTAINER_ALREADY_STOPPED" }],
+    ["gone", { code: "CONTAINER_NOT_FOUND" }],
+  ])("is kept for the panel when the stop finds it %s: it is stopped already", async (_, refusal) => {
+    // Unreported, the panel's compare would take the exit its own stop never
+    // asked for as a crash, and leave the server in error.
+    const host = fakeHost();
+    vi.mocked(host.containers.stop).mockRejectedValueOnce(Object.assign(new Error("nothing to stop"), refusal));
+    const lines: string[] = [];
+    const a = new Autonomy({ dir, host, now: () => now, log: (line) => lines.push(line) });
+    await a.setList(LIST);
+
+    const event = clean(now);
+    a.observe(event);
+    await a.alone(event);
+
+    expect(a.pending()).toEqual([
+      { id: expect.any(String), type: "clean-stopped", at: now, server: { projectKey: "proj", identifier: "one" }, containerId: A },
+    ]);
+    expect(lines.join("\n")).not.toMatch(/Could not keep/);
+  });
+
+  it("is told apart from its own stop's exit, which comes after a kill", async () => {
+    const host = fakeHost();
+    const a = new Autonomy({ dir, host, now: () => now });
+    await a.setList(LIST);
+    const run = async (event: HostContainerEvent) => {
+      a.observe(event);
+      await a.alone(event);
+    };
+    await run(clean(now));
+    // Docker restarted it; the runner's stop signals it, and it exits again.
+    await run({ action: "kill", containerId: A, attributes: labels("one"), time: now + 5_000 });
+    await run(clean(now + 6_000));
+
+    expect(host.containers.stop).toHaveBeenCalledTimes(1);
+    expect(a.pending()).toHaveLength(1);
   });
 });
 

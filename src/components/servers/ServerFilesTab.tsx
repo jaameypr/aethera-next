@@ -25,7 +25,8 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
-import { uploadToServer } from "@/lib/utils/server-upload";
+import { uploadPercent, uploadToServer } from "@/lib/utils/server-upload";
+import { SERVER_FOLDER_ITSELF } from "@/host/rules/server-folder";
 import { UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
 import {
   ContextMenu,
@@ -224,7 +225,14 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        throw new Error(data.error ?? `HTTP ${res.status}`);
+        // A refusal of the panel's said in the user's words, by its code.
+        const said =
+          data.code === SERVER_FOLDER_ITSELF
+            ? t("servers.files.deleteFolderItself")
+            : data.code === "OUTSIDE_SERVER_DIR"
+              ? t("servers.files.deleteOutside")
+              : data.error;
+        throw new Error(said ?? `HTTP ${res.status}`);
       }
       toast.success(t("servers.files.deleted"));
       if (selectedFile === filepath) {
@@ -490,8 +498,8 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
                 <div className="flex items-center gap-2 text-xs">
                   <span className="min-w-0 flex-1 truncate">
                     {u.finishing
-                      ? t("servers.files.uploadFinishing", { name: u.name, percent: u.percent })
-                      : t("servers.files.uploadProgress", { name: u.name, percent: u.percent })}
+                      ? t("servers.files.uploadFinishing", { name: u.name, percent: uploadPercent(u.percent, true) })
+                      : t("servers.files.uploadProgress", { name: u.name, percent: uploadPercent(u.percent, false) })}
                   </span>
                   {/* Once the panel hands the file over, it cannot be taken back. */}
                   {!u.finishing && (
@@ -506,8 +514,10 @@ export function ServerFilesTab({ serverId }: { serverId: string }) {
                     </button>
                   )}
                 </div>
+                {/* The pieces fill its first half, putting the file in place (on a
+                    node, the hand-over to it) the second: full only once it is there. */}
                 <div className="h-1 overflow-hidden rounded bg-muted">
-                  <div className="h-full bg-primary" style={{ width: `${u.percent}%` }} />
+                  <div className="h-full bg-primary" style={{ width: `${uploadPercent(u.percent, u.finishing)}%` }} />
                 </div>
               </li>
             ))}

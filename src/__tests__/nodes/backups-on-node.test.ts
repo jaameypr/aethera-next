@@ -1598,6 +1598,67 @@ describe("the checksum of a backup with a node", () => {
     expect((await BackupModel.findById(b).lean())?.shareUrl).toBeUndefined();
   }, 60_000);
 
+  it("shares a node's backup in one of the user's transfer slots there, and never asks the node to hash it whole first", async () => {
+    // A share is one read of the archive, as a download is: a share sent
+    // again and again cannot keep the node reading it.
+    let hashed = 0;
+    const r = await nodeRunning("node-a", (host) => ({
+      ...host,
+      transfer: {
+        ...host.transfer,
+        checksumArchive: async (location: string) => {
+          hashed++;
+          return host.transfer.checksumArchive(location);
+        },
+      },
+    }));
+    const { id } = await serverRecord(r, { "world/level.dat": randomBytes(20 * MiB).toString("base64") });
+    const backup = await madeBackup(id);
+    const b = backup._id.toString();
+    await InstalledModuleModel.create({
+      moduleId: "paperview",
+      name: "Paperview",
+      version: "1.0.0",
+      type: "docker",
+      status: "running",
+      internalUrl: "http://paperview.test",
+      config: [{ key: "__API_KEY", value: "k" }],
+      installedBy: OWNER,
+    } as never);
+    const asked: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.startsWith("http://paperview.test/")) {
+        asked.push(url);
+        return url.endsWith("/api/shares") ? Response.json({ share: { _id: "share-1", title: "t" } }) : new Response("{}");
+      }
+      return realFetch(input, init);
+    }) as typeof fetch;
+    session.userId = OWNER;
+    const rt = await routes();
+    try {
+      // The user's two transfers of that node are taken: the share waits for none, and reads nothing.
+      const first = await rt.download.GET(get(`/api/backups/${b}/download`), routeCtx({ backupId: b }));
+      const second = await rt.download.GET(get(`/api/backups/${b}/download`), routeCtx({ backupId: b }));
+      expect([first.status, second.status]).toEqual([200, 200]);
+      const refused = await rt.share.POST(post(`/api/backups/${b}/share`), routeCtx({ backupId: b }));
+      expect(refused.status).toBe(400);
+      expect(((await refused.json()) as { error: string }).error).toMatch(/downloads open already/);
+      expect(asked.filter((url) => url.endsWith("/api/upload/chunk"))).toEqual([]);
+      await first.body?.cancel();
+      await second.body?.cancel();
+      await until(() => bulk.transferCount(r.nodeId) === 0);
+
+      const shared = await rt.share.POST(post(`/api/backups/${b}/share`), routeCtx({ backupId: b }));
+      expect(shared.status).toBe(200);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+    expect(hashed).toBe(0);
+    expect(asked).toContain("http://paperview.test/api/shares");
+  }, 60_000);
+
   it("restores and downloads a node's backup without a checksum (made by a runner of before) as before", async () => {
     const r = await nodeRunning();
     const onNode = await serverRecord(r, { "world/level.dat": "from the node" });

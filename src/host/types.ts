@@ -290,10 +290,10 @@ export interface HostServerDir {
    * takes over a folder of the older naming: a server's start does that, for
    * a server that may use it (see LocalHostDeps.olderFolder). A folder that is
    * there already under the new server's name (a deleted server left it) is
-   * moved aside under a name no server can have, and logged; it is never
-   * used or removed.
+   * moved aside under a name no server can have, logged, and named in the
+   * answer (for the one who creates the server); it is never used or removed.
    */
-  ensure(server: ServerRef): Promise<void>;
+  ensure(server: ServerRef): Promise<{ movedAside: string | null }>;
   /** Bytes in the folder. 0 if there is none. */
   size(server: ServerRef): Promise<number>;
   remove(server: ServerRef): Promise<void>;

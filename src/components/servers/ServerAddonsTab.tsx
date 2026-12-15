@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
-import { uploadToServer, type UploadPurpose } from "@/lib/utils/server-upload";
+import { uploadPercent, uploadToServer, type UploadPurpose } from "@/lib/utils/server-upload";
 import { UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
 
 interface AddonEntry {
@@ -163,8 +163,8 @@ function AddonSection({
                 )}
                 {isUploading
                   ? finishing
-                    ? t("servers.addons.uploadFinishing", { percent: uploadProgress })
-                    : `${uploadProgress}%`
+                    ? t("servers.addons.uploadFinishing", { percent: uploadPercent(uploadProgress ?? 0, true) })
+                    : `${uploadPercent(uploadProgress ?? 0, false)}%`
                   : t("servers.addons.uploading")}
               </span>
             </Button>
@@ -184,9 +184,13 @@ function AddonSection({
       </CardHeader>
       {isUploading && (
         <div className="mx-6 mb-3 h-1.5 overflow-hidden rounded-full bg-muted">
+          {/* The whole way: the pieces fill its first half, putting the add-on
+              in place (on a node, the hand-over to it) the second. Full only
+              once the add-on is there. */}
           <div
+            data-testid="upload-bar"
             className="h-full rounded-full bg-brand transition-all duration-200 ease-out"
-            style={{ width: `${uploadProgress}%` }}
+            style={{ width: `${uploadPercent(uploadProgress ?? 0, finishing)}%` }}
           />
         </div>
       )}
