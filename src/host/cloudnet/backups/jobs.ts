@@ -104,7 +104,7 @@ export class ServiceBackups {
   }
 
   async create(service: string, backup: string): Promise<BackupMade> {
-    return this.job({ service, backup, work: "create" }, async () => {
+    return this.job({ service, backup, work: "create" }, () => this.noted(service, async () => {
       const { files, saving, store } = this.d;
       const sum = await files.measure(service);
       if (sum.entries > BACKUP_ENTRIES_MAX || sum.bytes > BACKUP_BYTES_MAX) {
@@ -126,7 +126,22 @@ export class ServiceBackups {
       } finally {
         if (off) await saving.on(service);
       }
+    }));
+  }
+
+  /** On disk while `work` makes a backup, for who cannot ask this runner: root, updating CloudNet by hand. */
+  private async noted<T>(service: string, work: () => Promise<T>): Promise<T> {
+    const { journal } = this.d;
+    const others = (all: string[]) => all.filter((one) => one !== service);
+    await journal.change((j) => {
+      j.creates = [...others(j.creates), service];
     });
+    try {
+      return await work();
+    } finally {
+      // The backup is as good without this: the next change, or start, takes it out.
+      await journal.change((j) => void (j.creates = others(j.creates))).catch(() => {});
+    }
   }
 
   /** `saved`, unless the server was started or stopped while its files were read: then it wrote as it liked. */

@@ -10,7 +10,8 @@ import { KEPT_FOLDER, raiseStopTime, swapBack, swapIn } from "@/host/cloudnet/he
 import { runCloudnetUpdate, versionOf, type CloudnetUpdateSystem } from "@/host/cloudnet/helper/cloudnet-update";
 import { readLastCloudnetUpdate, readWork, stageCloudnetUpdate, workFolder, writeWork } from "@/host/cloudnet/helper/cloudnet-work";
 import { updateFolder } from "@/host/cloudnet/helper/update";
-import { CloudnetUpdates, fetchCloudnet } from "@/host/cloudnet/cloudnet-update";
+import { CloudnetUpdates, fetchCloudnet, updateByHand } from "@/host/cloudnet/cloudnet-update";
+import { BackupJournal } from "@/host/cloudnet/backups/journal";
 import { localRest, type LocalRest } from "@/host/cloudnet/local-rest";
 import { unzipOne } from "@/host/cloudnet/unzip";
 
@@ -142,7 +143,7 @@ const service = (name: string, o: { isStatic?: boolean; state?: string; node?: s
  * tasks want, and makes those it is asked for.
  */
 function machine(
-  o: { services?: ReturnType<typeof service>[]; wanted?: string[]; answers?: (version: string) => string | null; refuses?: string[] } = {},
+  o: { services?: ReturnType<typeof service>[]; wanted?: string[]; answers?: (version: string) => string | null; refuses?: string[]; cluster?: unknown } = {},
 ) {
   const events: string[] = [];
   let up = true;
@@ -181,6 +182,7 @@ function machine(
       };
     }
     if (at === "/api/v3/service") return { services };
+    if (at === "/api/v3/cluster") return o.cluster ?? { nodes: [{ node: { uniqueId: "Node-1" }, local: true, state: "READY" }] };
     if (at.startsWith("/api/v3/service/create/serviceConfig")) {
       const id = (body as { serviceId: { taskName: string; taskServiceId: number } }).serviceId;
       const name = `${id.taskName}-${id.taskServiceId}`;
@@ -634,6 +636,88 @@ describe("the runner's side of the order", () => {
     await vi.waitFor(() => expect(existsSync(runnerDir)).toBe(false));
     await update(machine());
     expect((await u.state()).last).toMatchObject({ id: ID, ok: true });
+  });
+});
+
+describe("the update by hand", () => {
+  let backupsDir: string;
+  let journal: BackupJournal;
+  beforeEach(async () => {
+    backupsDir = path.join(root, "backups");
+    await mkdir(backupsDir);
+    journal = new BackupJournal(backupsDir);
+  });
+  /** Its unit does the work at once. */
+  const byHand = (over: Partial<Parameters<typeof updateByHand>[0]> = {}) =>
+    updateByHand({
+      version: NEW,
+      anyway: false,
+      backupsDir,
+      helperDir,
+      installed: async () => installed,
+      fetch: fetchOf(),
+      startUnit: async () => void (await update(machine())),
+      log: () => {},
+      releases: RELEASES,
+      pollMs: 5,
+      ...over,
+    });
+  const making = (j: { creates: string[] }) => void j.creates.push("Survival-1");
+  const restoring = (j: { restores: Record<string, unknown> }) =>
+    void (j.restores["Lobby-2"] = { backup: "a".repeat(24), made: null, run: false, back: false });
+
+  it("puts the version in place", async () => {
+    expect(await byHand()).toMatchObject({ ok: true, version: NEW });
+    expect(versionThere()).toBe(NEW);
+  });
+
+  it("is refused while a backup is made or restored there, and says what to do: nothing is downloaded, and CloudNet is as it was", async () => {
+    for (const [note, says] of [
+      [making, /a backup of Survival-1 is being made/],
+      [restoring, /a backup of Survival-1 is being made, Lobby-2 is being restored/],
+    ] as const) {
+      await journal.change(note);
+      const get = fetchOf();
+      const no = byHand({ fetch: get });
+      await expect(no).rejects.toMatchObject({ code: "BACKUP_BUSY", message: expect.stringMatching(says) });
+      await expect(no).rejects.toThrow(/systemctl restart aethera-runner.*aethera-runner update-cloudnet 4\.0\.0-RC17 --anyway/);
+      expect(get).not.toHaveBeenCalled();
+    }
+    expect(existsSync(workFolder(helperDir))).toBe(false);
+    asBefore();
+  });
+
+  it("is refused also when one began while it downloaded", async () => {
+    const files = fetchOf();
+    const get = (async (url: string) => {
+      if (url.endsWith("CloudNet-Bridge.jar")) await journal.change(making);
+      return files(url);
+    }) as unknown as typeof fetch;
+    await expect(byHand({ fetch: get })).rejects.toMatchObject({ code: "BACKUP_BUSY" });
+    expect(existsSync(workFolder(helperDir))).toBe(false);
+    asBefore();
+  });
+
+  it("goes on when root says so, and the note stays for the runner", async () => {
+    await journal.change(restoring);
+    expect(await byHand({ anyway: true })).toMatchObject({ ok: true });
+    const after = new BackupJournal(backupsDir);
+    await after.load();
+    expect(Object.keys(after.now.restores)).toEqual(["Lobby-2"]);
+  });
+
+  it("does not take a note it cannot read for none, and works on a node that has no backups at all", async () => {
+    const file = path.join(backupsDir, "under-way.json");
+    await writeFile(file, "{broken");
+    await expect(byHand()).rejects.toThrow(/under-way\.json cannot be read.*--anyway/);
+    if (linux) {
+      await rm(file);
+      await symlink("/etc/hostname", file);
+      await expect(byHand()).rejects.toThrow(/cannot be read/);
+    }
+    asBefore();
+    await rm(backupsDir, { recursive: true });
+    expect(await byHand()).toMatchObject({ ok: true });
   });
 });
 

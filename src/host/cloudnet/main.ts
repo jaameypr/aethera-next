@@ -1,10 +1,10 @@
-import { lstat, mkdtemp, rm } from "node:fs/promises";
+import { lstat, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { writeWhole } from "../local/write-whole";
 import { fingerprint, publicKeyOf } from "../protocol/keys";
-import { CLOUDNET_CURRENT, parseCloudnetUpdateResult, type CloudnetUpdateResult, type PlacedFile } from "../protocol/cloudnet-releases";
+import { CLOUDNET_CURRENT, type CloudnetUpdateResult, type PlacedFile } from "../protocol/cloudnet-releases";
 import { PROTOCOL } from "../protocol/messages";
 import { releaseArch, RELEASE_PUBLIC_KEY_PEM } from "../protocol/release";
 import { pointRunner } from "../runner/address";
@@ -16,7 +16,7 @@ import { RunnerTransfers } from "../runner/transfer";
 import { RUNNER_VERSION } from "../runner/version";
 import { BACKUPS_DIR } from "./backups/store";
 import { CloudnetBulk } from "./bulk";
-import { CLOUDNET_FOLDER, CloudnetUpdates, fetchCloudnet } from "./cloudnet-update";
+import { CLOUDNET_FOLDER, CloudnetUpdates, updateByHand } from "./cloudnet-update";
 import { applyClusterFile, CLUSTER_FOLDER } from "./cluster-file";
 import { CLOUDNET_CONFIG_PATH, loadCloudnetConfig, loadRestCredentials, saveCloudnetVersion } from "./config";
 import { createDisk } from "./disk";
@@ -25,7 +25,7 @@ import { createCloudnetHandlers } from "./handlers";
 import { askHelper, type HelperCall } from "./helper-client";
 import { raiseStopTime, swapBack, swapIn } from "./helper/cloudnet-files";
 import { runCloudnetUpdate } from "./helper/cloudnet-update";
-import { readLastCloudnetUpdate, readWork, releaseToUpdateTo, stageCloudnetUpdate, workFolder } from "./helper/cloudnet-work";
+import { readWork, stageCloudnetUpdate } from "./helper/cloudnet-work";
 import { ClusterKeeper } from "./helper/cluster";
 import { runHelper } from "./helper/main";
 import { peerProblem } from "./helper/peer";
@@ -50,7 +50,8 @@ import { clearUpdate, fetchUpdate, releaseBase } from "./update";
  *   files <instance>             the files helper (systemd's `files %i`), as CloudNet's user: the same, for a service's files
  *   cloudnet-update              root's unit: an update of CloudNet the helper took in (helper/cloudnet-update.ts)
  *   cloudnet-files <what> …      that unit's work in CloudNet's folder, as CloudNet's user (helper/cloudnet-files.ts)
- *   update-cloudnet [<version>]  the same update by hand, as root, for when the panel's failed
+ *   update-cloudnet [<version>] [--anyway]  the same update by hand, as root, for when the panel's failed;
+ *                                --anyway: also while the runner notes a backup under way
  *   wireguard                    as root at boot, before CloudNet: the cluster's WireGuard interface as it was
  *   cloudnet-config              as the user cloudnet, before each start of CloudNet: its cluster into its config
  *
@@ -71,7 +72,7 @@ const TRANSFERS_MAX = 6;
 export const UPDATE_DIR = path.join(DEFAULT_STATE_DIR, UPDATE_FOLDER);
 
 const USAGE =
-  "Usage: aethera-runner enroll --panel <url> | run | point <url> | helper <instance> | files <instance> | wireguard | cloudnet-config | update-cloudnet [<version>] | version";
+  "Usage: aethera-runner enroll --panel <url> | run | point <url> | helper <instance> | files <instance> | wireguard | cloudnet-config | update-cloudnet [<version>] [--anyway] | version";
 
 /** CloudNet's version by root's own record, read each time: an update changes it. */
 const installedCloudnet = async () => (await loadCloudnetConfig(CLOUDNET_CONFIG_PATH)).cloudnetVersion;
@@ -177,38 +178,19 @@ async function cloudnetFiles(args: string[]): Promise<void> {
   }
 }
 
-/**
- * `update-cloudnet`: the update as the panel orders it, by root's hand on the
- * node. Root downloads the files itself, nothing of the runner's folder or
- * the panel is used, and the same unit does the work.
- */
-async function updateCloudnetByHand(version: string): Promise<CloudnetUpdateResult> {
+/** `update-cloudnet`: the update as the panel orders it, by root's hand on the node (cloudnet-update.ts). */
+async function updateCloudnetByHand(version: string, anyway: boolean): Promise<CloudnetUpdateResult> {
   rootOnly("update-cloudnet");
-  const release = releaseToUpdateTo(version, await installedCloudnet());
-  // Under a folder of root's alone, as updateFolder wants its parent.
-  const own = await mkdtemp(path.join(os.tmpdir(), "aethera-update-cloudnet-"));
-  const dir = path.join(own, CLOUDNET_FOLDER);
-  const id = `byhand${Date.now().toString(36)}`;
-  try {
-    console.log(`[aethera] Fetching CloudNet ${version}...`);
-    await fetchCloudnet({ release, dir, fetch });
-    await stageCloudnetUpdate({
-      id,
-      version,
-      helperDir: HELPER_STATE_DIR,
-      installed: installedCloudnet,
-      source: () => updateFolder(dir),
-      startUnit: startCloudnetUpdateUnit,
-    });
-  } finally {
-    await rm(own, { recursive: true, force: true });
-  }
-  console.log("[aethera] CloudNet stops its services one after another, then starts as the new version: this takes minutes.");
-  console.log("[aethera] It goes on when this command is ended (journalctl -fu aethera-cloudnet-update).");
-  while (await lstat(workFolder(HELPER_STATE_DIR)).then(() => true, () => false)) await new Promise((resolve) => setTimeout(resolve, 2000));
-  const last = await readLastCloudnetUpdate(HELPER_STATE_DIR);
-  if (last?.id !== id) throw new Error("The update did not say how it ended: see journalctl -u aethera-cloudnet-update");
-  return parseCloudnetUpdateResult(last);
+  return updateByHand({
+    version,
+    anyway,
+    backupsDir: BACKUPS_DIR,
+    helperDir: HELPER_STATE_DIR,
+    installed: installedCloudnet,
+    fetch,
+    startUnit: startCloudnetUpdateUnit,
+    log: (line) => console.log(`[aethera] ${line}`),
+  });
 }
 
 /** A cluster's part of the helper, at its fixed place. */
@@ -447,8 +429,9 @@ export async function main(args: string[]): Promise<number> {
     await cloudnetFiles(rest);
     return 0;
   }
-  if (command === "update-cloudnet" && rest.length <= 1) {
-    const end = await updateCloudnetByHand(rest[0] ?? CLOUDNET_CURRENT.version);
+  const version = rest.filter((one) => one !== "--anyway");
+  if (command === "update-cloudnet" && version.length <= 1) {
+    const end = await updateCloudnetByHand(version[0] ?? CLOUDNET_CURRENT.version, version.length < rest.length);
     if (end.missing.length) console.log(`[aethera] Start these static services yourself: ${end.missing.join(", ")}`);
     if (end.ok) console.log(`[aethera] CloudNet is ${end.version} now.`);
     else console.error(`[aethera] CloudNet was not updated: ${end.reason}`);
