@@ -3337,6 +3337,11 @@ export const de = {
       otherNodeBusy: "Auf einem der anderen Nodes läuft gerade eine große Übertragung. Versuch es noch einmal, wenn sie fertig ist.",
       noOtherNode: "Gerade ist kein anderer Node mit diesem verbunden, also wurde nichts kopiert. Welche verbunden sind, steht im Tab Nodes.",
       storageShared: "Alle Nodes benutzen diesen Speicher gemeinsam, also gibt es nichts zu kopieren.",
+      revokedNotShutOut:
+        "Es wurde nichts kopiert: Dieser Node lässt vielleicht noch einen widerrufenen Node herein, und die Kopie ginge auch dorthin. Der Tab Nodes nennt ihn. Versuch es noch einmal, sobald er dort nicht mehr genannt wird.",
+      strangeNode:
+        "Es wurde nichts kopiert: CloudNet auf diesem Node ist vielleicht mit einem Node verbunden, der kein aktiver Node dieses Netzwerks ist, und die Kopie ginge auch dorthin. Gib in der Konsole dieses Nodes cluster nodes ein, um zu sehen, welche Nodes er kennt, und nimm diesen mit cluster remove und seinem Namen heraus.",
+      peersUnknown: "Es wurde nichts kopiert: CloudNet hat nicht gesagt, mit welchen Nodes es verbunden ist. Versuch es noch einmal.",
       busy: "Der Node ist beschäftigt. Versuch es gleich noch einmal.",
       packFailed: "CloudNet hat das Template nicht rechtzeitig gepackt: Es hat dafür 30 Sekunden. Lade die großen Dateien einzeln herunter.",
       noDiskRoom: "Auf der Festplatte des Nodes ist nicht genug Platz frei.",

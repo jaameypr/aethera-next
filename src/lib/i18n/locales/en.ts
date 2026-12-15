@@ -3309,6 +3309,11 @@ export const en = {
       otherNodeBusy: "A large transfer is running on one of the other nodes. Try again when it is done.",
       noOtherNode: "No other node is connected to this one right now, so nothing was copied. The Nodes tab shows which are connected.",
       storageShared: "All nodes use this storage together, so there is nothing to copy.",
+      revokedNotShutOut:
+        "Nothing was copied: this node may still let a revoked node in, and the copy would go there too. The Nodes tab names it. Try again once it is not named there any more.",
+      strangeNode:
+        "Nothing was copied: CloudNet on this node may be connected to a node that is not one of this network's active nodes, and the copy would go there too. Type cluster nodes in this node's console to see which nodes it knows, and take that one out with cluster remove and its name.",
+      peersUnknown: "Nothing was copied: CloudNet did not say which nodes it is connected to. Try again.",
       busy: "The node is busy. Try again in a moment.",
       packFailed: "CloudNet did not pack the template in time: it has 30 seconds. Download its large files one by one.",
       noDiskRoom: "The node's disk does not have enough free space.",

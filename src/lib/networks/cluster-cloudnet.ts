@@ -78,6 +78,24 @@ export async function clusterSeenBy(nodeId: string): Promise<SeenNode[]> {
   });
 }
 
+/**
+ * The name of every node the CloudNet on `nodeId` may be connected to, its
+ * own included: for what must reach no stranger. So nothing is passed over
+ * here. One whose name is none is "", and only one that is UNAVAILABLE is
+ * not there: CloudNet calls one DISCONNECTED for a time, and its line may
+ * still be open.
+ */
+export async function maybeConnectedTo(nodeId: string): Promise<string[]> {
+  const list = obj(await ask(nodeId, "/api/v3/cluster")).nodes;
+  if (!Array.isArray(list)) throw new CloudnetAnswerError("CloudNet answered without any nodes");
+  return list.flatMap((one) => {
+    const { node, state } = obj(one);
+    if (state === "UNAVAILABLE") return [];
+    const id = obj(node).uniqueId;
+    return [typeof id === "string" && CLOUDNET_NODE_ID.test(id) ? id : ""];
+  });
+}
+
 /** How long each look at the others' last words waits, and how many there are after the first. An object, so a test can make it short. */
 export const LIVE = { waitMs: 1_000, looks: 8 };
 

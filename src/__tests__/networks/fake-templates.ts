@@ -13,8 +13,13 @@ export class FakeTemplates {
   templates = new Map<string, { files: Map<string, Buffer>; folders: Set<string> }>();
   /** What was asked, as "METHOD path path?". */
   asked: string[] = [];
-  /** The nodes its cluster has, as CloudNet names them: whether each is connected. Its own is Node-1. */
-  cluster: Record<string, boolean> = {};
+  /** The nodes its cluster has besides its own, Node-1: whether each is connected, or the state CloudNet gives it. */
+  cluster: Record<string, boolean | string> = {};
+  /** Those that say nothing more, though CloudNet calls them READY. */
+  silent = new Set<string>();
+  /** Its own name is not in its list. */
+  nameless = false;
+  private clock = 0;
   /** The console commands it was given. */
   commands: string[] = [];
   /** Each node's own name, where it is asked for that. */
@@ -52,8 +57,16 @@ export class FakeTemplates {
     const done: RestAnswer = { status: 204, contentType: null, body: "" };
     if (c.path === "/api/v3/node") return json(200, { nodeInfoSnapshot: { node: { uniqueId: this.names.get(nodeId) ?? "Node-1" } } });
     if (c.path === "/api/v3/cluster") {
-      const nodes = Object.entries({ "Node-1": true, ...this.cluster });
-      return json(200, { nodes: nodes.map(([uniqueId, ready]) => ({ node: { uniqueId }, state: ready ? "READY" : "UNAVAILABLE" })) });
+      const nodes = Object.entries({ ...(this.nameless ? {} : { "Node-1": true }), ...this.cluster });
+      this.clock++;
+      return json(200, {
+        nodes: nodes.map(([uniqueId, state]) => ({
+          node: { uniqueId },
+          local: uniqueId === "Node-1",
+          state: typeof state === "string" ? state : state ? "READY" : "UNAVAILABLE",
+          nodeInfoSnapshot: { creationTime: this.silent.has(uniqueId) ? 1 : this.clock },
+        })),
+      });
     }
     if (c.path === "/api/v3/cluster/Node-1/command") {
       this.commands.push((c.body as { command: string }).command);
