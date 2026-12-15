@@ -25,8 +25,9 @@ import { cloudnetRunner, cloudnetSetup, runnerImage } from "./setup";
  * replaces its own container (host/runner/self-update.ts) and the servers'
  * containers keep running. The update is on the node's record from the order
  * until the runner is back with that image (logged as NODE_UPDATED), or
- * until it failed: the runner said why, the order failed, or it did not come
- * back in UPDATE_TIMEOUT_MS. A runner updated by hand on the node (the
+ * until it failed: the runner said why (also after it was back, when the node
+ * went back to the runner before), the order failed, or it did not come back
+ * in UPDATE_TIMEOUT_MS. A runner updated by hand on the node (the
  * install command with --update) is logged once the panel sees its new image.
  *
  * A CloudNet runner is an executable, not an image: it is updated by the
@@ -42,9 +43,16 @@ const UPDATES_ITSELF_FROM = 2;
 
 type Recorded = Pick<INode, "runnerVersion" | "runnerProtocol" | "runnerImage" | "role">;
 
-/** Whether the panel serves a node's runner, as its record says; null before the runner said its version. */
+/**
+ * Whether the panel serves a node's runner, as its record says; null before
+ * the runner said its version. A CloudNet node has the version from its
+ * enrollment and the protocol from its first session, minutes later (its
+ * install goes on in between): null until then, not a runner from before the
+ * protocol had a number, of which no CloudNet node has one.
+ */
 export function recordedSupport(node: Recorded): RunnerSupport | null {
   if (!node.runnerVersion) return null;
+  if (roleOf(node) === "cloudnet" && node.runnerProtocol === undefined) return null;
   return runnerSupport(
     {
       version: node.runnerVersion,
@@ -262,7 +270,7 @@ export async function startAllRunnerUpdates(
   const skipped: { nodeId: string; reason: string }[] = [];
   for (const node of nodes) {
     const support = recordedSupport(node);
-    if (support === "current" || support === null) continue;
+    if (support === "current" || support === "newer" || support === null) continue;
     const nodeId = node._id.toString();
     try {
       await startRunnerUpdate(nodeId, actorId);
@@ -325,8 +333,23 @@ export async function noteRunnerVersion(
     await NodeModel.updateOne({ _id: nodeId, "update.state": "failed", "update.at": update.at }, { $unset: { update: 1 } });
   }
 
-  // Updated by hand on the node: its runner changed without an update the panel ordered.
   const was = idOf(cloudnet ? before?.runnerVersion : before?.runnerImage);
+  if (said.updateFailed && was && now && was !== now && failed === was) {
+    // It went back from the runner the panel had seen, and whose update it
+    // had logged as done: the node's helper saw no session of it (what it
+    // looks for is in the runner's own folder). Failed after all, and said
+    // by the node, not by whoever ordered it.
+    const error = said.updateFailed.error.slice(0, 500);
+    const to = "version" in said.updateFailed ? said.updateFailed.version : said.updateFailed.image;
+    const update: NodeUpdate = { to, fromVersion: said.version, by: node._id, at: new Date(), state: "failed", error };
+    const noted = await NodeModel.updateOne({ _id: nodeId, state: "active", "update.state": { $ne: "running" } }, { $set: { update } });
+    if (noted.modifiedCount === 1) {
+      await audit(node._id, { nodeId, nodeName: node.name, result: "failed", from: said.version, ...(cloudnet ? { to } : { image: to }), error });
+    }
+    return;
+  }
+
+  // Updated by hand on the node: its runner changed without an update the panel ordered.
   if (was && now && was !== now) {
     // Done on the node, by whoever is root there: no user of the panel.
     await audit(node._id, {

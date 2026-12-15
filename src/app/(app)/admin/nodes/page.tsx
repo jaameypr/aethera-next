@@ -4,7 +4,7 @@ import { requirePermission } from "@/lib/auth/guards";
 import { connectDB } from "@/lib/db/connection";
 import { ProjectModel } from "@/lib/db/models/project";
 import { listNodes, localHostRow } from "@/lib/nodes/node.service";
-import { nodeSetup, updateCommand } from "@/lib/nodes/setup";
+import { cloudnetUpdateCommand, nodeSetup, updateCommand } from "@/lib/nodes/setup";
 import { NodesPanel } from "@/components/admin/nodes-panel";
 
 export default async function AdminNodesPage() {
@@ -26,6 +26,7 @@ export default async function AdminNodesPage() {
       setup={setup.ready ? { ready: true } : { ready: false, reason: setup.reason }}
       projects={projects.map((p) => ({ key: p.key, name: p.name }))}
       updateCommand={updateCommand()}
+      cloudnetUpdateCommand={cloudnetUpdateCommand()}
     />
   );
 }

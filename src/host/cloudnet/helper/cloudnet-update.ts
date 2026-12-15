@@ -241,7 +241,11 @@ export async function runCloudnetUpdate(o: {
     return finish({ ok: false, reason: why, back: answers }, answers ? await startAgain() : await allMissing());
   };
 
-  if (work.phase === "good") return good();
+  if (work.phase === "good") {
+    // The machine starts: CloudNet with it, and it is asked for the services.
+    await answersAs(work.version);
+    return good();
+  }
   if (work.phase !== "ready") return back("The update was cut short");
 
   let files: PlacedFile[];

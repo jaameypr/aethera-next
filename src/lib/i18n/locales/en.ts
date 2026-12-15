@@ -495,10 +495,12 @@ export const en = {
         updateAll: "Update all runners",
         failed: "The last update failed: {error}",
         failedNoReason: "The last update failed",
+        failedByHand: "To update it by hand, run this on the node as root; CloudNet and its services keep running:",
         tooOldHint:
           "The runner on this node is too old for this panel. Its servers keep running, but the panel does nothing on this node until its runner is updated.",
         tooNewHint:
           "The runner on this node is newer than this panel. Update the panel first; the servers on this node keep running meanwhile.",
+        newerHint: "The runner on this node is newer than this panel. The node keeps working; its next update comes with a newer panel.",
         banner: "Runners on {count} nodes need an update. Their servers keep running while they are updated.",
         bannerNewer: "A runner is newer than this panel: update the panel first.",
         started: "The update of node {name} started",

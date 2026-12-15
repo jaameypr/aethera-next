@@ -445,6 +445,18 @@ describe("the update", () => {
     expect(versionThere()).toBe(NEW);
   });
 
+  it("finished at the next boot, it waits for CloudNet before it asks for the services", async () => {
+    await ready();
+    await swapIn({ dir, id: ID, staged: path.join(workFolder(helperDir), "files"), files: placedFiles(NEW_RELEASE) });
+    await writeFile(path.join(workFolder(helperDir), "services.json"), JSON.stringify([{ name: "Survival-3", configuration: service("Survival-3").configuration }]), {
+      mode: 0o600,
+    });
+    await writeWork(helperDir, { id: ID, from: OLD, version: NEW, phase: "good" });
+    let asked = 0;
+    const end = await update(machine({ answers: (v) => (asked++ < 3 ? null : v) }));
+    expect(end).toMatchObject({ ok: true, started: ["Survival-3"], missing: [] });
+  });
+
   it("checks the version and the files once more before it touches CloudNet", async () => {
     await ready();
     await writeFile(path.join(workFolder(helperDir), "files", "cloudnet.jar"), "changed");

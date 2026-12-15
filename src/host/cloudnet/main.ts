@@ -25,7 +25,7 @@ import { peerProblem } from "./helper/peer";
 import { HELPER_STATE_DIR, PORTS_FILE } from "./helper/ports";
 import { HELPER_RUNTIME_MAX_MS, type HelperRequest } from "./helper/request";
 import { cloudnetUpdateSystem, realSystem, startCloudnetUpdateUnit } from "./helper/system";
-import { LAST_UPDATE_FILE, readLastUpdate, RUNNER_BIN, runUpdate, updateFolder } from "./helper/update";
+import { LAST_UPDATE_FILE, OWN_EXE, readLastUpdate, RUNNER_BIN, runUpdate, updateFolder } from "./helper/update";
 import { localRest } from "./local-rest";
 import { RestRelay } from "./rest";
 import { clearUpdate, fetchUpdate, releaseBase } from "./update";
@@ -82,7 +82,10 @@ function refuseRoot(command: string): void {
  * paths are fixed: nothing the runner can set moves them, nor the key an
  * update must be signed with.
  */
-export function helperOptions(instance: string | undefined, io: { input: Readable; output: Writable }): Parameters<typeof runHelper>[0] {
+export function helperOptions(
+  instance: string | undefined,
+  io: { input: Readable; output: Writable; signal: AbortSignal },
+): Parameters<typeof runHelper>[0] {
   const system = realSystem();
   const log = (line: string) => console.error(`[aethera-helper] ${line}`);
   return {
@@ -98,11 +101,13 @@ export function helperOptions(instance: string | undefined, io: { input: Readabl
         currentVersion: RUNNER_VERSION,
         updateDir: UPDATE_DIR,
         binPath: RUNNER_BIN,
+        ownExe: OWN_EXE,
         publicKeyPem: RELEASE_PUBLIC_KEY_PEM,
         arch: releaseArch(process.arch),
         system,
         sessionMarker: path.join(DEFAULT_STATE_DIR, SESSION_OK_FILE),
         resultDir: HELPER_STATE_DIR,
+        signal: io.signal,
         log,
       }),
     updateCloudnet: (r) =>
@@ -130,7 +135,8 @@ async function cloudnetUpdate(signal: AbortSignal, log: (line: string) => void):
     helperDir: HELPER_STATE_DIR,
     installed: installedCloudnet,
     saveVersion: (version) => saveCloudnetVersion(CLOUDNET_CONFIG_PATH, version),
-    system: cloudnetUpdateSystem(config.cloudnetDir),
+    // This very program also for CloudNet's user, when another took its name meanwhile.
+    system: cloudnetUpdateSystem(config.cloudnetDir, OWN_EXE),
     rest: localRest({
       baseUrl: config.restUrl,
       credentials: async () => loadRestCredentials(DEFAULT_STATE_DIR, (await lstat(DEFAULT_STATE_DIR)).uid),
@@ -193,19 +199,32 @@ async function updateCloudnetByHand(version: string): Promise<CloudnetUpdateResu
  * Ends the helper after HELPER_RUNTIME_MAX_MS, as its unit's RuntimeMaxSec
  * would, unless its request is an update: the unit's limit is an update's
  * (300 s), while the port book's lock and the runner's queue count on every
- * other helper being gone after 90 s.
+ * other helper being gone after 90 s. An update is also not ended by SIGTERM
+ * (a reboot, the unit's limit): `signal` tells it, and it goes back to the
+ * runner before within the unit's TimeoutStopSec.
  */
-export function limitHelper(exit: (code: number) => void): { request: (r: HelperRequest) => void; end: () => void } {
+export function limitHelper(exit: (code: number) => void): {
+  request: (r: HelperRequest) => void;
+  signal: AbortSignal;
+  end: () => void;
+} {
+  const stop = new AbortController();
+  const onStop = () => stop.abort();
   const timer = setTimeout(() => {
     console.error(`[aethera-helper] Not done within ${HELPER_RUNTIME_MAX_MS / 1000} s: ended.`);
     exit(1);
   }, HELPER_RUNTIME_MAX_MS);
-  const end = () => clearTimeout(timer);
   return {
     request: (r) => {
-      if (r.verb === "update") end();
+      if (r.verb !== "update") return;
+      clearTimeout(timer);
+      process.on("SIGTERM", onStop);
     },
-    end,
+    signal: stop.signal,
+    end: () => {
+      clearTimeout(timer);
+      process.off("SIGTERM", onStop);
+    },
   };
 }
 
@@ -248,8 +267,11 @@ export async function runCloudnet(options: {
       const installed = async () => (await loadCloudnetConfig(options.configPath)).cloudnetVersion;
       const updateDir = path.join(dir, UPDATE_FOLDER);
       // A download a stop cut short, or that the helper took for this runner.
-      await clearUpdate(updateDir).catch(() => {});
-      await clearUpdate(path.join(dir, CLOUDNET_FOLDER)).catch(() => {});
+      for (const folder of [updateDir, path.join(dir, CLOUDNET_FOLDER)]) {
+        await clearUpdate(folder).catch((err) =>
+          setup.log(`The folder of the last update could not be removed (${folder}): ${err instanceof Error ? err.message : String(err)}`),
+        );
+      }
       const relay = new RestRelay({ baseUrl: config.restUrl, credentials: () => loadRestCredentials(dir) });
       const handlers = createCloudnetHandlers({
         config,
@@ -335,7 +357,8 @@ export async function main(args: string[]): Promise<number> {
     // As root, for one connection to the helper's socket (stdin and stdout).
     const limit = limitHelper((code) => process.exit(code));
     try {
-      await runHelper({ ...helperOptions(rest[0], { input: process.stdin, output: process.stdout }), onRequest: limit.request });
+      const io = { input: process.stdin, output: process.stdout, signal: limit.signal };
+      await runHelper({ ...helperOptions(rest[0], io), onRequest: limit.request });
     } finally {
       limit.end();
     }

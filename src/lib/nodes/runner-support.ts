@@ -1,4 +1,5 @@
 import { PROTOCOL, PROTOCOL_MIN, type NodeRole } from "@/host/protocol/messages";
+import { compareVersions } from "@/host/protocol/semver";
 import { APP_VERSION } from "@/lib/version";
 import { runnerImage } from "./setup";
 
@@ -21,11 +22,14 @@ import { runnerImage } from "./setup";
  * status, and the pages say why and show the way out.
  *
  * A CloudNet runner has no image: the protocol rules are the same, and it is
- * current when its version is the panel's, otherwise it has an update
- * waiting, to the version the panel pins (node-update.service.ts).
+ * current when its version is the panel's, and has an update waiting below
+ * it, to the version the panel pins (node-update.service.ts). Above it, it is
+ *
+ *   newer     served, without an update: a CloudNet runner only ever takes a
+ *             newer version than its own
  */
 
-export type RunnerSupport = "current" | "update" | "too-old" | "too-new";
+export type RunnerSupport = "current" | "update" | "newer" | "too-old" | "too-new";
 
 export interface RunnerFacts {
   /** The version the runner says; null when it gave none the panel can read. */
@@ -67,7 +71,12 @@ export function imageDigest(reference: string | null | undefined): string | null
 export function runnerSupport(runner: RunnerFacts, panel: PanelFacts): RunnerSupport {
   if (runner.protocol < PROTOCOL_MIN) return "too-old";
   if (runner.protocol > PROTOCOL) return "too-new";
-  if (runner.role === "cloudnet") return runner.version === panel.version ? "current" : "update";
+  if (runner.role === "cloudnet") {
+    if (runner.version === panel.version) return "current";
+    // Only against a panel that knows its version (line).
+    const ahead = runner.version && line(panel.version) ? compareVersions(runner.version, panel.version) : null;
+    return ahead !== null && ahead > 0 ? "newer" : "update";
+  }
 
   let update = false;
   const r = line(runner.version);
@@ -89,7 +98,7 @@ export function runnerSupport(runner: RunnerFacts, panel: PanelFacts): RunnerSup
 }
 
 export function isServed(support: RunnerSupport): boolean {
-  return support === "current" || support === "update";
+  return support === "current" || support === "update" || support === "newer";
 }
 
 /** The panel itself: its version and its runner image. */
