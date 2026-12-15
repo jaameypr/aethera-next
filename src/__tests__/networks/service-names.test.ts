@@ -54,6 +54,7 @@ describe("the tabs of a service", () => {
 
   it("are those that are ready, and a rotating one never has a tab of kept files", () => {
     const ready = SERVICE_TABS.filter((tab) => tab.ready);
+    expect(ready.map((tab) => tab.id)).toEqual(expect.arrayContaining(["console", "logs"]));
     expect(visibleServiceTabs(networkPermissionsOf("manager"), true)).toEqual(ready.map((tab) => tab.id));
     expect(visibleServiceTabs(networkPermissionsOf("manager"), false)).toEqual(
       ready.filter((tab) => !tab.staticOnly).map((tab) => tab.id),

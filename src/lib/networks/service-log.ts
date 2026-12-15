@@ -2,7 +2,7 @@ import "server-only";
 
 import { HttpError, INTERNAL_ERROR, INTERNAL_ERROR_TEXT } from "@/lib/api/errors";
 import { ProjectLogModel, type ProjectLogAction } from "@/lib/db/models/project-log";
-import { assertNetworkPermission, type NetworkAccess } from "./network-access";
+import { assertStillHolding, type NetworkAccess } from "./network-access";
 import { logNetworkAction } from "./network-log";
 import { nodeOfNetwork } from "./network-nodes";
 import type { NetworkPermission } from "./permissions";
@@ -45,9 +45,9 @@ export async function markEntry(entry: string, details: Record<string, unknown>)
 }
 
 /**
- * Throws unless the actor still has the permission in this very network (its
- * key may be another's by now), and the node is still in it: asked from the
- * records again, as the route looked before CloudNet was asked.
+ * Throws unless the actor still has the permission in this network, and the
+ * node is still in it: asked from the records again, as the route looked
+ * before CloudNet was asked.
  */
 export async function assertStillAllowed(
   access: NetworkAccess,
@@ -55,9 +55,7 @@ export async function assertStillAllowed(
   permission: NetworkPermission,
   nodeId: string,
 ): Promise<void> {
-  const now = await assertNetworkPermission(access.key, actorId, permission);
-  if (now.id !== access.id) throw new HttpError(404, "Network not found", "NETWORK_NOT_FOUND");
-  await nodeOfNetwork(now, nodeId);
+  await nodeOfNetwork(await assertStillHolding(access.id, actorId, permission), nodeId);
 }
 
 /** Failures after which CloudNet certainly did nothing: the runner, or CloudNet's login, refused it, or there is no such service. */

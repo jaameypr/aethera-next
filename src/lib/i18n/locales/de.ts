@@ -3044,6 +3044,9 @@ export const de = {
     console: {
       log: "Ausgabe von {name}",
       command: "Befehl für {name}",
+      send: "Befehl senden",
+      unknown:
+        "CloudNet hat nicht rechtzeitig geantwortet, darum weiß niemand, ob {name} den Befehl bekommen hat. Schau dir die Ausgabe an, bevor du ihn noch einmal schickst.",
       placeholder: "Befehl eingeben, z. B. list",
       stopped: "Er muss laufen, um einen Befehl anzunehmen",
       away: "Gerade nicht verfügbar",
@@ -3076,6 +3079,7 @@ export const de = {
       notStarted: "CloudNet hat ihn nicht gestartet: Gerade nimmt ihn kein Node.",
       noRestart: "CloudNet löscht diesen Service, wenn er stoppt, und kann ihn darum nicht neu starten. Stoppe ihn stattdessen.",
       nodeOffline: "Der Node ist nicht verbunden, darum ist nichts passiert.",
+      unreachable: "Der Node oder CloudNet darauf antwortet gerade nicht. Versuch es gleich noch einmal.",
       cloudnetAway: "CloudNet auf dem Node antwortet nicht.",
       cloudnet: "CloudNet hat mit einem Fehler geantwortet. Schau dir den Zustand an, bevor du es noch einmal versuchst.",
       runnerTooOld: "Der Runner dieses Nodes kann das noch nicht. Aktualisiere ihn unter Admin → Nodes.",

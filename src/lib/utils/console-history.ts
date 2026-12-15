@@ -1,6 +1,6 @@
 /**
- * The commands a user gave a network's node console (#57), for the arrow
- * keys of that console.
+ * The commands a user gave a network's node console (#57) or the console of
+ * one of its services (#59), for the arrow keys of that console.
  *
  * In the tab's own storage: it goes with the tab, and two tabs do not write
  * over each other's. Its name has the user in it, so nobody else is shown
@@ -24,7 +24,7 @@ function withStorage<T>(run: (storage: Storage) => T, otherwise: T): T {
   }
 }
 
-/** The oldest first. */
+/** The oldest first. `networkKey` names the console: `<network>/<service>` for a service's. */
 export function readConsoleHistory(userId: string, networkKey: string): string[] {
   return withStorage((storage) => {
     const kept: unknown = JSON.parse(storage.getItem(keyOf(userId, networkKey)) ?? "[]");

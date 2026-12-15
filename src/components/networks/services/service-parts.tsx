@@ -4,6 +4,7 @@ import { useLocale } from "@/context/locale-context";
 import { cn } from "@/lib/utils";
 import type { ServiceView } from "@/lib/networks/service-types";
 import type { ServicePhase } from "@/lib/networks/state-types";
+import { networkErrorText } from "../error-text";
 
 /** How often a page asks for the services' state (ms). */
 export const SERVICE_POLL_MS = 4000;
@@ -56,22 +57,18 @@ export function playersText(service: Pick<ServiceView, "players" | "maxPlayers">
 export function StateNotice({
   stale,
   problem,
-  read,
   failed,
 }: {
   stale: boolean;
   problem: string | null;
-  /** It was read at least once: there is something to be old. */
-  read: boolean;
   /** The panel itself did not answer the last question. */
   failed: boolean;
 }) {
   const { t } = useLocale();
-  const key = failed ? "panelAway" : problem !== null || stale ? (read ? "stale" : "unread") : null;
-  if (!key) return null;
+  if (!failed && !stale && problem === null) return null;
   return (
     <p role="status" className="text-sm text-warning">
-      {t(`networkServices.${key}`)}
+      {failed ? t("networkServices.panelAway") : networkErrorText({ code: problem }, t, t("networkServices.stale"))}
     </p>
   );
 }

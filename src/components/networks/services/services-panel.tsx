@@ -50,7 +50,7 @@ export function NetworkServicesPanel({ networkKey, canChange }: { networkKey: st
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">{t("networkServices.subtitle")}</p>
-      <StateNotice stale={data.stale} problem={data.problem} read={data.readAt !== null} failed={failed} />
+      <StateNotice stale={data.stale} problem={data.problem} failed={failed} />
       {data.bridge === false && <p className="text-sm text-muted-foreground">{t("networkServices.noBridge")}</p>}
 
       {data.services.length === 0 && data.readAt !== null && (

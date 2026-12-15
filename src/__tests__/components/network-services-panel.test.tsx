@@ -122,7 +122,7 @@ describe("the Services tab", () => {
   it("offers nothing while the state is old or the node is away, and says the state is old", async () => {
     routes[LIST] = list([view()], { stale: true, problem: "HOST_UNREACHABLE" });
     render(<NetworkServicesPanel networkKey="hub" canChange />);
-    await screen.findByText("CloudNet does not answer. This is the last that was known.");
+    await screen.findByText("No node of this network is connected to the panel right now.");
     expect(button("Stop Lobby-1").disabled).toBe(true);
     cleanup();
     routes[LIST] = list([view({ node: { id: "n1", name: "cn1", connected: false } })]);

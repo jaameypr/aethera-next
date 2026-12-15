@@ -16,7 +16,7 @@ const CODE_KEYS: Readonly<Record<string, string>> = {
   SERVICE_NOT_STARTED: "networkServices.errors.notStarted",
   SERVICE_NO_RESTART: "networkServices.errors.noRestart",
   NODE_OFFLINE: "networkServices.errors.nodeOffline",
-  HOST_UNREACHABLE: "networkServices.errors.nodeOffline",
+  HOST_UNREACHABLE: "networkServices.errors.unreachable",
   CLOUDNET_UNREACHABLE: "networkServices.errors.cloudnetAway",
   CLOUDNET_ANSWER: "networkServices.errors.cloudnet",
   RUNNER_TOO_OLD: "networkServices.errors.runnerTooOld",

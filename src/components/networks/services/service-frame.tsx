@@ -66,9 +66,7 @@ export function ServiceFrame({
   const service = data?.service ?? null;
   const rotating = service !== null && !service.static;
 
-  useEffect(() => {
-    if (rotating && run === null) setRun(service.uniqueId);
-  }, [rotating, run, service]);
+  if (rotating && run === null) setRun(service.uniqueId);
 
   // Not in the network any more, or it was deleted: nothing here to show.
   const left = refused?.status === 404 && refused.code === "NETWORK_NOT_FOUND";
@@ -167,7 +165,7 @@ export function ServiceFrame({
           )}
         </div>
 
-        <StateNotice stale={data.stale} problem={data.problem} read={data.readAt !== null} failed={failed} />
+        <StateNotice stale={data.stale} problem={data.problem} failed={failed} />
         {nodeAway && !stale && (
           <p role="status" className="text-sm text-warning">
             {t("networkServices.nodeAway", { node: service.node?.name ?? "" })}

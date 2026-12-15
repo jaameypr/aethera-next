@@ -63,6 +63,9 @@ const EXPECTED: Record<string, Record<string, Row>> = {
   "[key]/services/[name]/log/route.ts": {
     GET: { permission: "network.console" },
   },
+  "[key]/services/[name]/stream/route.ts": {
+    GET: { permission: "network.console" },
+  },
   "[key]/state/route.ts": {
     GET: { permission: "network.view" },
   },
@@ -92,6 +95,8 @@ const IMPORTERS: Record<string, string[]> = {
   "src/app/(app)/networks/[key]/members/page.tsx": ["page-guard"],
   "src/app/(app)/networks/[key]/nodes/page.tsx": ["page-guard"],
   "src/app/(app)/networks/[key]/page.tsx": ["page-guard", "tabs"],
+  "src/app/(app)/networks/[key]/services/[name]/console/page.tsx": ["page-guard"],
+  "src/app/(app)/networks/[key]/services/[name]/logs/page.tsx": ["page-guard"],
   "src/app/(app)/networks/[key]/services/[name]/layout.tsx": ["page-guard", "service-names"],
   "src/app/(app)/networks/[key]/services/[name]/page.tsx": ["page-guard", "service-names", "service-tabs"],
   "src/app/(app)/networks/[key]/services/page.tsx": ["page-guard"],
@@ -105,6 +110,8 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/network-tabs.tsx": ["tabs"],
   "src/components/networks/network-wizard.tsx": ["keys"],
   "src/components/networks/services/service-actions.tsx": ["service-changes", "service-names", "service-types"],
+  "src/components/networks/services/service-console.tsx": ["console-text", "service-names"],
+  "src/components/networks/services/service-logs.tsx": ["service-names"],
   "src/components/networks/services/service-frame.tsx": ["permissions", "service-names", "service-tabs", "service-types"],
   "src/components/networks/services/service-parts.tsx": ["service-types", "state-types"],
   "src/components/networks/services/services-panel.tsx": ["service-names", "service-types"],
