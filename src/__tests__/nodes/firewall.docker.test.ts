@@ -4,7 +4,21 @@ import mongoose from "mongoose";
 import path from "node:path";
 import { FIREWALL_DIR, PORTS_FILE, STATUS_FILE } from "@/host/rules/firewall";
 import type { ContainerSpec, Host, ServerRef } from "@/host/types";
-import { CA_FILE, NODE1, PANEL_PORT, docker, exec, execAsync, machine, removeMachine, up, type Harness, type Run } from "./harness/harness";
+import {
+  CA_FILE,
+  DEBIAN_IMAGE,
+  NODE1,
+  PANEL_PORT,
+  UBUNTU_IMAGE,
+  docker,
+  exec,
+  execAsync,
+  machine,
+  removeMachine,
+  up,
+  type Harness,
+  type Run,
+} from "./harness/harness";
 import { TestPanel, runnerRoutes } from "./harness/test-panel";
 
 // Aethera's firewall on Debian 12 and Ubuntu 24.04 stand-ins that boot
@@ -29,8 +43,8 @@ import { TestPanel, runnerRoutes } from "./harness/test-panel";
 
 const ENABLED = process.env.NODES_TEST_FIREWALL === "1";
 
-const FW_DEBIAN = { name: "nodes-test-fw-debian", image: "debian:bookworm-slim", ip: "172.31.250.24", volume: "nodes-test-fw-debian-docker" };
-const FW_UBUNTU = { name: "nodes-test-fw-ubuntu", image: "ubuntu:24.04", ip: "172.31.250.25", volume: "nodes-test-fw-ubuntu-docker" };
+const FW_DEBIAN = { name: "nodes-test-fw-debian", image: DEBIAN_IMAGE, ip: "172.31.250.24", volume: "nodes-test-fw-debian-docker" };
+const FW_UBUNTU = { name: "nodes-test-fw-ubuntu", image: UBUNTU_IMAGE, ip: "172.31.250.25", volume: "nodes-test-fw-ubuntu-docker" };
 
 /** The runner's folder for the firewall, in the default data directory. */
 const SHARED = `/home/.aethera/run/${FIREWALL_DIR}`;

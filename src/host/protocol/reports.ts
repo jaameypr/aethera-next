@@ -13,6 +13,9 @@ import { isPlainName } from "../paths";
  *   boot-missing   such a server has no container to start: the panel builds one
  *   boot-failed    starting it failed
  *   crash-stopped  a server crashed `count` times in a row and was stopped
+ *   clean-stopped  a server was stopped from inside it (a /stop in the game),
+ *                  and the runner kept it stopped as the panel would have:
+ *                  Docker's restart policy had started it again (protocol 5)
  */
 
 export const REPORT_ITEMS_MAX = 200;
@@ -43,7 +46,8 @@ export type AloneItem =
       oom: boolean;
       /** The first crash of the row. */
       firstAt: number;
-    });
+    })
+  | (Base & { type: "clean-stopped"; server: AloneServer; containerId: string });
 
 function serverOf(value: unknown): AloneServer {
   const o = object(value, ["projectKey", "identifier"]);
@@ -69,7 +73,8 @@ export function parseAloneItem(value: unknown): AloneItem {
       return { ...base(o), type };
     }
     case "boot-started":
-    case "boot-failed": {
+    case "boot-failed":
+    case "clean-stopped": {
       const o = object(value, ["id", "type", "at", "server", "containerId"]);
       return { ...base(o), type, server: serverOf(o.server), containerId: containerId(o.containerId) };
     }

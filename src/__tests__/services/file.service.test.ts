@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import os from "node:os";
@@ -218,6 +218,67 @@ describe("reading and writing a server's files", () => {
     const server = await seedServer({});
 
     await expect(svc.deleteFile(server.id, "nothing.txt")).resolves.toBeUndefined();
+  });
+
+  // Refused by the panel itself, with a code the Files tab says in its
+  // user's words, before any host is asked: a node's runner of before would
+  // remove the whole folder.
+  it.each([".", "", "world/..", "./", "world/../."])(
+    "never deletes the server's folder itself, named %j",
+    async (itself) => {
+      const server = await seedServer({ "a.txt": "a", "world/level.dat": "w" });
+
+      const refused = await svc.deleteFile(server.id, itself).then(
+        () => null,
+        (err: unknown) => err as { statusCode?: unknown; code?: unknown; message?: unknown },
+      );
+      expect(refused?.statusCode).toBe(400);
+      expect(refused?.code).toBe("SERVER_FOLDER_ITSELF");
+      expect(String(refused?.message)).toMatch(/server's folder itself cannot be removed/);
+
+      expect(await server.content("a.txt")).toBe("a");
+      expect(await server.content("world/level.dat")).toBe("w");
+    },
+  );
+});
+
+describe("a remove through a folder above the server's own", () => {
+  // Decided by the panel as the host decides it, before any host is asked:
+  // a node's runner of before (protocol 2 to 4) resolves "../<folder>" to
+  // the server's folder itself and removes it whole. The URL's encoded
+  // forms are as Next hands them over, decoded.
+  const forms = (folder: string) => [
+    `../${folder}`,
+    `a/../../${folder}`,
+    `world/../../${folder}/`,
+    `./../${folder}`,
+    `..\\${folder}`,
+    decodeURIComponent(`..%2F${folder}`),
+    decodeURIComponent(`..%5C${folder}`),
+    decodeURIComponent(`a%2F..%2F..%2F${folder}`),
+    "a/../a.txt",
+    "/a.txt",
+    "../..",
+  ];
+
+  it("is refused for every form, and no host is asked", async () => {
+    const server = await seedServer({ "a.txt": "a", "world/level.dat": "w" });
+    const { getLocalHost } = await import("@/lib/hosts");
+    const removing = vi.spyOn(getLocalHost().files, "remove");
+    try {
+      for (const filepath of forms(path.basename(server.dir))) {
+        const refused = await svc.deleteFile(server.id, filepath).then(
+          () => null,
+          (err: unknown) => err as { statusCode?: unknown; code?: unknown },
+        );
+        expect(refused, filepath).toMatchObject({ statusCode: 400, code: "OUTSIDE_SERVER_DIR" });
+      }
+      expect(removing).not.toHaveBeenCalled();
+    } finally {
+      removing.mockRestore();
+    }
+    expect(await server.content("a.txt")).toBe("a");
+    expect(await server.content("world/level.dat")).toBe("w");
   });
 });
 

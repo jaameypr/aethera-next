@@ -277,6 +277,52 @@ describe("when the panel starts", () => {
   });
 });
 
+describe("a server without its folder key (Admin → System)", () => {
+  // A move puts a server on its new host without the key when another
+  // server holds that key (a key that does not fit its own server: data
+  // that is not as it should be). The database then keeps no other server
+  // from the name; the next start of the panel puts both keys right.
+  it("is listed with the server that holds its key, until the next start gives it its key", async () => {
+    const moved = await stored("p", "x", { host: "node-1" });
+    await stored("q", "y", { folderKey: "node-1:p-x" });
+    await stored("acme", "smp", { folderKey: "local:acme-smp" });
+
+    expect(await folders.serversWithoutFolderKey()).toEqual([
+      {
+        host: "node-1",
+        folder: "p-x",
+        server: expect.objectContaining({ id: moved, projectKey: "p", identifier: "x" }),
+        heldBy: { projectKey: "q", identifier: "y" },
+      },
+    ]);
+
+    await folders.assignFolderKeys();
+    expect(await keyOf(moved)).toBe("node-1:p-x");
+    expect(await folders.serversWithoutFolderKey()).toEqual([]);
+  });
+
+  it("is not listed again when it shares its folder name: those are listed as shared", async () => {
+    await stored("a", "b-c");
+    await stored("a-b", "c");
+
+    expect(await folders.serversWithoutFolderKey()).toEqual([]);
+    expect(await folders.sharedFolderNames()).toHaveLength(1);
+  });
+
+  it("is listed without a holder when no other server holds its key", async () => {
+    const left = await stored("p", "z", { status: "running" });
+
+    expect(await folders.serversWithoutFolderKey()).toEqual([
+      {
+        host: "local",
+        folder: "p-z",
+        server: expect.objectContaining({ id: left, projectKey: "p", identifier: "z", running: true }),
+        heldBy: null,
+      },
+    ]);
+  });
+});
+
 describe("a server the panel creates", () => {
   it("carries its folder key", async () => {
     const res = await create("acme", "smp");

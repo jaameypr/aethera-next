@@ -248,7 +248,7 @@ export function AllBackupsList({ backups: initial, currentUserId }: { backups: B
                     variant="ghost"
                     size="icon"
                     disabled={held}
-                    onClick={() => downloadBackup(backup._id, backup.filename, t("servers.backups.downloadFailed"))}
+                    onClick={() => downloadBackup(backup._id, backup.filename, t)}
                     title={t("servers.backups.downloadTitle")}
                   >
                     <Download className="h-4 w-4" />

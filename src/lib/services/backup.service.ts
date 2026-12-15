@@ -42,6 +42,7 @@ import {
   restoreSource,
 } from "@/lib/services/backup-copy";
 import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
+import { followedDownload } from "@/lib/services/backup-download-outcome";
 import { assertBackupNotMoving } from "@/lib/services/server-move-gate";
 
 // The archives are on a host: in its backup directory, made from and unpacked
@@ -430,14 +431,23 @@ export async function checkBackupDownload(backupId: string, userId: string): Pro
  * A backup's archive to download, from the first place the panel can read
  * it. Its bytes are checked as they stream: an archive that is not the one
  * that was made ends with an error, never as a whole download (backup-copy).
+ * With the page's `ticket`, how it ended is kept for the page to ask
+ * (backup-download-outcome): the browser shows a download that broke off as
+ * failed, the page would not.
  */
 export async function openBackupDownload(
   backupId: string,
   userId: string,
+  ticket?: string,
 ): Promise<{ stream: ReadableStream<Uint8Array>; size: number; filename: string }> {
   const { backup, place } = await downloadable(backupId);
   const opened = await hostFor(place).backups.open(place.location, { userId });
-  return { stream: checkedArchive(opened.stream, backup.sha256), size: opened.size, filename: backup.filename };
+  const checked = checkedArchive(opened.stream, backup.sha256);
+  return {
+    stream: ticket ? followedDownload(checked, userId, ticket) : checked,
+    size: opened.size,
+    filename: backup.filename,
+  };
 }
 
 export async function publishBackup(

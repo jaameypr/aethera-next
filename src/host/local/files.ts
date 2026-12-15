@@ -19,6 +19,7 @@ import {
 import { assertServerRef, resolveInside } from "../paths";
 import { FILE_TREE_MAX_BYTES, FILE_TREE_MAX_ENTRIES, TEXT_FILE_MAX_BYTES } from "../limits";
 import { HostError } from "../errors";
+import { SERVER_FOLDER_ITSELF, SERVER_FOLDER_ITSELF_TEXT } from "../rules/server-folder";
 import type { FileNode, HostFiles, ServerRef } from "../types";
 
 /**
@@ -271,6 +272,11 @@ export function createLocalFiles(deps: LocalHostDeps): HostFiles {
 
     async remove(server, filePath) {
       const { dir, segments } = await locate(server, filePath);
+      // "", "." or "config/.." name the server's folder itself: a remove of
+      // it would take the whole server, its world included, with it.
+      if (segments.length === 0) {
+        throw new HostError("REFUSED", SERVER_FOLDER_ITSELF_TEXT, { reason: SERVER_FOLDER_ITSELF });
+      }
 
       // A link is removed as the link it is, and nothing behind one is
       // removed. Removing what is gone is fine.

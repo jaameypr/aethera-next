@@ -2,7 +2,7 @@ import "server-only";
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import path from "node:path";
-import mongoose from "mongoose";
+import mongoose, { type HydratedDocument } from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { InstalledModuleModel } from "@/lib/db/models/installed-module";
 import { BackupModel, type IBackup, type BackupComponent } from "@/lib/db/models/backup";
@@ -11,6 +11,7 @@ import { ServerModel } from "@/lib/db/models/server";
 import { createBackup as createSyncBackup, assertBackupQuota } from "@/lib/services/backup.service";
 import { uploadBackupToShare, isPaperviewReady } from "@/lib/services/paperview.service";
 import {
+  LOCAL_HOST_ID,
   backupLocation,
   hostFor,
   isLocalHost,
@@ -24,18 +25,19 @@ import {
 import { logAction } from "@/lib/services/project.service";
 import { dispatchBackupJob } from "@/lib/workers/backup-runner";
 import { claimRestore, releaseRestore } from "@/lib/services/server-restore";
-import { badRequest, conflict, unauthorized } from "@/lib/api/errors";
+import { HttpError, badRequest, conflict, unauthorized } from "@/lib/api/errors";
 import { assertHostReachable } from "@/lib/nodes/server-guards";
 import {
   assertRestorable,
   checkedArchive,
-  checksumOf,
+  checkedPieces,
   holdRestoreCopy,
   needsCopy,
   readInOrder,
   restoreSource,
 } from "@/lib/services/backup-copy";
 import { isInsideDir } from "@/lib/utils/backup-paths";
+import { SHARE_RUNNING, SHARE_RUNNING_CODE } from "@/lib/utils/backup-share";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { issueMinecraftSaveOff, issueMinecraftSaveOn } from "@/lib/services/minecraft-saves";
 import { assertNotMoving } from "@/lib/services/server-move-gate";
@@ -381,8 +383,10 @@ export async function completeAsyncBackup(
     backup.saveOffIssued = false;
   }
 
-  // The module says no checksum: it is worked out from the archive here.
-  if (backup.status === "completed") await keepModuleChecksum(backup);
+  // The module says no checksum: it is worked out from the archive here, in
+  // the background. The module's token is spent: an answer that waited for a
+  // large archive would come too late for it, and its retry be refused.
+  if (backup.status === "completed") void keepChecksum(backup);
 
   const server = await ServerModel.findById(backup.serverId);
   if (server) {
@@ -414,22 +418,86 @@ export async function completeAsyncBackup(
 }
 
 /**
- * Keeps the checksum of an archive the async-backups module made, worked out
- * on this machine through its host after the module reported it. One that
- * cannot be worked out leaves the backup without one (and is logged).
+ * Keeps the checksum of a completed archive on this machine that has none (an
+ * async-backups module's, one of before), worked out through its host. Only
+ * on the record as it was read: one whose file changed meanwhile, or that got
+ * a checksum, is left as it is. One that cannot be worked out stays without
+ * one: that is said once and marked on its record, and the next start of the
+ * panel tries again. Never throws.
  */
-async function keepModuleChecksum(backup: IBackup): Promise<void> {
-  let location: string;
+async function keepChecksum(backup: Pick<IBackup, "_id" | "path" | "checksumMissedAt">): Promise<boolean> {
+  let sha256: string;
   try {
-    location = backupLocation(backup);
-  } catch {
-    console.warn(`[backup-strategy] Backup ${backup._id}: its file is not in the backup folder; no checksum is kept`);
-    return;
+    let location: string;
+    try {
+      location = backupLocation(backup);
+    } catch {
+      throw new Error("its file is not in the backup folder");
+    }
+    sha256 = (await hostFor({ host: null }).transfer.checksumArchive(location)).sha256;
+  } catch (err) {
+    await missedChecksum(backup, err);
+    return false;
   }
-  const sha256 = await checksumOf({ location });
-  if (!sha256) return;
-  await BackupModel.updateOne({ _id: backup._id, path: backup.path }, { $set: { sha256 } });
-  backup.sha256 = sha256;
+  try {
+    const kept = await BackupModel.updateOne(
+      { _id: backup._id, path: backup.path, status: "completed", sha256: { $exists: false } },
+      { $set: { sha256 }, $unset: { checksumMissedAt: 1 } },
+    );
+    return kept.modifiedCount === 1;
+  } catch (err) {
+    console.warn(`[backup-strategy] The checksum of backup ${backup._id} could not be kept:`, err);
+    return false;
+  }
+}
+
+/** Says once that the checksum of a backup could not be worked out, and marks its record so. */
+async function missedChecksum(backup: Pick<IBackup, "_id" | "checksumMissedAt">, err: unknown): Promise<void> {
+  if (backup.checksumMissedAt) return;
+  console.warn(
+    `[backup-strategy] Could not work out the checksum of backup ${backup._id}; it is kept without one (tried again at each start, not said again):`,
+    err instanceof Error ? err.message : String(err),
+  );
+  await BackupModel.updateOne({ _id: backup._id }, { $set: { checksumMissedAt: new Date() } }).catch(() => {});
+}
+
+/**
+ * The startup pass over archives without a checksum: after each archive it
+ * waits as long as that one took, and at least `pauseMs`, so it reads a disk
+ * at most half the time, beside the servers that run on it.
+ */
+export const checksumPass = { pauseMs: 1_000 };
+
+/**
+ * Works out the checksum of each completed backup on this machine that has
+ * none, one after the other, with a pause after each (checksumPass): those
+ * v1.3.0 completed at its first start (the v1.2 worker made them), those of
+ * before checksums, and an async-backups module's whose checksum the panel
+ * stopped in. From then on each is checked as one made with a checksum is.
+ * Called in the background when the panel starts; a backup on a node is that
+ * node's runner's, and not asked for.
+ */
+export async function keepMissingChecksums(): Promise<void> {
+  await connectDB();
+  const backups = await BackupModel.find({
+    status: "completed",
+    sha256: { $exists: false },
+    host: { $in: [null, LOCAL_HOST_ID] },
+    path: { $type: "string" },
+  })
+    .select("_id path checksumMissedAt")
+    .lean<Pick<IBackup, "_id" | "path" | "checksumMissedAt">[]>();
+  let kept = 0;
+  for (const [i, backup] of backups.entries()) {
+    const started = Date.now();
+    if (await keepChecksum(backup)) kept++;
+    if (i < backups.length - 1) {
+      await new Promise((resolve) => setTimeout(resolve, Math.max(checksumPass.pauseMs, Date.now() - started)));
+    }
+  }
+  if (backups.length > 0) {
+    console.log(`[backup-strategy] Worked out the checksum of ${kept} of ${backups.length} backup(s) that had none`);
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -449,11 +517,37 @@ export async function shareBackup(
   if (backup.status !== "completed") throw new Error("Backup is not completed");
   if (backup.shareUrl && !force) throw new Error("Backup already shared");
 
+  // One share of a backup at a time: each reads its whole archive, and one
+  // sent again while another runs would only read it once more.
+  const key = String(backup._id);
+  if (sharingNow().has(key)) throw new HttpError(409, SHARE_RUNNING, SHARE_RUNNING_CODE);
+  sharingNow().add(key);
+  try {
+    return await shareNow(backup, userId);
+  } finally {
+    sharingNow().delete(key);
+  }
+}
+
+declare global {
+  var aetheraSharingBackups: Set<string> | undefined;
+}
+
+/** The ids of the backups being shared now. */
+const sharingNow = () => (globalThis.aetheraSharingBackups ??= new Set<string>());
+
+async function shareNow(backup: HydratedDocument<IBackup>, userId: string | undefined): Promise<IBackup> {
   const ready = await isPaperviewReady();
   if (!ready) throw new Error("Paperview is not available");
 
-  // The archive is read from the first place the panel can reach: on this
-  // machine piece by piece, from a node as one stream, in order.
+  // The archive is read once, from the first place the panel can reach, and
+  // checked as it is read, as a download is: on this machine piece by piece,
+  // from a node as one stream, which takes one of the user's transfer slots
+  // there before the node reads a byte, for as long as it sends. The piece
+  // that ends an archive that is not the one that was made is never sent,
+  // and Paperview is not asked to make a share of what was. (The pieces it
+  // has by then stay in its folder of unfinished uploads: it takes no
+  // removal of one.)
   const place = readablePlace(backup);
   const host = hostFor(place);
   let size: number | null;
@@ -461,10 +555,9 @@ export async function shareBackup(
   let done = async () => {};
   if (isLocalHost(place)) {
     size = await host.backups.size(place.location);
-    read = (offset, length) => host.backups.read(place.location, offset, length);
+    read = checkedPieces((offset, length) => host.backups.read(place.location, offset, length), size ?? 0, backup.sha256);
   } else {
     const opened = await host.backups.open(place.location, userId !== undefined ? { userId } : undefined);
-    // Checked as it comes: a node's archive that is not the one that was made is not shared.
     const reader = readInOrder(checkedArchive(opened.stream, backup.sha256));
     size = opened.size;
     read = reader.read;

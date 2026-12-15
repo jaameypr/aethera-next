@@ -78,7 +78,9 @@ export { ProtocolError };
  * answer or a message changes so that the other side must know of it. A
  * runner says its own when it opens a session; one that says none is from
  * before there was a number, protocol 1. Protocol 5: a runner has a role
- * (servers or CloudNet), names it at enrollment, and the CloudNet orders.
+ * (servers or CloudNet), names it at enrollment, and the CloudNet orders;
+ * serverDir.ensure names the folder it moved aside, and a report may say
+ * that a server stopped from inside it was kept stopped (clean-stopped).
  */
 export const PROTOCOL = 5;
 /**
@@ -922,7 +924,8 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "containers.followMetrics": nothing,
   "stream.stop": nothing,
   "ports.check": parsePortCheck,
-  "serverDir.ensure": nothing,
+  // Where a folder a deleted server left went; a runner of before says nothing.
+  "serverDir.ensure": (value) => (value == null ? { movedAside: null } : parsePlacedFolder(value)),
   "serverDir.size": parseSize,
   "textFiles.read": parseTextFileRead,
   "textFiles.write": parseTextFileWrite,
