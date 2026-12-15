@@ -19,6 +19,9 @@ export function saysPortInUse(text: string): boolean {
  */
 export const PORT_IN_USE_STATUS = "Port already in use";
 
+/** The code of a refused start of a server one of whose ports another server of its host reserves. */
+export const PORT_RESERVED = "PORT_RESERVED";
+
 /** What a port of the host is published over. The same number over TCP and over UDP are two ports. */
 export type PortProtocol = "tcp" | "udp";
 

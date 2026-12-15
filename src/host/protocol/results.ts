@@ -428,6 +428,22 @@ export function parseBackupProgress(value: unknown, printable: (text: string) =>
 /** The text of one progress line from a runner, at most. */
 export const BACKUP_PROGRESS_MESSAGE_MAX = 200;
 
+/** A job's progress as a runner sends it: what parseBackupProgress takes, whatever the job said. */
+export function sentProgress(p: BackupProgress): BackupProgress {
+  const percent = Number.isFinite(p.percent) ? Math.min(Math.max(p.percent, 0), 100) : 0;
+  return { percent, message: String(p.message).slice(0, BACKUP_PROGRESS_MESSAGE_MAX) };
+}
+
+/** How far a restore is that a runner still runs (null: it said nothing yet); null when none runs into the server. */
+export function parseRestoreProgress(
+  value: unknown,
+  printable: (text: string) => string,
+): { progress: BackupProgress | null } | null {
+  if (value === null) return null;
+  const o = object(value, ["progress"]);
+  return { progress: o.progress === null ? null : parseBackupProgress(o.progress, printable) };
+}
+
 // ---------------------------------------------------------------------------
 // A server's folder on its way between hosts
 // ---------------------------------------------------------------------------

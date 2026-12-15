@@ -1367,8 +1367,12 @@ export const de = {
     restoreOnNode: {
       title: "In diesen Server wird auf {node} ein Backup wiederhergestellt (seit {since}).",
       desc: "Das Panel hat die Wiederherstellung aus den Augen verloren: Der Node war weg, oder das Panel wurde währenddessen neu gestartet. Sie läuft dort vielleicht weiter. Du kannst den Server starten, sobald der Node sagt, dass sie fertig ist.",
-      lastSeen: "Zuletzt gesehen: {percent} % {message} ({at}). Mehr von ihrem Fortschritt zeigt das Panel erst, wenn sie fertig ist.",
-      noneSeen: "Das Panel hat keinen Fortschritt von ihr gesehen. Es zeigt keinen, bis sie fertig ist.",
+      descLive: "Das Panel hatte die Wiederherstellung kurz aus den Augen verloren: Der Node war weg, oder das Panel wurde währenddessen neu gestartet. Der Node macht damit weiter. Du kannst den Server starten, sobald sie fertig ist.",
+      progressLabel: "Fortschritt der Wiederherstellung",
+      now: "Jetzt: {percent} % {message}",
+      noneYet: "Der Node hat noch keinen Fortschritt von ihr gemeldet.",
+      lastSeen: "Zuletzt gesehen: {percent} % {message} ({at}). Wie weit sie jetzt ist, sagt der Node nicht.",
+      noneSeen: "Das Panel hat keinen Fortschritt von ihr gesehen, und der Node sagt nicht, wie weit sie ist.",
     },
 
     hosts: {
@@ -1672,6 +1676,12 @@ export const de = {
         "Der Container dieses Servers wurde mit Umgebungsvariablen gebaut, die das Panel nicht mehr erlaubt; über sie könnte darin Code als root laufen. Der nächste Neustart oder Start baut ihn ohne sie neu.",
       autopauseHardened:
         "Dieser Server startet nicht: Auf seinem Host ist die Server-Härtung an, und die Autopause des Images (ENABLE_AUTOPAUSE) funktioniert damit nicht. Entferne ENABLE_AUTOPAUSE aus seinen Umgebungsvariablen und starte ihn dann.",
+      portsTaken:
+        "Dieser Server startet nicht: Ein anderer Server auf seinem Host hat seinen Port reserviert ({ports}). Gib einem der beiden einen anderen Port und starte ihn dann.",
+      portsTakenRunning:
+        "Dieser Server läuft, startet aber nicht wieder: Ein anderer Server auf seinem Host hat seinen Port reserviert ({ports}). Gib einem der beiden vor seinem nächsten Start einen anderen Port.",
+      portReserved:
+        "Dieser Server startet nicht: Ein anderer Server auf seinem Host hat einen seiner Ports reserviert. Gib einem der beiden einen anderen Port und starte ihn dann.",
       proxyKindUnknown:
         "Dieser Server startet nicht: Das Panel kann nicht erkennen, welche Software er nutzt, und in seinem Ordner kann noch mehr als ein PROXY-Schalter früherer Loader an sein. Schalte diese Schalter im Ordner des Servers aus (der PROXY-Eintrag in seiner Paper-, Fabric- oder NeoForge-Konfiguration) oder mach ihn zu einem Server eines Typs, den das Panel kennt (Vanilla, Spigot, Paper, Purpur, Fabric, Quilt, Forge oder NeoForge, kein Pack, dessen Loader es nicht lesen kann), und starte ihn dann.",
       autopauseHardenedRunning:
@@ -1703,6 +1713,7 @@ export const de = {
       fieldImage: "Image",
       alreadyRunning: "Server läuft bereits",
       mustBeRunning: "Server muss laufen",
+      portsTakenHeldBack: "Gib ihm zuerst einen anderen Port: Ein anderer Server hat seinen Port reserviert.",
       autopauseHeldBack: "Entferne zuerst ENABLE_AUTOPAUSE: Auf seinem Host ist die Server-Härtung an.",
       streaming: "Streaming…",
       reconnecting: "Verbindung wird wiederhergestellt…",
@@ -2831,6 +2842,8 @@ export const de = {
     worldUnknown: "Der Ordner des Servers hat zu viele Einträge, um zu erkennen, ob er schon eine Welt hat.",
     roomUnknown: "Der freie Platz auf der Platte des Servers konnte nicht ermittelt werden. Versuche es später erneut.",
     noDiskRoom: "Auf der Platte des Panels ist nicht genug Platz für diesen Upload.",
+    nodeNoDiskRoom: "Auf der Platte des Nodes, auf dem der Server liegt, ist nicht genug Platz für diesen Upload.",
+    diskFull: "Die Platte ist voll. Mach etwas Platz frei und versuche es erneut.",
     promised: "Deine laufenden Uploads sind zusammen schon so groß, wie ein Upload sein darf. Warte, bis einer fertig ist.",
     zipEntries: "Die Zip enthält mehr als 200.000 Einträge.",
     zipNames: "Die Namen der Dateien in der Zip sind zusammen zu lang.",

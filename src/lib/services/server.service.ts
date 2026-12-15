@@ -68,11 +68,14 @@ import {
   hostIdOf,
   isPortKeyTaken,
   keyedAs,
+  keysForChange,
   keysOn,
+  portsTakenFrom,
   portTakenRefusal,
+  reserveForStart,
   serverChanged,
 } from "@/lib/services/port-reservations";
-import { portKey, PORT_IN_USE_STATUS, publishedPorts, saysPortInUse } from "@/host/rules/ports";
+import { portKey, PORT_IN_USE_STATUS, PORT_RESERVED, publishedPorts, saysPortInUse } from "@/host/rules/ports";
 import {
   assertServerNamesFree,
   assertStillOn,
@@ -619,7 +622,7 @@ export async function updateServer(
   // The record's reservations, changed in the same write as its ports, and
   // only on the record as it was read: a change of its ports, its route or
   // its host meanwhile is refused rather than given the wrong keys.
-  const reserve = touchesPorts ? { portKeys: keysOn(server.host, after) } : {};
+  const reserve = touchesPorts ? { portKeys: await keysForChange(server, after) } : {};
   const asRead = touchesPorts ? { ...keyedAs(server), move: null } : {};
 
   // A container runs with the configuration it was created from, whatever is
@@ -807,6 +810,12 @@ function notifyDiscord(
   void sendServerEventToDiscordModule(server._id.toString(), event, server.name, details);
 }
 
+/** What the record of a server says of a start that failed: a port it could not have is said as the page says it, not in Docker's words. */
+function startFailure(err: unknown): string {
+  const text = errorText(err, "deploy failed");
+  return errorCode(err) === PORT_RESERVED || saysPortInUse(text) ? PORT_IN_USE_STATUS : text;
+}
+
 /** Runs the Docker part of an operation without making the caller wait. */
 function runInBackground(
   label: string,
@@ -985,6 +994,8 @@ async function _executeStartServer(
   await applyPropertiesBeforeStart(server);
 
   try {
+    // Looked at before the claim already (assertStartAllowed), but for a move's own start.
+    await reserveForStart(serverId);
     server = await readyRoutedStart(server);
     if (!containerId || !(await startExistingContainer(server, containerId))) {
       const result = await deployContainer(server);
@@ -997,15 +1008,14 @@ async function _executeStartServer(
       console.warn(`[server] The node of ${serverId} went away during a start; it stays starting until the node is back`);
       throw err;
     }
-    // Docker could not publish the port: something took it since the server
-    // was given it. Said as the page says it, not in Docker's words.
+    // Docker could not publish the port: something took it since the server was given it.
     const portInUse = saysPortInUse(errorText(err, ""));
     const failed = await ServerModel.updateOne(
       { _id: serverId, status: "starting" },
       {
         $set: {
           status: "error",
-          containerStatus: portInUse ? PORT_IN_USE_STATUS : errorText(err, "deploy failed"),
+          containerStatus: startFailure(err),
         },
       },
     );
@@ -1364,10 +1374,11 @@ async function _executeVersionUpdateAndStart(
     //    reached by name is made ready as on every start (its PROXY mod
     //    follows the new version).
     await applyPropertiesBeforeStart(fresh);
+    await reserveForStart(serverId);
     fresh = await readyRoutedStart(fresh);
     result = await deployContainer(fresh);
   } catch (err) {
-    await fail(errorText(err, "deploy failed"));
+    await fail(startFailure(err));
     throw err;
   }
 
@@ -1738,6 +1749,11 @@ export interface ServerStatusInfo {
    */
   autopauseRefused: boolean;
   /**
+   * Ports of its own that another server of its host reserves: it is not
+   * started until one of the two has another one. Absent when there are none.
+   */
+  portsTaken?: number[];
+  /**
    * Its host hardens its servers' containers, and its container runs, made
    * before (no hardened label): Docker's own restarts start it as it is, the
    * panel's next start or restart makes it anew, hardened. False for a
@@ -1781,6 +1797,7 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
   const server = await ServerModel.findById(serverId).lean<IServer>();
   if (!server || !observed) throw new Error("Server not found");
   const hardens = (await hostHardens(server.host)) === true;
+  const portsTaken = await portsTakenFrom(server);
 
   const startedAt =
     observed.kind === "present" && observed.running && observed.startedAt
@@ -1829,6 +1846,7 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
       !!server.containerId &&
       observed.labels[HARDENED_LABEL] !== "true",
     autopauseRefused: hardens && serverEnablesAutopause(server),
+    ...(portsTaken.length > 0 ? { portsTaken } : {}),
     scheduledRestart: restartPlanInfo(server.scheduledRestart),
     hostReachable: isHostReachable(server),
     ...(server.route && server.status === "running" && routerIsDown(server.host ?? LOCAL_HOST_ID)

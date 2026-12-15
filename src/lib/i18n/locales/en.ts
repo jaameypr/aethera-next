@@ -1358,8 +1358,12 @@ export const en = {
     restoreOnNode: {
       title: "A backup is being restored into this server on {node} (since {since}).",
       desc: "The panel lost sight of the restore: the node was away, or the panel restarted during it. It may go on there. The server can be started once the node says the restore has ended.",
-      lastSeen: "Last seen: {percent}% {message} ({at}). The panel shows no more of its progress until it has ended.",
-      noneSeen: "The panel saw no progress of it. It shows none until the restore has ended.",
+      descLive: "The panel lost sight of the restore for a while: the node was away, or the panel restarted during it. The node goes on with it. The server can be started once the restore has ended.",
+      progressLabel: "Restore progress",
+      now: "Now: {percent}% {message}",
+      noneYet: "The node has said no progress of it yet.",
+      lastSeen: "Last seen: {percent}% {message} ({at}). The node does not say how far it is now.",
+      noneSeen: "The panel saw no progress of it, and the node does not say how far it is.",
     },
 
     hosts: {
@@ -1662,6 +1666,12 @@ export const en = {
         "This server's container was made with environment variables the panel no longer allows; through them, code could run as root in it. Its next restart or start builds it anew without them.",
       autopauseHardened:
         "This server does not start: server hardening is on for its host, and the image's autopause (ENABLE_AUTOPAUSE) does not work with it. Remove ENABLE_AUTOPAUSE from its environment variables, then start it.",
+      portsTaken:
+        "This server does not start: another server on its host reserves its port ({ports}). Give one of the two another port, then start it.",
+      portsTakenRunning:
+        "This server runs, but it does not start again: another server on its host reserves its port ({ports}). Give one of the two another port before its next start.",
+      portReserved:
+        "This server does not start: another server on its host reserves a port of it. Give one of the two another port, then start it.",
       proxyKindUnknown:
         "This server does not start: the panel cannot tell which software it runs, and its folder may still have more than one PROXY switch on from earlier loaders. Turn those switches off in the server's folder (the PROXY entry in its Paper, Fabric or NeoForge configuration), or make it a server of a type the panel knows (Vanilla, Spigot, Paper, Purpur, Fabric, Quilt, Forge or NeoForge, not a pack whose loader it cannot read), then start it.",
       autopauseHardenedRunning:
@@ -1693,6 +1703,7 @@ export const en = {
       fieldImage: "Image",
       alreadyRunning: "Server is already running",
       mustBeRunning: "Server must be running",
+      portsTakenHeldBack: "Give it another port first: another server reserves its port.",
       autopauseHeldBack: "Remove ENABLE_AUTOPAUSE first: server hardening is on for its host.",
       streaming: "Streaming…",
       reconnecting: "Reconnecting…",
@@ -2814,6 +2825,8 @@ export const en = {
     worldUnknown: "The server's folder holds too many entries to tell whether it already has a world.",
     roomUnknown: "The free space on the server's disk could not be determined. Try again later.",
     noDiskRoom: "There is not enough free space on the panel's disk for this upload.",
+    nodeNoDiskRoom: "There is not enough free space on the disk of the server's node for this upload.",
+    diskFull: "The disk is full. Free up some space and try again.",
     promised: "Your uploads under way already add up to as much as one upload may hold. Wait until one has finished.",
     zipEntries: "The zip holds more than 200,000 entries.",
     zipNames: "The names of the files in the zip are too long altogether.",

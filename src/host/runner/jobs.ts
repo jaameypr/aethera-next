@@ -1,5 +1,6 @@
 import { HostError } from "../errors";
-import type { Host, ServerRef } from "../types";
+import { sentProgress } from "../protocol/results";
+import type { BackupProgress, Host, ServerRef } from "../types";
 
 /**
  * The backup jobs a runner has under way, by server: a restore writes into
@@ -7,7 +8,8 @@ import type { Host, ServerRef } from "../types";
  * creates, deploys or starts that server's container on this node, whoever
  * asks (the panel's order, the runner's own start after a boot or a crash).
  * A job goes on when the panel cannot be reached; the panel asks which run
- * (`backups.running`) before it gives a server free again.
+ * (`backups.running`) before it gives a server free again, and how far a
+ * restore is (`backups.progress`) once it lost sight of it.
  */
 
 export const BEING_RESTORED = "A backup is being restored into this server on the node; it cannot be started until the restore has ended";
@@ -17,6 +19,8 @@ type Kind = "restore" | "create";
 interface Running {
   kind: Kind;
   serverId: string;
+  /** The last the job said of how far it is. */
+  progress?: BackupProgress;
 }
 
 const keyOf = (projectKey: string, identifier: string) => `${projectKey}\u0000${identifier}`;
@@ -42,6 +46,22 @@ export class RunningJobs {
     const key = keyOf(projectKey, identifier);
     for (const job of this.running.values()) if (job.kind === "restore" && job.key === key) return true;
     return false;
+  }
+
+  /** How far the job of this kind is that runs for a server, as it says now. */
+  noteProgress(kind: Kind, server: unknown, progress: BackupProgress): void {
+    const serverId = (server as Partial<ServerRef> | null)?.id;
+    for (const job of this.running.values()) {
+      if (job.kind === kind && job.serverId === serverId) job.progress = sentProgress(progress);
+    }
+  }
+
+  /** How far the restore into a server is (null: it said nothing yet); null when none runs. */
+  restoreProgress(serverId: string): { progress: BackupProgress | null } | null {
+    for (const job of this.running.values()) {
+      if (job.kind === "restore" && job.serverId === serverId) return { progress: job.progress ?? null };
+    }
+    return null;
   }
 
   /** The ids of the servers a job runs for, by kind. */
@@ -94,7 +114,16 @@ export function trackJobs(host: Host, jobs: RunningJobs): Host {
       runJob: (job, sink) => {
         const kind: Kind | null = job?.type === "backup:restore" ? "restore" : job?.type === "backup:create" ? "create" : null;
         if (!kind) return b.runJob(job, sink);
-        return during(kind, (job as { server?: unknown }).server, () => b.runJob(job, sink));
+        const server = (job as { server?: unknown }).server;
+        return during(kind, server, () =>
+          b.runJob(job, {
+            ...sink,
+            onProgress: (progress) => {
+              jobs.noteProgress(kind, server, progress);
+              sink?.onProgress?.(progress);
+            },
+          }),
+        );
       },
     },
   };

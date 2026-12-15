@@ -354,6 +354,10 @@ describe("the claims of restores, conversions and downloads", () => {
       await expect(
         assertInodesFor(dir, 10, "for the test", undefined, undefined, free(before + 50 + 10 + 1024 - 1)),
       ).rejects.toMatchObject({ code: "REFUSED", reason: "NO_DISK_ROOM" });
+      // The figures go with the refusal for a log (a node's reach the panel's), and nothing that shows or stores it has them.
+      const full = await assertInodesFor(dir, 10, "for the test", undefined, undefined, free(before + 5)).catch((e) => e);
+      expect(full.room).toEqual({ unit: "inodes", needed: 10 + 1024, free: before + 5, promised: before + 50 });
+      expect(JSON.stringify(full)).not.toContain("inodes");
       // Shrunk as it unpacks.
       await restore.resize(0, 20);
       expect((await inodesPromisedOn(dir)) - before).toBe(20);

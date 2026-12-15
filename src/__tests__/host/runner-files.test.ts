@@ -20,6 +20,8 @@ let counter = 0;
 /** What the panel has for the runner to fetch, and what the runner sent it, by transfer id. */
 const fromPanel = new Map<string, Uint8Array>();
 const toPanel = new Map<string, { bytes: Uint8Array; size?: number }>();
+/** What arrives for the runner piece by piece, as a test makes it, by transfer id. */
+const arrivals = new Map<string, ReadableStream<Uint8Array>>();
 const received: { id: string; maxBytes: number; size?: number }[] = [];
 
 async function bytesOf(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
@@ -37,6 +39,8 @@ async function bytesOf(stream: ReadableStream<Uint8Array>): Promise<Buffer> {
 const transfers: RunnerTransfersApi = {
   receive(id, options) {
     received.push({ id, maxBytes: options.maxBytes, ...(options.size !== undefined ? { size: options.size } : {}) });
+    const arriving = arrivals.get(id);
+    if (arriving) return { stream: arriving, done: Promise.resolve({ bytes: 0, sha256: "" }) };
     const bytes = fromPanel.get(id);
     if (!bytes) throw new Error("No such transfer");
     const stream = new ReadableStream<Uint8Array>({
@@ -295,6 +299,87 @@ describe("add-on orders", () => {
     await handlers["addons.upload"]({ server: s.server, kind: "mods", filename: "c.jar", transfer: up });
     expect(received.at(-1)?.maxBytes).toBe(ADDON_MAX_BYTES);
     expect(ADDON_MAX_BYTES).toBeLessThan(256 * 1024 * 1024);
+  });
+
+  it("write an add-on as it arrives, never whole in memory, and give it its name once all of it is there", async () => {
+    const s = await seed({ "mods/big.jar": "the one before" });
+    const mods = path.join(s.dir, "mods");
+    const piece = 1024 * 1024;
+    const up = transferId();
+    let sent = 0;
+    let seenAtThird: { name: string; size: number }[] = [];
+    arrivals.set(
+      up,
+      new ReadableStream<Uint8Array>(
+        {
+          async pull(controller) {
+            if (sent === 4) return controller.close();
+            if (sent === 3) {
+              // Asked for the fourth piece: what came before it is on the disk already.
+              seenAtThird = await Promise.all(
+                (await readdir(mods)).map(async (name) => ({ name, size: (await stat(path.join(mods, name))).size })),
+              );
+            }
+            controller.enqueue(new Uint8Array(piece).fill(++sent));
+          },
+        },
+        { highWaterMark: 0 },
+      ),
+    );
+
+    const added = await handlers["addons.upload"]({ server: s.server, kind: "mods", filename: "big.jar", transfer: up, size: 4 * piece });
+
+    expect(added).toMatchObject({ name: "big", filename: "big.jar", size: 4 * piece, enabled: true });
+    expect(seenAtThird).toContainEqual({ name: "big.jar", size: "the one before".length });
+    const beside = seenAtThird.filter((f) => f.name !== "big.jar");
+    expect(beside).toHaveLength(1);
+    expect(beside[0].name).toMatch(/^\.aethera-.*\.tmp$/);
+    expect(beside[0].size).toBeGreaterThanOrEqual(piece);
+    expect(await readdir(mods)).toEqual(["big.jar"]);
+    expect((await readFile(path.join(mods, "big.jar"))).at(-1)).toBe(4);
+  });
+
+  it("leave nothing of an add-on that breaks off on its way: no part under its name, and the one before whole", async () => {
+    const s = await seed({ "mods/a.jar": "the one before" });
+    const breaking = () => {
+      let sent = 0;
+      return new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent++ < 2) controller.enqueue(new Uint8Array(1024 * 1024));
+          else controller.error(new Error("The panel cannot be reached"));
+        },
+      });
+    };
+    for (const filename of ["a.jar", "new.jar"]) {
+      const up = transferId();
+      arrivals.set(up, breaking());
+      await expect(
+        handlers["addons.upload"]({ server: s.server, kind: "mods", filename, transfer: up }),
+      ).rejects.toThrow("The panel cannot be reached");
+    }
+    expect(await readdir(path.join(s.dir, "mods"))).toEqual(["a.jar"]);
+    expect(await readFile(path.join(s.dir, "mods", "a.jar"), "utf-8")).toBe("the one before");
+  });
+
+  it("stop an add-on at the most one may hold while it arrives, and keep nothing of it", async () => {
+    const s = await seed();
+    const up = transferId();
+    const part = new Uint8Array(16 * 1024 * 1024);
+    let sent = 0;
+    arrivals.set(
+      up,
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          if (sent > ADDON_MAX_BYTES) return controller.close();
+          sent += part.byteLength;
+          controller.enqueue(part);
+        },
+      }),
+    );
+    await expect(
+      handlers["addons.upload"]({ server: s.server, kind: "mods", filename: "huge.jar", transfer: up }),
+    ).rejects.toMatchObject({ code: "TOO_LARGE", limit: ADDON_MAX_BYTES });
+    expect(await readdir(path.join(s.dir, "mods")).catch(() => [])).toEqual([]);
   });
 
   it.each([

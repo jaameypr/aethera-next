@@ -193,7 +193,9 @@ export class RunnerTransfers {
             total += piece.bytes.byteLength;
             if (total > maxBytes) {
               // An upload's hand-over to this node ends here: its refusal names the limit as a size.
-              throw new HostError("TOO_LARGE", `The panel sends more than ${sizeText(maxBytes)}, which is more than may be taken`);
+              throw new HostError("TOO_LARGE", `The panel sends more than ${sizeText(maxBytes)}, which is more than may be taken`, {
+                limit: maxBytes,
+              });
             }
             if (size !== undefined && total > size) throw new Error("The panel sends more than the order said");
             if (!piece.last && piece.bytes.byteLength === 0) throw new Error("The panel sent an empty piece that is not the last");
@@ -292,7 +294,7 @@ export class RunnerTransfers {
   private take(id: string): () => void {
     if (!TRANSFER_ID.test(id)) throw new HostError("REFUSED", "Not a transfer");
     if (this.open >= RUNNER_TRANSFERS_MAX) {
-      throw new HostError("REFUSED", "The node has too many transfers at once; try again shortly");
+      throw new HostError("REFUSED", "The node has too many transfers at once; try again shortly", { reason: "NODE_BUSY" });
     }
     this.open++;
     let released = false;
