@@ -397,7 +397,7 @@ describe.skipIf(!ENABLED)("two nodes of one network, and one of another", () => 
     await remove.removeFromNetwork(net.id, ids[B.name], admin, { wait: true });
     await until("draining", async () => (await shown()).nodes.some((n) => n.link === "draining"), MINUTE);
     expect(exec(B.name, "systemctl is-active cloudnet").out.trim()).toBe("active");
-    expect(await jobs.sayToJob(net.id, ids[B.name], "now")).toBe(true);
+    expect(await jobs.sayToJob(net.id, ids[B.name], "now", admin)).toBe(true);
     expect(await ended()).toMatchObject({ kind: "remove", state: "done", errorNodes: [] });
 
     expect(exec(B.name, "systemctl is-active cloudnet").out.trim()).not.toBe("active");

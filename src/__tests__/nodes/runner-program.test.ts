@@ -220,6 +220,26 @@ describe("enrolling", () => {
     }
   });
 
+  it("keeps nothing of an answer that is not signed with the key it names, as one changed on its way", async () => {
+    const { token } = await nodes.addNode("node-a", await nodeMaker(admin));
+    let given: Record<string, unknown> | undefined;
+    const changedBy = (change: Record<string, unknown>) =>
+      enrollment.enroll({
+        panelUrl: PANEL,
+        token,
+        stateDir,
+        fetch: async (input, init) => {
+          // The token is used once: each try gets the panel's one answer, changed.
+          given ??= (await (await routedFetch(input, init)).json()) as Record<string, unknown>;
+          return Response.json({ ...given, ...change });
+        },
+      });
+    for (const change of [{ panelPublicKey: generateKeyPair().publicKey }, { generation: 7 }, { nodeId: "65f0000000000000000000a1" }]) {
+      await expect(changedBy(change), Object.keys(change)[0]).rejects.toThrow(/not signed with its key/);
+    }
+    expect(await runnerState.loadState(stateDir)).toBeNull();
+  });
+
   it("refuses to enroll twice, and to enroll with a panel that is not https", async () => {
     await enrolled();
     const { token } = await nodes.addNode("node-b", await nodeMaker(admin));

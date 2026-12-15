@@ -82,7 +82,7 @@ describe("changing a network's cluster", () => {
     expect(calls.connectNode).toHaveBeenCalledWith(f.id, node, f.users.manager);
     expect(calls.setNodeEndpoint).toHaveBeenCalledWith(f.id, node, f.users.manager, { host: "198.51.100.1", port: 51821 });
     expect(calls.removeFromNetwork).toHaveBeenCalledWith(f.id, node, f.users.manager, { wait: true });
-    expect(calls.sayToJob.mock.calls).toEqual([[f.id, node, "now"], [f.id, node, "cancel"]]);
+    expect(calls.sayToJob.mock.calls).toEqual([[f.id, node, "now", f.users.manager], [f.id, node, "cancel", f.users.manager]]);
   });
 
   it("takes no node of another network, and no id that is none", async () => {

@@ -1,9 +1,10 @@
 import "server-only";
 
 import { connectDB } from "@/lib/db/connection";
-import { NetworkModel } from "@/lib/db/models/network";
+import { NetworkModel, type INetwork } from "@/lib/db/models/network";
 import { badRequest, OwnsNetworksError } from "@/lib/api/errors";
 import { objectIdOf } from "./ids";
+import { logNetworkAction } from "./network-log";
 
 /** The account's id; 400 for anything that is none, so that it is never taken for an account without networks. */
 function accountId(userId: string) {
@@ -30,16 +31,31 @@ export async function assertOwnsNoNetwork(userId: string): Promise<void> {
 }
 
 /**
- * Takes a deleted account out of every network it was a member of. A failure
- * is only logged: the account is gone already, and a member without an
- * account has no access (accountIsOpen).
+ * Takes a deleted account out of every network it was a member of, with an
+ * entry in each network's log of who deleted it. A failure is only logged:
+ * the account is gone already, and a member without an account has no access
+ * (accountIsOpen).
  */
-export async function leaveAllNetworks(userId: string): Promise<void> {
+export async function leaveAllNetworks(userId: string, username: string, actorId: string): Promise<void> {
   const uid = accountId(userId);
   try {
     await connectDB();
+    const left = await NetworkModel.find({ "members.userId": uid })
+      .select("key name members")
+      .lean<(Pick<INetwork, "key" | "name" | "members"> & { _id: object })[]>();
     await NetworkModel.updateMany({ "members.userId": uid }, { $pull: { members: { userId: uid } } });
+    for (const network of left) {
+      await logNetworkAction(network._id.toString(), "NETWORK_MEMBER_REMOVED", actorId, {
+        networkId: network._id.toString(),
+        networkKey: network.key,
+        networkName: network.name,
+        member: username,
+        memberId: uid.toString(),
+        role: network.members.find((m) => uid.equals(m.userId))?.role,
+        accountDeleted: true,
+      });
+    }
   } catch (err) {
-    console.warn("[networks] A deleted account could not be taken out of its networks:", err);
+    console.warn("[networks] A deleted account could not be taken out of its networks, or that could not be logged:", err);
   }
 }

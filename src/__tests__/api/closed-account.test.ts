@@ -69,7 +69,7 @@ afterEach(() => vi.useRealTimers());
 const CLOSED = [
   ["disabled", () => users.setEnabled(ID, false)],
   ["disabled by an edit", () => users.updateUser(ID, { enabled: false })],
-  ["deleted", () => users.deleteUser(ID)],
+  ["deleted", () => users.deleteUser(ID, ID)],
 ] as const;
 
 const tokenOf = async (userId: string) => (await jwt.signAccessToken(userId, [])).token;

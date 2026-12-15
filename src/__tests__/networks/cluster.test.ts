@@ -130,6 +130,8 @@ const log = async () =>
   (await mongoose.connection.db!.collection("projectlogs").find({ projectKey: `_network:${f.id}` }).sort({ _id: 1 }).toArray())
     .filter((entry) => entry.action !== "NETWORK_CREATED")
     .map((entry) => [entry.action, entry.details.result ?? "done", entry.details.nodeName]);
+const removals = () =>
+  mongoose.connection.db!.collection("projectlogs").find({ projectKey: `_network:${f.id}`, action: "NETWORK_NODE_REMOVED" }).sort({ _id: 1 }).toArray();
 /** The two do not see each other any more, as after a long cut between them. */
 const part = (a: Vm, b: Vm) => world.now.mend(a, b);
 /** The tab, asked now and not as it was a moment ago. */
@@ -496,11 +498,17 @@ describe("removing a node", () => {
     b.services = [{ task: "Lobby" }];
     const job = await leave(b, true, async () => {
       await draining();
-      expect(await jobs.sayToJob(f.id, b.id, "now")).toBe(true);
+      expect(await jobs.sayToJob(f.id, b.id, "now", f.users.owner)).toBe(true);
     });
     expect(job.state).toBe("done");
     expect(world.now.orders.some((o) => o.node === b.id && o.what === "stop")).toBe(true);
-    expect(await jobs.sayToJob(f.id, b.id, "now")).toBe(false);
+    expect(await jobs.sayToJob(f.id, b.id, "now", f.users.owner)).toBe(false);
+    // Who said it is in the log, beside who started the removal; what came too late is not.
+    expect((await removals()).map((entry) => [entry.details.result, entry.actor.toString()])).toEqual([
+      ["requested", actor],
+      ["now", f.users.owner],
+      [undefined, actor],
+    ]);
   });
 
   it.each([false, true])("keeps it after all when a person says so (its CloudNet ended itself meanwhile: %s)", async (ended) => {
@@ -509,13 +517,14 @@ describe("removing a node", () => {
     const job = await leave(b, true, async () => {
       await draining();
       if (ended) world.now.emptied(b);
-      await jobs.sayToJob(f.id, b.id, "cancel");
+      await jobs.sayToJob(f.id, b.id, "cancel", f.users.owner);
     });
     expect(job).toMatchObject({ state: "done", step: "cancelled" });
     expect((await nodeDoc(b)).cluster?.state).toBe("member");
     expect(b.run).toMatchObject({ drain: false });
     expect(a.run!.connected.has(b)).toBe(true);
     expect((await log()).at(-1)).toEqual(["NETWORK_NODE_REMOVED", "cancelled", "vm-b"]);
+    expect((await removals()).map((entry) => entry.actor.toString())).toEqual([actor, f.users.owner]);
   });
 
   it("can be taken back when it ended half way: the node is connected again", async () => {
@@ -955,7 +964,7 @@ describe("two networks", () => {
     ]) {
       await expect(tried()).rejects.toMatchObject({ statusCode: 404, code: "NODE_NOT_FOUND" });
     }
-    expect(await jobs.sayToJob(f.id, alien, "now")).toBe(false);
+    expect(await jobs.sayToJob(f.id, alien, "now", actor)).toBe(false);
     expect(world.now.orders).toHaveLength(asked);
 
     await remove.removeFromNetwork(f.id, own[f.id][1].id, actor, { wait: false });

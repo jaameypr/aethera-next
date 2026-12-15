@@ -554,6 +554,18 @@ export async function removeNode(
   );
   if (!removed) throw conflict("The node changed meanwhile");
   forgetNode(nodeId);
+  // An update is logged with its outcome, which nobody hears any more.
+  const { update } = removed;
+  if (update?.state === "running") {
+    await audit("NODE_UPDATED", update.by, {
+      nodeId,
+      nodeName: node.name,
+      result: "failed",
+      from: update.fromVersion ?? "",
+      ...(roleOf(node) === "cloudnet" ? { to: update.to } : { image: update.to }),
+      error: "The node was removed before the update ended",
+    });
+  }
   await audit("NODE_REMOVED", actorId, {
     nodeId,
     nodeName: node.name,

@@ -53,7 +53,8 @@ const CLOUDNET_UPDATE_RESULTS: Record<string, string> = { started: "STARTED", fa
 
 /**
  * A change of a network's cluster (#63), logged twice: when it was asked for,
- * and with what came of it minutes later (no result: it is done).
+ * and with what came of it minutes later (no result: it is done). A removal
+ * that waits may have another between them: somebody ended the wait ("now").
  */
 const CLUSTER_CHANGES = new Set([
   "NETWORK_NODE_CONNECTED",
@@ -62,7 +63,7 @@ const CLUSTER_CHANGES = new Set([
   "NETWORK_NODE_STANDALONE",
   "NETWORK_NODE_SHUT_OUT",
 ]);
-const CLUSTER_RESULTS: Record<string, string> = { requested: "REQUESTED", failed: "FAILED", cancelled: "CANCELLED" };
+const CLUSTER_RESULTS: Record<string, string> = { requested: "REQUESTED", failed: "FAILED", cancelled: "CANCELLED", now: "NOW" };
 
 /** A node console command that got a hint, or was refused, instead of being sent: its own label. */
 /** A player kick or send: its `outcome` says when it was refused (CloudNet did not do it), or nobody knows whether it was done. */
