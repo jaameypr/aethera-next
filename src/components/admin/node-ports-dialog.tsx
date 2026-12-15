@@ -72,9 +72,12 @@ export function portFailureText(body: Failure, t: TFunction, fallback: string): 
 export function NodePortsDialog({
   node,
   onClose,
+  portsUrl,
 }: {
   node: { id: string; name: string } | null;
   onClose: () => void;
+  /** Where the node's ports are asked and changed; the admin route of the node by default. */
+  portsUrl?: string;
 }) {
   const { t } = useLocale();
   const [list, setList] = useState<PortListView | null>(null);
@@ -84,6 +87,7 @@ export function NodePortsDialog({
   const [proto, setProto] = useState<Proto>("tcp");
   const [busy, setBusy] = useState<string | null>(null);
   const [checked, setChecked] = useState(false);
+  const url = node ? (portsUrl ?? `/api/nodes/${node.id}/ports`) : null;
 
   /**
    * Reads the list. After a change (`keepError`), a failure leaves the
@@ -91,10 +95,10 @@ export function NodePortsDialog({
    */
   const load = useCallback(
     async (keepError = false) => {
-      if (!node) return;
+      if (!url) return;
       setLoading(true);
       try {
-        const res = await fetch(`/api/nodes/${node.id}/ports`);
+        const res = await fetch(url);
         const body = (await res.json().catch(() => ({}))) as PortListView & Failure;
         if (!res.ok) {
           if (!keepError) setError(portFailureText(body, t, t("admin.nodes.ports.errors.load")));
@@ -107,7 +111,7 @@ export function NodePortsDialog({
         setLoading(false);
       }
     },
-    [node, t],
+    [url, t],
   );
 
   useEffect(() => {
@@ -126,11 +130,11 @@ export function NodePortsDialog({
 
   /** Opens or closes a port; on an unknown outcome shows what the node said when asked again. */
   const change = async (method: "POST" | "DELETE", spec: { port: number; proto: Proto }) => {
-    if (!node) return;
+    if (!url) return;
     setBusy(`${method} ${spec.port}/${spec.proto}`);
     setError(null);
     try {
-      const res = await fetch(`/api/nodes/${node.id}/ports`, {
+      const res = await fetch(url, {
         method,
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(spec),

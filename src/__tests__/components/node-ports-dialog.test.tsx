@@ -209,4 +209,16 @@ describe("the ports dialog", () => {
       expect(screen.getByText("Port changes for this node are still under way. Try again in a moment.")).toBeTruthy(),
     );
   });
+
+  it("asks a given url, and the admin url of the node without one", async () => {
+    routes["GET /x/ports"] = () => ({ status: 200, body: { opened: [], fixed: FIXED } });
+    const { unmount } = render(<NodePortsDialog node={NODE} portsUrl="/x/ports" onClose={() => {}} />);
+    await screen.findByRole("list");
+    expect(calls.map((c) => c.key)).toEqual(["GET /x/ports"]);
+    unmount();
+    calls.length = 0;
+    render(<NodePortsDialog node={NODE} onClose={() => {}} />);
+    await screen.findByRole("list");
+    expect(calls.map((c) => c.key)).toEqual([`GET ${URL_PORTS}`]);
+  });
 });
