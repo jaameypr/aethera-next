@@ -12,7 +12,7 @@ import { startForMove, stopForMove } from "@/lib/services/server.service";
 import { writesSettled } from "@/lib/services/server-move-gate";
 import { syncServerStatus } from "@/lib/docker/status-sync";
 import { archiveToCopy, passArchive, passFolder, sameArchive } from "@/lib/moves/pass-through";
-import { moveTiming, HOLDS_SLOT, moves, sleep } from "./state";
+import { copiedBytes, moveTiming, HOLDS_SLOT, moves, sleep } from "./state";
 import {
   MoveError,
   moveFailure,
@@ -182,7 +182,8 @@ async function planBackups(move: IServerMove): Promise<IMoveBackup[]> {
       fromPath: backup.path,
       toHost: move.to,
       toPath: recordPath(move.to, `${move.serverId.toString()}/${name}`),
-      size: backup.size,
+      // A record from before sizes were kept says 0 (or nothing): learned at its copy.
+      ...(typeof backup.size === "number" && backup.size > 0 ? { size: backup.size } : {}),
       copied: false,
     });
   }
@@ -238,12 +239,29 @@ export async function stepList(move: IServerMove): Promise<void> {
 
 // --- 4, 5: copy and compare ------------------------------------------------
 
+/**
+ * Counts what of a move's copy passes, from `start` bytes on, for its page
+ * (MoveView.copy). What the page shows never goes back: a copy that starts
+ * again from an earlier point shows what it had until it passes it.
+ */
+function counting(move: IServerMove, start: number): (bytes: number) => void {
+  const id = move._id.toString();
+  const copied = copiedBytes();
+  let now = start;
+  const show = () => copied.set(id, Math.max(copied.get(id) ?? 0, now));
+  show();
+  return (bytes) => {
+    now += bytes;
+    show();
+  };
+}
+
 export async function stepCopy(move: IServerMove): Promise<void> {
   const listing = move.listing!;
   const sent = await hostOf(move.from).transfer.sendServer(refOf(move), PANEL_WORK);
   // Read as it passes: what the target will say it got is not taken on its
   // word alone, and what the source sends must be what it listed.
-  const passing = passFolder(sent.stream);
+  const passing = passFolder(sent.stream, counting(move, 0));
   try {
     await hostOf(move.to).transfer.receiveServer(move._id.toString(), passing.stream, {
       expect: { entries: listing.files + listing.folders + listing.links, bytes: listing.bytes },
@@ -335,9 +353,13 @@ export async function stepBackups(move: IServerMove): Promise<void> {
     // Kept before the copy: a copy that arrived but was not marked can be
     // known by it later, and removed (removeCopies).
     await save(move, { [`backups.${i}.size`]: sum.size, [`backups.${i}.sha256`]: sum.sha256 });
+    // Known now (a record from before sizes were kept had none): the next ones count from it.
+    move.backups[i].size = sum.size;
     const opened = await source.backups.open(from, PANEL_WORK);
     // Hashed as it passes: the target's checksum alone is not taken on its word.
-    const passing = passArchive(opened.stream);
+    // Those before it are copied (one after another, in order).
+    const before = move.backups.slice(0, i).reduce((all, b) => all + (b.size ?? 0), 0);
+    const passing = passArchive(opened.stream, counting(move, (move.listing?.bytes ?? 0) + before));
     try {
       await target.backups.receive(to, passing.stream, { size: opened.size, by: PANEL_WORK });
     } catch (err) {

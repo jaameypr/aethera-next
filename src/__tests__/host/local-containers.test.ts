@@ -1126,14 +1126,17 @@ describe("the server's folder and the host itself", () => {
   it("creates, measures and removes the folder of the server it is given", async () => {
     const { host, storage } = setup();
 
-    await host.serverDir.ensure(SERVER);
+    expect(await host.serverDir.ensure(SERVER)).toEqual({ movedAside: null });
     expect(await host.serverDir.size(SERVER)).toBe(4096);
     await host.serverDir.remove(SERVER);
 
     // A new server's folder never takes over one of the older naming, nor one
     // a deleted server left (moved aside); the others ask whether the server
     // may use one.
-    expect(storage.ensureServerDir).toHaveBeenCalledWith("proj", "mc", undefined, { newServer: true });
+    expect(storage.ensureServerDir).toHaveBeenCalledWith("proj", "mc", undefined, {
+      newServer: true,
+      onMovedAside: expect.any(Function),
+    });
     expect(storage.getServerDirSize).toHaveBeenCalledWith("proj", "mc", expect.any(Function));
     expect(storage.deleteServerDir).toHaveBeenCalledWith("proj", "mc", expect.any(Function));
   });

@@ -108,6 +108,8 @@ afterAll(async () => {
 function defaultAnswer(type: string): unknown {
   if (type === "ports.check") return { status: "free" };
   if (type === "textFiles.read") return { status: "missing" };
+  // As the outbox reads a runner's answer: no folder of a deleted server was in the way.
+  if (type === "serverDir.ensure") return { movedAside: null };
   if (type === "node.capacity") return { memory: { total: 8e9, free: 4e9 }, cores: 4, disk: { data: { total: 1e11, free: 5e10 }, backup: null } };
   return null;
 }

@@ -195,6 +195,7 @@ async function runJobOnce(
           targetId,
           (percent) => progress({ percent: Math.floor(percent / 2), message: COPYING }),
           options.sha256,
+          restoredServerId(workerPayload),
         );
       } finally {
         options.copyDone?.();

@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { REGISTRY_ADDRESS, NETWORK, docker, exec, type Run } from "./harness";
+import { DIND_IMAGE, REGISTRY_ADDRESS, NETWORK, docker, exec, type Run } from "./harness";
 
 /**
  * Stand-ins for the two machines of a move of the panel (stage 7): the old
@@ -53,7 +53,7 @@ export function startVm(vm: Vm, log: (line: string) => void = console.log): void
       "run", "-d", "--name", vm.name, "--hostname", vm.name.replace("nodes-test-", ""), "--privileged",
       "--network", NETWORK, "--ip", vm.ip,
       "-v", `${vm.volume}:/var/lib/docker`,
-      "docker:dind",
+      DIND_IMAGE,
       "dockerd", "--host=unix:///var/run/docker.sock", `--insecure-registry=${REGISTRY_ADDRESS}`,
     ]),
     vm.name,

@@ -728,3 +728,49 @@ describe("the wizard's check of the ports", () => {
     expect(screen.queryByText(/already in use/i)).toBeNull();
   });
 });
+
+describe("a folder a deleted server left under the new server's name", () => {
+  // The host moved it aside and the new server starts empty: the one who
+  // creates it is told where the files went, in both wizards and on a claim.
+  const ASIDE = ".orphaned-proj-survival-2026-12-15T10-00-00-000Z";
+  const wizards = [
+    ["the page's wizard", () => <CreateServerWizard projectKey="proj" />, "createServerAction"],
+    ["the dialog's wizard", () => <BlueprintWizard projectKey="proj" open onOpenChange={vi.fn()} />, "createServerAction"],
+    [
+      "a claimed blueprint",
+      () => <BlueprintWizard projectKey="proj" open onOpenChange={vi.fn()} blueprintId="65f000000000000000000b01" />,
+      "initializeBlueprintAction",
+    ],
+  ] as const;
+
+  it.each(wizards)("is named in %s once the server is made", async (_name, wizard, action) => {
+    actions[action].mockResolvedValue({ serverId: "s1", folderMovedAside: ASIDE });
+    render(wizard());
+    for (let i = 0; i < 6 && !screen.queryByRole("button", { name: "Create Server" }); i++) {
+      if (screen.queryByLabelText(/Server name/i)) {
+        fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
+      }
+      next();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Server created!"));
+    expect(toast.message).toHaveBeenCalledWith(
+      `A folder of a deleted server had this server's name on its host. It was moved aside to "${ASIDE}" and nothing was removed; the new server starts with an empty folder.`,
+      expect.objectContaining({ duration: expect.any(Number) }),
+    );
+  });
+
+  it("is not mentioned when there was none", async () => {
+    render(<CreateServerWizard projectKey="proj" />);
+    for (let i = 0; i < 6 && !screen.queryByRole("button", { name: "Create Server" }); i++) {
+      if (screen.queryByLabelText(/Server name/i)) {
+        fireEvent.change(screen.getByLabelText(/Server name/i), { target: { value: "Survival" } });
+      }
+      next();
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Create Server" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Server created!"));
+    expect(toast.message).not.toHaveBeenCalled();
+  });
+});

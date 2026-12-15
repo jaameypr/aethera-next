@@ -140,8 +140,18 @@ export const de = {
       },
       sharedFolders: "Server mit demselben Ordnernamen",
       sharedFoldersDesc:
-        "Diese Server eines Hosts haben denselben Ordnernamen, aus der Zeit, bevor das Panel das verhindert hat. Es wurde nichts umbenannt. Verschiebe oder lösche alle bis auf einen; ab seinem nächsten Start hält das Panel diesen Namen eindeutig.",
+        "Diese Server eines Hosts haben denselben Ordnernamen, aus der Zeit, bevor das Panel das verhindert hat. Sie nutzen also einen Ordner und eine Welt: Geschrieben hat sie der, der zuletzt lief. Es wurde nichts umbenannt.",
+      sharedFoldersKeep: "Stoppe sie alle und behalte dann den Server, dessen Welt der Ordner enthält.",
+      sharedFoldersOthers:
+        "Erstelle für jeden anderen einen neuen Server mit einem anderen Bezeichner, stelle dort eines seiner Backups wieder her, wenn du seine Welt brauchst, und lösche dann den alten. Das Löschen eines Servers entfernt seinen Eintrag, nicht den Ordner und nicht seine Backups. Ab seinem nächsten Start hält das Panel den Namen eindeutig.",
+      sharedFoldersNoMove:
+        "Verschiebe keinen von ihnen auf einen anderen Host: Die Verschiebung nimmt den Ordner mit, und die Server, die bleiben, verlieren ihre Welt.",
+      sharedFoldersRunning: "läuft gerade: nutzt den Ordner",
       sharedFoldersOn: "auf {host}",
+      keylessServers: "Server ohne ihren Ordnerschlüssel",
+      keylessServersDesc:
+        "Eine Verschiebung hat diese Server auf ihren Host gebracht, während ein anderer Server ihren Ordnerschlüssel hielt. Solange ein Server seinen Schlüssel nicht hat, hält das Panel keinen anderen Server von seinem Ordnernamen fern. Starte das Panel neu: Bei seinem Start bekommt jeder Server den Schlüssel, der zu ihm passt.",
+      keylessServersHeldBy: "Sein Schlüssel liegt bei {server}",
     },
     users: {
       title: "Benutzer",
@@ -392,7 +402,9 @@ export const de = {
       refresh: "Aktualisieren",
       localName: "Diese Maschine",
       localHint: "Hier läuft das Panel",
+      localOffHint: "Hier läuft das Panel, aber keine Server: Die laufen auf dem Node, der auf dieser Maschine läuft (AETHERA_LOCAL_HOST=off)",
       online: "Online",
+      switchedOff: "Abgeschaltet",
       offline: "Offline",
       pending: "Wartet auf Anmeldung",
       revoked: "Gesperrt",
@@ -532,6 +544,9 @@ export const de = {
         left: "Auf diesem Node: {servers} Server und {backups} Backups. Verschiebe sie zuerst (Host leeren) oder lass ihre Daten auf jener Maschine.",
         leaveData:
           "Ihre Daten auf jener Maschine lassen. Server und Backups bleiben im Panel, als auf einem entfernten Node markiert, und lassen sich hier nur noch löschen.",
+        restoreCopies:
+          "In seinem Backup-Ordner liegen unter restores/ vielleicht auch noch Kopien von Backups ({count}), die Wiederherstellungen dorthin gelegt haben und deren Entfernen das Panel nicht gesehen hat. Es sind keine eigenen Backups: Der Runner entfernt sie nach einem Tag, solange er läuft. Auf einer Maschine, deren Runner nicht mehr läuft, entfernst du sie von Hand, falls sie noch da sind:",
+        restoreCopyFor: "wiederhergestellt in {server}",
         removedToast: "Node {name} entfernt",
         removedTitle: "Node {name} wurde entfernt",
         uninstallDesc: "Um den Runner von der Maschine zu nehmen, führe dort einen dieser Befehle als root aus.",
@@ -674,6 +689,12 @@ export const de = {
         confirmedToast: "Bestätigt: Die Kopien auf {from} werden gelöscht",
         confirmedNote: "Bestätigt: Was umgezogen ist, bleibt auf {to}; die Kopien auf {from} werden gelöscht.",
         confirmFailed: "Der Lauf konnte nicht bestätigt werden",
+        portOffer: "Port {port} ist dort frei: Zieh ihn mit diesem Port um oder gib ihm einen anderen.",
+        portOfferNone: "Gib ihm dort einen anderen Port, um ihn damit umzuziehen.",
+        portLabel: "Port für {name} auf dem Ziel",
+        portMove: "Mit diesem Port umziehen",
+        portStarted: "{name} zieht mit Port {port} um",
+        portFailed: "Der Server konnte nicht mit diesem Port umgezogen werden",
         blockedSummary: "Noch konnte nicht alles bestätigt werden ({count}): siehe Liste.",
         blocked: {
           CLEANUP_PENDING: "Noch nicht bestätigt: Das Aufräumen seines Umzugs wartet noch auf einen Host.",
@@ -1145,6 +1166,13 @@ export const de = {
       notReachableTitle: "Nicht erreichbar: der Router von {host} läuft nicht.",
     },
 
+    restoreOnNode: {
+      title: "In diesen Server wird auf {node} ein Backup wiederhergestellt (seit {since}).",
+      desc: "Das Panel hat die Wiederherstellung aus den Augen verloren: Der Node war weg, oder das Panel wurde währenddessen neu gestartet. Sie läuft dort vielleicht weiter. Du kannst den Server starten, sobald der Node sagt, dass sie fertig ist.",
+      lastSeen: "Zuletzt gesehen: {percent} % {message} ({at}). Mehr von ihrem Fortschritt zeigt das Panel erst, wenn sie fertig ist.",
+      noneSeen: "Das Panel hat keinen Fortschritt von ihr gesehen. Es zeigt keinen, bis sie fertig ist.",
+    },
+
     hosts: {
       title: "Host",
       pickHint: "Wo der Server läuft: auf der Maschine dieses Panels oder auf einem Node, der für dieses Projekt offen ist.",
@@ -1303,6 +1331,28 @@ export const de = {
       givenUpLeft: "Bleibt auf {host}, bis ein Admin es von Hand entfernt:",
       givenUpFolder: "Ordner",
       givenUpArchive: "Backup",
+      copyProgress: "{done} von {total} kopiert ({percent} %)",
+      copyProgressLabel: "Fortschritt der Kopie",
+      copyProgressNoTotal: "{done} bisher kopiert",
+      giveUpWait: "Nicht mehr warten",
+      giveUpWaitTitle: "Nicht mehr auf das Aufräumen warten?",
+      giveUpWaitDesc:
+        "Das Aufräumen, das auf {hosts} wartet, wird aufgegeben. Was es dort beiseitegelegt oder entfernt hätte, bleibt, wo es ist, und wird hier aufgelistet: Ein Admin entfernt es von Hand, wenn es nicht gebraucht wird. Nichts wird gelöscht.",
+      giveUpWaitFailed: "Das Warten konnte nicht beendet werden",
+      waitGivenUpToast: "Es wird nicht mehr gewartet; was liegen blieb, ist aufgelistet",
+      waitGivenUpTitle: "Ein Admin wartet nicht mehr auf ein Aufräumen dieses Umzugs.",
+      waitGivenUpLeft: "Bleibt auf {host}, bis ein Admin es von Hand entfernt:",
+      waitGivenUpNothing: "Vom Umzug liegt auf {host} nichts Bekanntes mehr.",
+      targetBackupsTitle: "Auf {host} wurden Backups gemacht, während der Server dort lief. Sie bleiben dort, außer du verschiebst sie zurück.",
+      targetBackupsMoving: "Die auf {from} gemachten Backups werden zurück nach {to} verschoben …",
+      targetBackupsBack: "Zurück nach {host} verschieben",
+      targetBackupsKeep: "Auf {host} lassen",
+      targetBackupsDismiss: "Ausblenden",
+      targetBackupsFailed: "Einige Backups konnten nicht zurückverschoben werden, oder ihre alte Kopie blieb auf dem Ziel:",
+      targetBackupsFailedToast: "Die Entscheidung über die Backups ist fehlgeschlagen",
+      targetBackupsBackToast: "Die Backups werden zurück nach {host} verschoben",
+      targetBackupsKeptToast: "Die Backups bleiben auf {host}",
+      targetBackupsDismissedToast: "Ausgeblendet",
       reasons: {
         PANEL_RESTARTED: "Das Panel wurde während des Umzugs neu gestartet.",
         SERVER_GONE: "Der Server wurde gelöscht.",
@@ -1340,6 +1390,7 @@ export const de = {
         IDENTIFIER_TAKEN: "Auf dem Ziel-Host gibt es schon einen Server mit demselben Ordnernamen.",
         NOT_ENOUGH_DISK: "Auf dem Ziel-Host ist nicht genug Speicherplatz frei.",
         MOVE_SAME_HOST: "Der Server ist bereits auf diesem Host.",
+        NOT_ON_HOST: "Der Server ist nicht mehr auf diesem Host.",
         BACKUP_RUNNING: "Gerade wird ein Backup des Servers erstellt. Versuche es erneut, wenn es fertig ist.",
         SERVER_BUSY: "Der Server startet, stoppt oder wird gerade wiederhergestellt.",
         EMPTY_RUNNING: "Dieser Host wird bereits geleert.",
@@ -1356,6 +1407,11 @@ export const de = {
         ROUTE_NAME_INVALID: "Ein Name besteht aus 1 bis 63 Buchstaben, Ziffern oder Bindestrichen und beginnt und endet nicht mit einem Bindestrich.",
         AUTOPAUSE_HARDENED:
           "Der Ziel-Host härtet die Container seiner Server, und die Autopause des Images (ENABLE_AUTOPAUSE) funktioniert damit nicht. Entferne zuerst ENABLE_AUTOPAUSE aus den Umgebungsvariablen des Servers.",
+        EMPTY_ITEM_MOVING: "Ein Server des Laufs zieht gerade um. Bestätige den Lauf, wenn er fertig ist.",
+        EMPTY_NO_PORT_ITEM: "Der Lauf hat diesen Server nicht wegen seines Ports übersprungen, oder er zieht schon um.",
+        SERVER_DELETED: "Der Server wurde gelöscht.",
+        NO_PORT_NEEDED: "Der Server ist jetzt über seinen Namen erreichbar: Er braucht keinen eigenen Port.",
+        NO_TARGET_BACKUPS: "Gerade warten keine auf dem Ziel gemachten Backups auf eine Entscheidung, oder sie werden schon zurückverschoben.",
       },
     },
     tabs: {
@@ -1752,10 +1808,13 @@ export const de = {
       asyncLabel: "async",
       downloadTitle: "Herunterladen",
       downloadFailed: "Das Backup konnte nicht heruntergeladen werden",
+      downloadBroken: "Der Download des Backups ist fehlgeschlagen: {reason}. Die Datei, die dein Browser gespeichert hat, ist unvollständig; lösche sie.",
+      downloadBrokeOff: "Er brach vor seinem Ende ab",
       nodeAway: "Node {name} ist nicht erreichbar. Das Backup bleibt aufgeführt; seine Aktionen kommen zurück, sobald der Node sich wieder verbindet.",
       nodeRemoved: "Node {name} wurde entfernt. Sein Archiv bleibt auf jener Maschine; hier lässt sich nur der Eintrag löschen.",
       archiveChanged: "Das Backup-Archiv ist nicht das, das erstellt wurde: seine Prüfsumme weicht ab",
       notCompleted: "Das Backup wurde nicht abgeschlossen, sein Archiv kann unvollständig sein: Es wird nicht wiederhergestellt",
+      shareRunning: "Dieses Backup wird bereits geteilt: Versuche es erneut, wenn das Teilen abgeschlossen ist",
       restoreNoRoom:
         "Auf der Festplatte des Servers ist nicht genug Platz frei, um dieses Backup wiederherzustellen. Es wurde nichts wiederhergestellt. Mach etwas Platz frei und versuch es noch einmal.",
       restoreNoRoomCow:
@@ -1791,6 +1850,8 @@ export const de = {
       saveFailed: "Fehler beim Speichern",
       deleted: "Gelöscht",
       deleteFailed: "Fehler beim Löschen",
+      deleteFolderItself: "Der Ordner des Servers selbst kann nicht gelöscht werden; lösche, was darin ist",
+      deleteOutside: "Nur Dateien und Ordner im Ordner des Servers können gelöscht werden",
       moved: "Verschoben",
       moveFailed: "Fehler beim Verschieben",
       uploaded: "Hochgeladen",
@@ -1996,6 +2057,8 @@ export const de = {
       backupRestored: "Backup wiederhergestellt!",
       backupRestoring: "Backup wird wiederhergestellt… {percent} %",
       serverCreated: "Server erstellt!",
+      folderMovedAside:
+        "Auf seinem Host lag ein Ordner eines gelöschten Servers unter dem Namen dieses Servers. Er wurde nach „{folder}“ verschoben und nichts wurde entfernt; der neue Server beginnt mit einem leeren Ordner.",
       modrinthSlugPlaceholder: "all-the-mods-9",
       modrinthIdPlaceholder: "12345678",
       curseforgeSlugPlaceholder: "fabulously-optimized",
@@ -2265,6 +2328,13 @@ export const de = {
       SERVER_VERSION_UPDATED: "{actor} hat Server {server} von {from} auf {to} aktualisiert",
       SERVER_STARTED_BY_NODE: "Node {node} hat Server {server} nach seinem Neustart gestartet",
       SERVER_HALTED_BY_NODE: "Node {node} hat Server {server} gestoppt: er ist {count}-mal hintereinander abgestürzt",
+      SERVER_STOPPED_BY_NODE:
+        "Node {node} hat Server {server} gestoppt gelassen: Er wurde im Server selbst gestoppt, während das Panel den Node nicht erreichen konnte",
+      SERVER_RESTART_DROPPED: "Der von {actor} geplante Neustart von Server {server} wurde verworfen",
+      SERVER_RESTART_DROPPED_MAINTENANCE:
+        "Der von {actor} geplante Neustart von Server {server} wurde verworfen: Seine Zeit ist verstrichen, während das Panel in Wartung war",
+      SERVER_RESTART_DROPPED_PANEL_STOPPED:
+        "Der von {actor} geplante Neustart von Server {server} wurde verworfen: Seine Zeit ist verstrichen, während das Panel nicht lief",
       BACKUP_CREATED: "{actor} hat ein Backup von {server} erstellt",
       BACKUP_RESTORED: "{actor} hat ein Backup von {server} wiederhergestellt",
       BACKUP_DELETED: "{actor} hat ein Backup von {server} gelöscht",
@@ -2292,8 +2362,16 @@ export const de = {
       SERVER_MOVED_REVERTED: "{actor} hat Server {server} von {from} zurück nach {to} geholt, auf den Stand vor seinem Umzug",
       SERVER_MOVED_GIVEN_UP: "{actor} hat den Umzug des Servers {server} von {from} nach {to} aufgegeben",
       SERVER_MOVE_SOURCE_DELETED: "{actor} hat gelöscht, was ein Umzug auf {host} gelassen hat ({size})",
+      SERVER_MOVE_SOURCE_DELETED_STAYED:
+        "{actor} hat gelöscht, was ein Umzug auf {host} gelassen hat; was ein Admin nicht mehr abgewartet hat, blieb dort: {stayed}",
       SERVER_MOVE_MARKED_AGAIN:
         "{actor} hat den Ordner des Servers {server} auf {host} wieder für seinen Umzug markiert, die Rückkehr ging weiter",
+      SERVER_MOVE_WAIT_GIVEN_UP:
+        "{actor} wartet nicht mehr darauf, dass {host} nach dem Umzug des Servers {server} aufräumt; was dort liegt, bleibt dort",
+      SERVER_MOVE_BACKUPS_BACK: "{actor} hat {count} Backups des Servers {server} von {from} zurück nach {to} verschoben",
+      SERVER_MOVE_BACKUPS_BACK_ONE: "{actor} hat 1 Backup des Servers {server} von {from} zurück nach {to} verschoben",
+      SERVER_MOVE_BACKUPS_KEPT: "{actor} hat {count} Backups des Servers {server} auf {host} gelassen",
+      SERVER_MOVE_BACKUPS_KEPT_ONE: "{actor} hat 1 Backup des Servers {server} auf {host} gelassen",
       HOST_EMPTIED: "{actor} hat {from} nach {to} geleert: umgezogen {moved}, fehlgeschlagen {failed}, übersprungen {skipped}",
       ROUTING_CHANGED: "{actor} hat die Spieler-Domain der Maschine des Panels geändert",
       ROUTER_RESTARTED: "{actor} hat den Router von {host} neu gestartet",
@@ -2388,6 +2466,8 @@ export const de = {
         SERVER_VERSION_UPDATED: "Version aktualisiert",
         SERVER_STARTED_BY_NODE: "Von einem Node gestartet",
         SERVER_HALTED_BY_NODE: "Von einem Node gestoppt",
+        SERVER_STOPPED_BY_NODE: "Von einem Node gestoppt gelassen",
+        SERVER_RESTART_DROPPED: "Geplanter Neustart verworfen",
         BACKUP_CREATED: "Backup erstellt",
         BACKUP_RESTORED: "Backup wiederhergestellt",
         BACKUP_DELETED: "Backup gelöscht",
@@ -2411,6 +2491,9 @@ export const de = {
         SERVER_MOVED: "Server umgezogen",
         SERVER_MOVE_SOURCE_DELETED: "Umzugskopie gelöscht",
         SERVER_MOVE_MARKED_AGAIN: "Umzugsordner wieder markiert",
+        SERVER_MOVE_WAIT_GIVEN_UP: "Aufräumen nach Umzug aufgegeben",
+        SERVER_MOVE_BACKUPS_BACK: "Backups zurückverschoben",
+        SERVER_MOVE_BACKUPS_KEPT: "Backups auf dem Ziel gelassen",
         HOST_EMPTIED: "Host geleert",
         ROUTING_CHANGED: "Spieler-Domain geändert",
         ROUTER_RESTARTED: "Router neu gestartet",

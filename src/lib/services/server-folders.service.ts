@@ -324,12 +324,36 @@ export async function reportSharedServerFolders(): Promise<void> {
   }
 }
 
+/** A server as Admin → System names it. */
+export interface FolderServer {
+  id: string;
+  name: string;
+  projectKey: string;
+  identifier: string;
+  /** Whether its container is up (starting, running or stopping): it uses the folder now. */
+  running: boolean;
+}
+
 /** Servers of one host that share a folder name, as Admin → System lists them. */
 export interface SharedFolderName {
   /** The host's id ("local" for the panel's machine). */
   host: string;
   folder: string;
-  servers: { id: string; name: string; projectKey: string; identifier: string }[];
+  servers: FolderServer[];
+}
+
+/**
+ * A server without its folder key that shares its folder name with no other
+ * server, as Admin → System lists it: a move put it on its host while another
+ * server held the key (a key that did not fit that server). The next start of
+ * the panel gives each its own.
+ */
+export interface KeylessServer {
+  host: string;
+  folder: string;
+  server: FolderServer;
+  /** The server that holds its key, if one does. */
+  heldBy: { projectKey: string; identifier: string } | null;
 }
 
 interface KeyedServer {
@@ -339,12 +363,13 @@ interface KeyedServer {
   identifier: string;
   host?: string | null;
   folderKey?: string | null;
+  status?: string;
 }
 
 /** The stored servers, by the folder key each should have. */
 async function serversByFolderKey(): Promise<Map<string, KeyedServer[]>> {
   const servers = await ServerModel.find({})
-    .select("name projectKey identifier host folderKey")
+    .select("name projectKey identifier host folderKey status")
     .lean<KeyedServer[]>();
   const byKey = new Map<string, KeyedServer[]>();
   for (const server of servers) {
@@ -354,6 +379,18 @@ async function serversByFolderKey(): Promise<Map<string, KeyedServer[]>> {
   return byKey;
 }
 
+const UP = new Set(["starting", "running", "stopping"]);
+
+function folderServer(server: KeyedServer): FolderServer {
+  return {
+    id: server._id.toString(),
+    name: server.name ?? "",
+    projectKey: server.projectKey,
+    identifier: server.identifier,
+    running: UP.has(server.status ?? ""),
+  };
+}
+
 function sharedOf(byKey: Map<string, KeyedServer[]>): SharedFolderName[] {
   const shared: SharedFolderName[] = [];
   for (const list of byKey.values()) {
@@ -361,12 +398,7 @@ function sharedOf(byKey: Map<string, KeyedServer[]>): SharedFolderName[] {
     shared.push({
       host: list[0].host || LOCAL_HOST_ID,
       folder: folderOf(list[0]),
-      servers: list.map((server) => ({
-        id: server._id.toString(),
-        name: server.name ?? "",
-        projectKey: server.projectKey,
-        identifier: server.identifier,
-      })),
+      servers: list.map(folderServer),
     });
   }
   return shared;
@@ -376,6 +408,33 @@ function sharedOf(byKey: Map<string, KeyedServer[]>): SharedFolderName[] {
 export async function sharedFolderNames(): Promise<SharedFolderName[]> {
   await connectDB();
   return sharedOf(await serversByFolderKey());
+}
+
+/**
+ * The servers without a folder key that share their folder name with none
+ * (Admin → System; those that share one are listed as shared). The database
+ * keeps no other server from such a server's folder name until it has its key.
+ */
+export async function serversWithoutFolderKey(): Promise<KeylessServer[]> {
+  await connectDB();
+  const byKey = await serversByFolderKey();
+  const holders = new Map<string, KeyedServer>();
+  for (const list of byKey.values()) {
+    for (const server of list) if (server.folderKey) holders.set(server.folderKey, server);
+  }
+  const keyless: KeylessServer[] = [];
+  for (const [key, list] of byKey) {
+    const [server] = list;
+    if (list.length !== 1 || server.folderKey) continue;
+    const holder = holders.get(key);
+    keyless.push({
+      host: server.host || LOCAL_HOST_ID,
+      folder: folderOf(server),
+      server: folderServer(server),
+      heldBy: holder ? { projectKey: holder.projectKey, identifier: holder.identifier } : null,
+    });
+  }
+  return keyless;
 }
 
 /**

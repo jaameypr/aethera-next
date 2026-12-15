@@ -242,7 +242,7 @@ export function fakeHost(name = "node") {
       },
     },
     serverDir: {
-      ensure: async () => {},
+      ensure: async () => ({ movedAside: null }),
       size: async () => 4096,
       remove: async () => {},
       locate: async (s) => ({ path: `/srv/${s.projectKey}-${s.identifier}`, folder: `${s.projectKey}-${s.identifier}`, exists: true }),

@@ -77,6 +77,8 @@ export interface LocalHostView {
   serverCount?: number;
   /** Whether this machine hardens its servers' containers. */
   serverHardening?: boolean;
+  /** It takes no servers (AETHERA_LOCAL_HOST=off): a node's runner on it is their host. */
+  switchedOff?: boolean;
 }
 
 export interface NodeView {
@@ -813,9 +815,15 @@ export function NodesPanel({
             <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
                 <p className="font-medium">{t("admin.nodes.localName")}</p>
-                <StatusBadge variant="running">{t("admin.nodes.online")}</StatusBadge>
+                {local.switchedOff ? (
+                  <StatusBadge variant="disabled">{t("admin.nodes.switchedOff")}</StatusBadge>
+                ) : (
+                  <StatusBadge variant="running">{t("admin.nodes.online")}</StatusBadge>
+                )}
                 {local.serverHardening !== undefined && <HardeningBadge hardens={local.serverHardening} />}
-                <span className="text-xs text-muted-foreground">{t("admin.nodes.localHint")}</span>
+                <span className="text-xs text-muted-foreground">
+                  {t(local.switchedOff ? "admin.nodes.localOffHint" : "admin.nodes.localHint")}
+                </span>
               </div>
               <p className="text-sm text-muted-foreground">{t("admin.nodes.panelVersion", { version: local.version })}</p>
               <HostFigures capacity={local.capacity} serverCount={local.serverCount} className="mt-1" />

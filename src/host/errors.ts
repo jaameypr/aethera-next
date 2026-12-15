@@ -98,6 +98,11 @@ export function isContainerNotFound(err: unknown): boolean {
   );
 }
 
+/** Whether a stop failed only because there was nothing to stop: the container is gone, or not running. */
+export function nothingToStop(err: unknown): boolean {
+  return isContainerNotFound(err) || errorCode(err) === "CONTAINER_ALREADY_STOPPED";
+}
+
 /**
  * A piece of an upload was sent for a place other than where the file stands
  * (it was sent again, or one before it is missing). `size` is what the file

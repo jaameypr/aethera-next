@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Archive, CheckCircle2, Clock, Loader2, Server, Square, Trash2, TriangleAlert } from "lucide-react";
+import { Archive, ArrowRightLeft, CheckCircle2, Clock, Loader2, Server, Square, Trash2, TriangleAlert } from "lucide-react";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
 import {
   Dialog,
   DialogContent,
@@ -115,7 +117,8 @@ export function EmptyHostRun({
     };
   }, [load, refreshKey]);
 
-  const going = !!run && EMPTY_BUSY.has(run.state);
+  // Followed too while a server it skipped moves with another port.
+  const going = !!run && (EMPTY_BUSY.has(run.state) || run.items.some((i) => i.state === "moving"));
   useEffect(() => {
     if (!going) return;
     const timer = setInterval(() => void load(), pollMs);
@@ -233,6 +236,7 @@ export function EmptyHostRun({
                     {project && <span className="text-xs text-muted-foreground">{project}</span>}
                   </div>
                   <ItemReason item={item} />
+                  {item.canPickPort && <ItemPortPick hostId={hostId} item={item} onMoved={show} />}
                   <ItemBlocked item={item} />
                 </div>
                 <Badge variant={ITEM_BADGE[item.state]} className="shrink-0">
@@ -325,6 +329,77 @@ function ItemReason({ item }: { item: EmptyRunItemView }) {
         </p>
       )}
     </>
+  );
+}
+
+/** A server skipped as its game port is taken on the target: moved there with another one. */
+function ItemPortPick({
+  hostId,
+  item,
+  onMoved,
+}: {
+  hostId: string;
+  item: EmptyRunItemView;
+  onMoved: (run: EmptyRunView | null) => void;
+}) {
+  const { t } = useLocale();
+  const offered = item.reasonParams?.free;
+  const [port, setPort] = useState(typeof offered === "number" ? String(offered) : "");
+  const [busy, setBusy] = useState(false);
+  const value = Number(port);
+  const valid = port.trim() !== "" && Number.isInteger(value) && value >= 1 && value <= 65535;
+  const inputId = `empty-port-${item.id}`;
+
+  const move = async () => {
+    setBusy(true);
+    try {
+      const res = await fetch(`/api/nodes/${hostId}/empty/port`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ serverId: item.id, port: value }),
+      });
+      if (!res.ok) {
+        toastError(await readError(res), t, "admin.nodes.empty.portFailed");
+        return;
+      }
+      const body = (await res.json().catch(() => ({}))) as { run?: EmptyRunView | null };
+      toast.success(t("admin.nodes.empty.portStarted", { name: item.name, port: value }));
+      if (body.run !== undefined) onMoved(body.run);
+    } catch {
+      toast.error(t("admin.nodes.empty.portFailed"));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="mt-1.5 space-y-1">
+      <p className="text-xs text-foreground/90">
+        {typeof offered === "number"
+          ? t("admin.nodes.empty.portOffer", { port: offered })
+          : t("admin.nodes.empty.portOfferNone")}
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <Label htmlFor={inputId} className="sr-only">
+          {t("admin.nodes.empty.portLabel", { name: item.name })}
+        </Label>
+        <Input
+          id={inputId}
+          type="number"
+          min={1}
+          max={65535}
+          step={1}
+          value={port}
+          onChange={(e) => setPort(e.target.value)}
+          className="h-8 w-28"
+          aria-invalid={port !== "" && !valid}
+        />
+        <Button size="sm" variant="outline" disabled={!valid || busy} onClick={() => void move()}>
+          {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <ArrowRightLeft className="mr-1 h-4 w-4" />}
+          {t("admin.nodes.empty.portMove")}
+        </Button>
+      </div>
+    </div>
   );
 }
 

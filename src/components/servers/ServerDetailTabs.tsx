@@ -36,6 +36,7 @@ import { ConfigurationTab } from "./tabs/ConfigurationTab";
 import { PlayersTab } from "./tabs/PlayersTab";
 import { DiscordTab } from "./tabs/DiscordTab";
 import { MoveStatus } from "./move/move-status";
+import { RestoreOnNode, type RestoreOnNodeView } from "./restore-on-node";
 
 interface ServerPlain {
   _id: string;
@@ -69,6 +70,8 @@ interface ServerPlain {
   hostRunner?: "too-old" | "too-new" | null;
   /** Reached by name through its host's router; none: by its own port. */
   route?: { name: string; proxy?: string; why?: string } | null;
+  /** A restore its node may still run that the panel lost sight of (restoreLeftToNode). */
+  restoreOnNode?: RestoreOnNodeView | null;
   /** What its host does for routing (the settings' Connection section). */
   routingHost?: ConnectionHost;
 }
@@ -213,6 +216,9 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions,
       <div className="min-w-0">
         {/* A move going on, failed, or waiting for its confirmation (see ServerMoveProvider). */}
         <MoveStatus />
+        {server.restoreOnNode && !server.hostRemoved && (
+          <RestoreOnNode restore={server.restoreOnNode} node={server.node?.name ?? ""} />
+        )}
         {server.hostRemoved ? (
           <div
             role="alert"

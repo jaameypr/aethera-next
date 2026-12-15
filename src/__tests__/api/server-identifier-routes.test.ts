@@ -296,6 +296,34 @@ describe("a folder that a deleted server left behind", () => {
     expect(await world(aside[0])).toBe("world of a/b-c");
   });
 
+  it("is named to the one who creates the server: the answer says where it went", async () => {
+    const gone = await existing("a", "b-c");
+    await ServerModel.deleteOne({ _id: gone });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+
+    let res: Response;
+    try {
+      res = await create("a-b", "c");
+    } finally {
+      log.mockRestore();
+    }
+
+    expect(res.status).toBe(201);
+    const [aside] = (await readdir(run)).filter((name) => name.startsWith(".orphaned-a-b-c-"));
+    const body = (await res.json()) as { _id: string; folderMovedAside?: unknown };
+    expect(body.folderMovedAside).toBe(aside);
+    // In the project's activity as well, with the server's creation.
+    const { ProjectLogModel } = await import("@/lib/db/models/project-log");
+    const created = await ProjectLogModel.findOne({ action: "SERVER_CREATED", "details.serverId": body._id }).lean();
+    expect(created?.details).toMatchObject({ folderMovedAside: aside });
+  });
+
+  it("is not named when there was none", async () => {
+    const res = await create("acme", "fresh-one");
+    expect(res.status).toBe(201);
+    expect((await res.json()) as Record<string, unknown>).not.toHaveProperty("folderMovedAside");
+  });
+
   it("is moved aside as well when a server of the same name is made again in its project", async () => {
     const gone = await existing("acme", "again");
     await ServerModel.deleteOne({ _id: gone });

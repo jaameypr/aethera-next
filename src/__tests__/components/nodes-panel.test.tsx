@@ -81,6 +81,22 @@ describe("the node list", () => {
     expect(within(rows[1]).getByText(/2 GB free of 4 GB/)).toBeTruthy();
   });
 
+  it("shows the panel's machine as switched off, and why, while its servers run on the node there", () => {
+    render(<NodesPanel initialLocal={{ ...LOCAL, switchedOff: true }} initialNodes={[NODE]} setup={{ ready: true }} />);
+    const row = screen.getAllByTestId("node-row")[0];
+    expect(within(row).getByText("This machine")).toBeTruthy();
+    expect(within(row).getByText("Switched off")).toBeTruthy();
+    expect(within(row).queryByText("Online")).toBeNull();
+    expect(within(row).getByText(/takes no servers: they run on the node that runs on it/)).toBeTruthy();
+  });
+
+  it("shows the panel's machine online while it takes servers", () => {
+    render(<NodesPanel initialLocal={{ ...LOCAL, switchedOff: false }} initialNodes={[NODE]} setup={{ ready: true }} />);
+    const row = screen.getAllByTestId("node-row")[0];
+    expect(within(row).getByText("Online")).toBeTruthy();
+    expect(within(row).queryByText("Switched off")).toBeNull();
+  });
+
   it("shows each node's key fingerprint, to compare with the one the install printed", () => {
     render(<NodesPanel initialLocal={LOCAL} initialNodes={[NODE]} setup={{ ready: true }} />);
     expect(within(screen.getAllByTestId("node-row")[1]).getByText("Key SHA256:abc")).toBeTruthy();

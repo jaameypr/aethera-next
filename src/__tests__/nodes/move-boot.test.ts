@@ -7,12 +7,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 // it.
 //
 // The port probes a check left on the machine when the last process stopped
-// in the middle of one are removed at the start too, without waiting for it.
+// in the middle of one are removed at the start too, without waiting for it;
+// so are the checksums of the backups that have none worked out.
 
 const boot = vi.hoisted(() => ({
   watchMoves: (() => {}) as () => void,
   settleRuns: (() => Promise.resolve()) as () => Promise<void>,
   removeLeftoverProbes: (() => Promise.resolve(0)) as () => Promise<number>,
+  keepMissingChecksums: (() => Promise.resolve()) as () => Promise<void>,
 }));
 
 vi.mock("@/lib/db/seed", () => ({ seed: async () => {} }));
@@ -36,6 +38,7 @@ vi.mock("@/lib/services/app-version.service", () => ({
 vi.mock("@/lib/services/host-empty.service", () => ({ settleRuns: () => boot.settleRuns() }));
 vi.mock("@/lib/services/server-move.service", () => ({ watchMoves: () => boot.watchMoves() }));
 vi.mock("@/lib/services/port-reservations", () => ({ assignPortKeys: async () => ({ assigned: 0, shared: [], indexed: true }) }));
+vi.mock("@/lib/services/backup-strategy.service", () => ({ keepMissingChecksums: () => boot.keepMissingChecksums() }));
 vi.mock("@/lib/hosts", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/hosts")>()),
   removeLeftoverProbes: () => boot.removeLeftoverProbes(),
@@ -78,5 +81,16 @@ describe("the panel's start", () => {
     await register();
 
     await vi.waitFor(() => expect(removing).toHaveBeenCalledTimes(1), { timeout: 2_000 });
+  });
+
+  it("works out the checksums the backups on this machine lack, and does not wait for it", async () => {
+    // Each archive is read whole: that takes as long as the archives are large.
+    const working = vi.fn(() => new Promise<void>(() => {}));
+    boot.keepMissingChecksums = working;
+
+    const { register } = await import("@/instrumentation");
+    await register();
+
+    await vi.waitFor(() => expect(working).toHaveBeenCalledTimes(1), { timeout: 2_000 });
   });
 });

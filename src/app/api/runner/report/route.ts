@@ -10,8 +10,9 @@ export const dynamic = "force-dynamic";
 /**
  * POST /api/runner/report — what the runner did on its own while it could
  * not reach the panel: servers it started after the node booted, servers it
- * stopped for crashing. Each item is checked; only servers of this node are
- * touched. Answers the ids it took, which the runner then forgets.
+ * stopped for crashing, servers stopped from inside that it kept stopped.
+ * Each item is checked; only servers of this node are touched. Answers the
+ * ids it took, which the runner then forgets.
  */
 export const POST = runnerRoute(async (req) => {
   const { nodeId, session } = serversOnly(await authenticateRunner(req));

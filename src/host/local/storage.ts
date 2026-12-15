@@ -89,7 +89,11 @@ export async function ensureServerDir(
   projectKey: string,
   identifier: string,
   mayUseOlder: OlderFolderCheck = never,
-  options: { newServer?: boolean } = {},
+  options: {
+    newServer?: boolean;
+    /** Told the name in the data folder that a folder a deleted server left was moved to. */
+    onMovedAside?: (folder: string) => void;
+  } = {},
 ): Promise<void> {
   const newDir = getServerDataPath(projectKey, identifier);
   if (options.newServer && (await lstat(newDir).catch(() => null))) {
@@ -98,6 +102,7 @@ export async function ensureServerDir(
     const aside = path.join(path.dirname(newDir), `.orphaned-${path.basename(newDir)}-${time}`);
     await rename(newDir, aside);
     console.log(`[storage] ${newDir} belonged to no server and was moved to ${aside}`);
+    options.onMovedAside?.(path.basename(aside));
   }
   const older = await olderFolder(projectKey, identifier, mayUseOlder);
   if (older) {

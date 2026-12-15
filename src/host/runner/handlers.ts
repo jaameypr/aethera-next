@@ -408,9 +408,7 @@ export function createHandlers(ctx: {
       return host.ports.check(o.port as number, options);
     },
 
-    "serverDir.ensure": async (a) => {
-      await host.serverDir.ensure(args(a, ["server"]).server as never);
-    },
+    "serverDir.ensure": async (a) => host.serverDir.ensure(args(a, ["server"]).server as never),
     "serverDir.size": async (a) => host.serverDir.size(args(a, ["server"]).server as never),
     "serverDir.remove": async (a) => {
       await host.serverDir.remove(args(a, ["server"]).server as never);

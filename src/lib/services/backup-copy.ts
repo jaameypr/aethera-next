@@ -1,10 +1,12 @@
 import "server-only";
 
 import { createHash } from "node:crypto";
+import mongoose from "mongoose";
 import { restoreCopyLocation } from "@/host/paths";
 import type { TransferFor } from "@/host/types";
 import { backupPlaces, hostFor, isLocalHost, readablePlace, type BackupPlace, type BackupRecordPlaces } from "@/lib/hosts";
 import { HttpError } from "@/lib/api/errors";
+import { RestoreCopyModel } from "@/lib/db/models/restore-copy";
 import { ARCHIVE_CHANGED, ARCHIVE_CHANGED_CODE } from "@/lib/utils/backup-checksum";
 import { BACKUP_NOT_COMPLETED, BACKUP_NOT_COMPLETED_CODE } from "@/lib/utils/backup-status";
 
@@ -158,6 +160,35 @@ export function checkedArchive(
 }
 
 /**
+ * `read` of an archive of `size` bytes on this machine, checked against
+ * `sha256` as its pieces are read from its start to its end (as Paperview's
+ * upload reads them): hashed as they pass, and the piece that ends it is
+ * refused with ARCHIVE_CHANGED when the bytes were not those the archive was
+ * made of, so whoever takes them never has the whole of it, as with
+ * checkedArchive. A piece shorter than asked (the file shrank) is refused too;
+ * so is a read out of order, which could not be checked. Without a
+ * checksum, `read` as it is.
+ */
+export function checkedPieces(
+  read: (offset: number, length: number) => Promise<Uint8Array>,
+  size: number,
+  sha256: string | null | undefined,
+): (offset: number, length: number) => Promise<Uint8Array> {
+  if (!sha256) return read;
+  const hash = createHash("sha256");
+  let at = 0;
+  return async (offset, length) => {
+    if (offset !== at) throw new Error("An archive checked as it is read is read from its start to its end");
+    const piece = await read(offset, length);
+    if (piece.byteLength !== length) throw archiveChanged();
+    hash.update(piece);
+    at += piece.byteLength;
+    if (at >= size && hash.digest("hex") !== sha256) throw archiveChanged();
+    return piece;
+  };
+}
+
+/**
  * Refuses (ARCHIVE_CHANGED) the archive at `place` when its bytes, as its
  * host hashes them, are not those its record's checksum was made of: asked
  * before a restore unpacks it there. Without a checksum, nothing to compare.
@@ -192,17 +223,36 @@ export async function checksumOf(place: BackupPlace): Promise<string | undefined
  * and how to remove it; nothing is left behind when it fails. With `sha256`
  * (the checksum the backup's record keeps), the bytes are checked as they
  * pass: a copy of other bytes fails (ARCHIVE_CHANGED) and is not kept.
+ *
+ * A copy on a node is recorded (RestoreCopy) before it is sent, and the record
+ * removed with it: one the panel could not remove (the node was away, or the
+ * panel stopped) is listed with what is left on that node (#69).
  */
 export async function copyForRestore(
   from: BackupPlace,
   to: string | null | undefined,
   onPercent?: (percent: number) => void,
   sha256?: string | null,
+  serverId?: string,
 ): Promise<{ location: string; remove(): Promise<void> }> {
   const source = hostFor(from);
   const target = hostFor({ host: to });
   const location = restoreCopyLocation();
   const opened = await source.backups.open(from.location, PANEL_WORK);
+  let record: { _id: mongoose.Types.ObjectId } | null = null;
+  if (to && !isLocalHost({ host: to })) {
+    try {
+      record = await RestoreCopyModel.create({
+        host: to,
+        location,
+        ...(serverId && mongoose.isValidObjectId(serverId) ? { serverId } : {}),
+        size: opened.size,
+      });
+    } catch (err) {
+      await opened.stream.cancel().catch(() => {});
+      throw err;
+    }
+  }
 
   let copied = 0;
   let shown = -1;
@@ -225,12 +275,17 @@ export async function copyForRestore(
   );
 
   const remove = async () => {
-    await target.backups.remove(location).catch((err: unknown) => {
+    try {
+      await target.backups.remove(location);
+    } catch (err) {
       console.warn(
         `[backups] Could not remove the copy a restore was made from (${location}):`,
         err instanceof Error ? err.message : err,
       );
-    });
+      return;
+    }
+    // Gone: no longer listed with what is left on the node.
+    if (record) await RestoreCopyModel.deleteOne({ _id: record._id }).catch(() => {});
   };
 
   let changed = false;

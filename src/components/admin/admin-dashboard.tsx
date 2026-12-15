@@ -263,6 +263,8 @@ export interface HostRowView {
   id: string;
   name: string | null;
   online: boolean;
+  /** This machine with AETHERA_LOCAL_HOST=off: it runs the panel, and takes no servers. */
+  switchedOff?: boolean;
   capacity: HostCapacityView | null;
   serverCount: number;
 }
@@ -280,9 +282,13 @@ function HostsCard({ hosts }: { hosts: HostRowView[] }) {
           <div key={host.id} data-testid="host-row" className="space-y-1 py-2.5 first:pt-0 last:pb-0">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm font-medium">{host.name ?? t("servers.hosts.local")}</span>
-              <StatusBadge variant={host.online ? "running" : "disabled"}>
-                {host.online ? t("servers.hosts.online") : t("servers.hosts.offline")}
-              </StatusBadge>
+              {host.switchedOff ? (
+                <StatusBadge variant="disabled">{t("admin.nodes.switchedOff")}</StatusBadge>
+              ) : (
+                <StatusBadge variant={host.online ? "running" : "disabled"}>
+                  {host.online ? t("servers.hosts.online") : t("servers.hosts.offline")}
+                </StatusBadge>
+              )}
             </div>
             <HostFigures capacity={host.capacity} serverCount={host.serverCount} />
           </div>
@@ -322,19 +328,53 @@ function RoutingCard() {
   );
 }
 
+/** A server as the cards of folder names list it. */
+export interface FolderServerView {
+  name: string;
+  /** `<project>/<identifier>`. */
+  label: string;
+  /** Its page. */
+  href: string;
+  /** Its container is up: it uses the folder now. */
+  running: boolean;
+}
+
 /** A folder name that more than one server of a host has, as Admin → System lists it. */
 export interface SharedFolderView {
   /** The node's name; null for this machine. */
   hostName: string | null;
   folder: string;
-  /** `<project>/<identifier>` of each server. */
-  servers: string[];
+  servers: FolderServerView[];
+}
+
+/** A server without its folder key, as Admin → System lists it. */
+export interface KeylessServerView {
+  /** The node's name; null for this machine. */
+  hostName: string | null;
+  folder: string;
+  server: FolderServerView;
+  /** `<project>/<identifier>` of the server that holds its key, if one does. */
+  heldBy: string | null;
+}
+
+function FolderServerLink({ server }: { server: FolderServerView }) {
+  const { t } = useLocale();
+  return (
+    <span data-testid="shared-folder-server" className="inline-flex flex-wrap items-baseline gap-x-1.5">
+      <Link href={server.href} className="font-mono text-xs text-foreground underline-offset-2 hover:underline">
+        {server.label}
+      </Link>
+      <span className="text-xs text-muted-foreground">{server.name}</span>
+      {server.running && <StatusBadge variant="running">{t("admin.dashboard.sharedFoldersRunning")}</StatusBadge>}
+    </span>
+  );
 }
 
 /**
  * Admin → System: servers of one host that share a folder name, from before
- * the panel refused that. Nothing was renamed; an admin moves or deletes all
- * but one of each.
+ * the panel refused that. They use one folder, so one world. Nothing was
+ * renamed: the card says which one to keep and how the others get a folder
+ * of their own. Not by a move: a move takes the folder from those that stay.
  */
 function SharedFoldersCard({ shared }: { shared: SharedFolderView[] }) {
   const { t } = useLocale();
@@ -346,6 +386,11 @@ function SharedFoldersCard({ shared }: { shared: SharedFolderView[] }) {
           <div className="min-w-0 space-y-1">
             <CardTitle className="text-base">{t("admin.dashboard.sharedFolders")}</CardTitle>
             <p className="text-xs text-muted-foreground">{t("admin.dashboard.sharedFoldersDesc")}</p>
+            <ol className="list-decimal space-y-0.5 pl-4 text-xs text-muted-foreground">
+              <li>{t("admin.dashboard.sharedFoldersKeep")}</li>
+              <li>{t("admin.dashboard.sharedFoldersOthers")}</li>
+            </ol>
+            <p className="text-xs font-medium text-foreground">{t("admin.dashboard.sharedFoldersNoMove")}</p>
           </div>
         </div>
       </CardHeader>
@@ -362,7 +407,58 @@ function SharedFoldersCard({ shared }: { shared: SharedFolderView[] }) {
                 {t("admin.dashboard.sharedFoldersOn", { host: entry.hostName ?? t("servers.hosts.local") })}
               </span>
             </div>
-            <p className="font-mono text-xs text-muted-foreground">{entry.servers.join(", ")}</p>
+            <div className="flex flex-wrap gap-x-4 gap-y-0.5">
+              {entry.servers.map((server) => (
+                <FolderServerLink key={server.href} server={server} />
+              ))}
+            </div>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  );
+}
+
+/**
+ * Admin → System: servers without their folder key, which a move put on
+ * their host while another server held the key. The database keeps no other
+ * server from such a folder name until the next start of the panel gives
+ * each server the key that fits it.
+ */
+function KeylessServersCard({ servers }: { servers: KeylessServerView[] }) {
+  const { t } = useLocale();
+  return (
+    <Card data-testid="keyless-servers-card">
+      <CardHeader className="space-y-0">
+        <div className="flex min-w-0 items-start gap-3">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
+          <div className="min-w-0 space-y-1">
+            <CardTitle className="text-base">{t("admin.dashboard.keylessServers")}</CardTitle>
+            <p className="text-xs text-muted-foreground">{t("admin.dashboard.keylessServersDesc")}</p>
+          </div>
+        </div>
+      </CardHeader>
+      <CardContent className="divide-y divide-border/60">
+        {servers.map((entry) => (
+          <div
+            key={entry.server.href}
+            data-testid="keyless-server-row"
+            className="space-y-0.5 py-2 text-sm first:pt-0 last:pb-0"
+          >
+            <div className="flex flex-wrap items-baseline gap-x-2">
+              <span className="font-mono">{entry.folder}</span>
+              <span className="text-xs text-muted-foreground">
+                {t("admin.dashboard.sharedFoldersOn", { host: entry.hostName ?? t("servers.hosts.local") })}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-baseline gap-x-3">
+              <FolderServerLink server={entry.server} />
+              {entry.heldBy && (
+                <span className="text-xs text-muted-foreground">
+                  {t("admin.dashboard.keylessServersHeldBy", { server: entry.heldBy })}
+                </span>
+              )}
+            </div>
           </div>
         ))}
       </CardContent>
@@ -423,6 +519,7 @@ export function AdminDashboardClient({
   canMovePanel?: boolean;
   maintenance?: MaintenanceNotice | null;
   sharedFolders?: SharedFolderView[];
+  keylessServers?: KeylessServerView[];
 }) {
   if (!canViewSystem || !data) {
     return <div className="space-y-6">{canManageNodes && <RoutingCard />}</div>;
@@ -437,6 +534,7 @@ function SystemDashboard({
   canManageNodes = false,
   maintenance = null,
   sharedFolders = [],
+  keylessServers = [],
 }: {
   data: SystemData;
   hosts?: HostRowView[];
@@ -448,6 +546,8 @@ function SystemDashboard({
   maintenance?: MaintenanceNotice | null;
   /** Folder names more than one server of a host has (for `admin.system`). */
   sharedFolders?: SharedFolderView[];
+  /** Servers without their folder key (for `admin.system`). */
+  keylessServers?: KeylessServerView[];
 }) {
   const [systemData, setSystemData] = useState<SystemData>(data);
   const [refreshing, setRefreshing] = useState(false);
@@ -614,6 +714,8 @@ function SystemDashboard({
       {canMovePanel && <RouteLimitsCard />}
 
       {sharedFolders.length > 0 && <SharedFoldersCard shared={sharedFolders} />}
+
+      {keylessServers.length > 0 && <KeylessServersCard servers={keylessServers} />}
 
       {/* Container list */}
       <Card>

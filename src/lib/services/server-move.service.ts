@@ -54,13 +54,14 @@ export {
   MOVE_MARK_MISSING,
 } from "./server-move/failures";
 export { archiveReferenced } from "./server-move/hosts";
-export { movePreview } from "./server-move/routing";
+export { assertGamePort, movePreview } from "./server-move/routing";
 export { awaitsConfirmation, leftOn } from "./server-move/record";
 export { WARN_SECONDS_MAX, type MoveOptions, beginMove, requestMove } from "./server-move/begin";
 export { driveMove } from "./server-move/drive";
 export { listingDifference } from "./server-move/steps";
 export { revertMove, NOTHING_TO_MARK, markMoveAgain } from "./server-move/going-back";
 export { confirmMove, confirmOne } from "./server-move/confirmation";
-export { NOTHING_TO_GIVE_UP, giveUpMove } from "./server-move/give-up";
+export { NOTHING_TO_GIVE_UP, giveUpMove, giveUpWait } from "./server-move/give-up";
+export { NO_TARGET_BACKUPS, keepTargetBackups, moveTargetBackups } from "./server-move/target-backups";
 export { settleMoves, watchMoves } from "./server-move/settle";
 export { activeMoveCount, movesAwaitingConfirmation, moveView } from "./server-move/view";

@@ -41,6 +41,13 @@ export interface IBackup extends Document {
    * checked for it.
    */
   sha256?: string;
+  /**
+   * When the checksum of a completed archive without one could not be worked
+   * out (its file gone, outside the backup folder, unreadable): that was said
+   * once, and the pass at each start of the panel tries again without saying
+   * it again. Gone once a checksum is kept.
+   */
+  checksumMissedAt?: Date;
   jobId?: string;
   shareUrl?: string;
   shareId?: string;
@@ -93,6 +100,7 @@ const BackupSchema = new Schema<IBackup>({
     default: undefined,
   },
   sha256: { type: String, match: SHA256_HEX },
+  checksumMissedAt: { type: Date },
   jobId: { type: String },
   shareUrl: { type: String },
   shareId: { type: String },

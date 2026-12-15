@@ -5,8 +5,16 @@ import { hasPermission } from "@/lib/permissions";
 import { redirect } from "next/navigation";
 import type { PermissionEntry } from "@/lib/api/types";
 import { getLocalHost, LOCAL_HOST_ID } from "@/lib/hosts";
-import { AdminDashboardClient, type SharedFolderView } from "@/components/admin/admin-dashboard";
-import { sharedFolderNames } from "@/lib/services/server-folders.service";
+import {
+  AdminDashboardClient,
+  type KeylessServerView,
+  type SharedFolderView,
+} from "@/components/admin/admin-dashboard";
+import {
+  serversWithoutFolderKey,
+  sharedFolderNames,
+  type FolderServer,
+} from "@/lib/services/server-folders.service";
 import { getServerT } from "@/lib/i18n/server";
 import { PageHeader } from "@/components/layout/page-header";
 import { listNodes, localHostRow } from "@/lib/nodes/node.service";
@@ -83,6 +91,7 @@ export default async function AdminDashboardPage() {
           id: l.id,
           name: null,
           online: true,
+          switchedOff: l.switchedOff,
           capacity: l.capacity,
           serverCount: l.serverCount,
         })),
@@ -97,18 +106,37 @@ export default async function AdminDashboardPage() {
     : [];
 
   // Servers of one host that share a folder name, from before the panel
-  // refused that: for system admins, who can move or delete them.
+  // refused that, and servers without their folder key: for system admins,
+  // who can put them right.
   let sharedFolders: SharedFolderView[] = [];
+  let keylessServers: KeylessServerView[] = [];
   if (canMovePanel) {
+    const nodeNames = new Map(allNodes.map((n) => [n.id, n.name]));
+    const hostName = (host: string) => (host === LOCAL_HOST_ID ? null : (nodeNames.get(host) ?? host));
+    const view = (s: FolderServer) => ({
+      name: s.name,
+      label: `${s.projectKey}/${s.identifier}`,
+      href: `/projects/${s.projectKey}/servers/${s.id}`,
+      running: s.running,
+    });
     try {
-      const nodeNames = new Map(allNodes.map((n) => [n.id, n.name]));
       sharedFolders = (await sharedFolderNames()).map((entry) => ({
-        hostName: entry.host === LOCAL_HOST_ID ? null : (nodeNames.get(entry.host) ?? entry.host),
+        hostName: hostName(entry.host),
         folder: entry.folder,
-        servers: entry.servers.map((s) => `${s.projectKey}/${s.identifier}`),
+        servers: entry.servers.map(view),
       }));
     } catch (err) {
       console.warn("[admin] The servers that share a folder name could not be read:", err);
+    }
+    try {
+      keylessServers = (await serversWithoutFolderKey()).map((entry) => ({
+        hostName: hostName(entry.host),
+        folder: entry.folder,
+        server: view(entry.server),
+        heldBy: entry.heldBy ? `${entry.heldBy.projectKey}/${entry.heldBy.identifier}` : null,
+      }));
+    } catch (err) {
+      console.warn("[admin] The servers without their folder key could not be read:", err);
     }
   }
 
@@ -123,6 +151,7 @@ export default async function AdminDashboardPage() {
         canManageNodes={canManageNodes}
         maintenance={canMovePanel ? getMaintenanceNotice() : null}
         sharedFolders={sharedFolders}
+        keylessServers={keylessServers}
       />
     </div>
   );

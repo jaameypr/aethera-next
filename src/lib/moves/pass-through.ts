@@ -113,8 +113,12 @@ async function drained(entry: AsyncIterable<unknown>): Promise<void> {
   }
 }
 
-/** Adds one entry of the tar to the listing, in the order it came. */
-async function take(digester: ReturnType<typeof folderDigester>, entry: tar.Entry): Promise<void> {
+/** Adds one entry of the tar to the listing, in the order it came; `onBytes` hears each file's bytes as they pass. */
+async function take(
+  digester: ReturnType<typeof folderDigester>,
+  entry: tar.Entry,
+  onBytes?: (bytes: number) => void,
+): Promise<void> {
   const { header } = entry;
   switch (header.type) {
     case "directory":
@@ -132,6 +136,7 @@ async function take(digester: ReturnType<typeof folderDigester>, entry: tar.Entr
       for await (const chunk of entry as AsyncIterable<Buffer>) {
         hash.update(chunk);
         size += chunk.length;
+        heard(onBytes, chunk.length);
       }
       if (size !== header.size) throw new Error("A file that is not the size its header says");
       digester.file(segmentsOf(header.name), size, hash.digest("hex"));
@@ -142,7 +147,16 @@ async function take(digester: ReturnType<typeof folderDigester>, entry: tar.Entr
   }
 }
 
-function folderReading(): Reading<FolderDigest> {
+/** Tells `onBytes` how many bytes passed; its own trouble is not the copy's. */
+function heard(onBytes: ((bytes: number) => void) | undefined, bytes: number): void {
+  try {
+    onBytes?.(bytes);
+  } catch {
+    // the listener's trouble
+  }
+}
+
+function folderReading(onBytes?: (bytes: number) => void): Reading<FolderDigest> {
   const digester = folderDigester();
   // As the target reads it: each header checked before the tar reader sees
   // it (no long header larger than a name can be is ever held).
@@ -154,7 +168,7 @@ function folderReading(): Reading<FolderDigest> {
 
   let failed: unknown = null;
   const read = (async () => {
-    for await (const entry of { [Symbol.asyncIterator]: () => entries }) await take(digester, entry);
+    for await (const entry of { [Symbol.asyncIterator]: () => entries }) await take(digester, entry, onBytes);
   })();
   read.catch((err) => (failed ??= err));
 
@@ -187,23 +201,32 @@ function folderReading(): Reading<FolderDigest> {
 /**
  * A server's folder (a tar of sendServer) on its way: what passed comes to
  * the source's listing, by the same rule, when it is what the source listed.
+ * `onBytes` hears the bytes of its files as they pass (what the listing's
+ * `bytes` counts; not the tar's own headers).
  */
-export function passFolder(source: ReadableStream<Uint8Array>): Passing<FolderDigest> {
-  return passing(source, folderReading());
+export function passFolder(
+  source: ReadableStream<Uint8Array>,
+  onBytes?: (bytes: number) => void,
+): Passing<FolderDigest> {
+  return passing(source, folderReading(onBytes));
 }
 
 // ---------------------------------------------------------------------------
 // An archive
 // ---------------------------------------------------------------------------
 
-/** A backup archive on its way: its size and checksum as it passed. */
-export function passArchive(source: ReadableStream<Uint8Array>): Passing<ArchiveSum> {
+/** A backup archive on its way: its size and checksum as it passed; `onBytes` hears its bytes as they pass. */
+export function passArchive(
+  source: ReadableStream<Uint8Array>,
+  onBytes?: (bytes: number) => void,
+): Passing<ArchiveSum> {
   const hash = createHash("sha256");
   let size = 0;
   return passing(source, {
     async write(chunk) {
       hash.update(chunk);
       size += chunk.byteLength;
+      heard(onBytes, chunk.byteLength);
     },
     async end() {
       return { size, sha256: hash.digest("hex") };

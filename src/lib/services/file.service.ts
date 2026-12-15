@@ -1,12 +1,16 @@
 import "server-only";
 
+import path from "node:path";
+
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel } from "@/lib/db/models/server";
 import { hostFor, serverRef, type Host, type ServerRef } from "@/lib/hosts";
 import { assertNotMoving, whileWriting } from "@/lib/services/server-move-gate";
 import type { FileNode } from "@/host/types";
 import { TEXT_FILE_MAX_BYTES } from "@/host/limits";
-import { badRequest } from "@/lib/api/errors";
+import { HttpError, badRequest } from "@/lib/api/errors";
+import { SERVER_FOLDER_ITSELF, SERVER_FOLDER_ITSELF_TEXT } from "@/host/rules/server-folder";
+import { OUTSIDE_SERVER_DIR_TEXT } from "@/host/paths";
 import { HostError } from "@/host/errors";
 import { isOnline } from "@/lib/nodes/presence";
 import { NODE_UNREACHABLE_MESSAGE } from "@/lib/nodes/remote-host";
@@ -98,10 +102,36 @@ export async function writeFile(
   });
 }
 
+/** A server's folder, as a path given to it is resolved against: as its host resolves it against the real one. */
+const FOLDER = "/server";
+
+/**
+ * Why a remove of `filepath` is refused before any host is asked, decided as
+ * the host decides (resolveInside): the server's folder itself ("", ".",
+ * "config/..": SERVER_FOLDER_ITSELF), or a path outside it, absolute, or
+ * with a ".." in it (OUTSIDE_SERVER_DIR). A runner of before removes the
+ * whole folder for any path that comes back to it, "../<folder>" too. A
+ * backslash counts as a slash here: refused once too often is a name nobody
+ * gives a file.
+ */
+function removeRefusal(filepath: string): HttpError | null {
+  const given = filepath.replace(/\\/g, "/");
+  const outside = new HttpError(400, OUTSIDE_SERVER_DIR_TEXT, "OUTSIDE_SERVER_DIR");
+  if (given.includes("\0") || given.startsWith("/")) return outside;
+  const resolved = path.posix.resolve(FOLDER, given);
+  if (resolved === FOLDER) return new HttpError(400, SERVER_FOLDER_ITSELF_TEXT, SERVER_FOLDER_ITSELF);
+  if (!resolved.startsWith(`${FOLDER}/`) || given.split("/").includes("..")) return outside;
+  return null;
+}
+
 export async function deleteFile(
   serverId: string,
   filepath: string,
 ): Promise<void> {
+  // Refused here before any host is asked: a runner of before would remove
+  // the whole folder, the server's world with it.
+  const refused = removeRefusal(filepath);
+  if (refused) throw refused;
   await whileWriting(serverId, async () => {
     const { host, ref } = await filesOf(serverId);
     await host.files.remove(ref, filepath);
