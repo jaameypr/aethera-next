@@ -118,6 +118,29 @@ describe("the network actions (#57)", () => {
     }
   });
 
+  it("says a service's start, stop, restart and command, and how each ended (#59)", () => {
+    const details = { networkName: "Hub", service: "Lobby-1", command: "say {actor}" };
+    for (const dict of [en, de]) {
+      const t = buildT(dict);
+      for (const [action, forced] of [["NETWORK_SERVICE_STARTED"], ["NETWORK_SERVICE_STOPPED"], ["NETWORK_SERVICE_STOPPED", true], ["NETWORK_SERVICE_RESTARTED"]] as const) {
+        const labels = [undefined, "requested", "refused", "unknown"].map((result) => formatActivityLabel(t, action, "ada", { ...details, forced, result }));
+        expect(new Set(labels).size).toBe(4);
+        for (const label of labels) {
+          expect(label).not.toContain("activity.");
+          for (const part of ["ada", "Lobby-1", "Hub"]) expect(label).toContain(part);
+        }
+      }
+      expect(formatActivityLabel(t, "NETWORK_SERVICE_STOPPED", "ada", { ...details, forced: true })).not.toBe(
+        formatActivityLabel(t, "NETWORK_SERVICE_STOPPED", "ada", details),
+      );
+      for (const outcome of ["requested", "refused"]) {
+        const parts = activityLabelParts(t, "NETWORK_SERVICE_COMMAND", "ada", { ...details, outcome });
+        expect(parts.filter((p) => "command" in p)).toEqual([{ command: "say {actor}" }]);
+        expect(parts.map((p) => ("command" in p ? "" : p.text)).join("")).toContain("Lobby-1");
+      }
+    }
+  });
+
   it("has a label and an audit label for every new action, in en and de, and the network group", () => {
     for (const dict of [en, de]) {
       for (const action of NEW_ACTIONS) {

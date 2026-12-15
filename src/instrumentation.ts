@@ -157,6 +157,15 @@ export async function register() {
       console.error("[instrumentation] watchCloudnetUpdates failed:", error);
     }
 
+    // The last known state of each CloudNet network: read when one of its
+    // nodes connects, so that it is there when the node goes away again.
+    try {
+      const { followNetworkNodes } = await import("@/lib/networks/network-state");
+      followNetworkNodes();
+    } catch (error) {
+      console.error("[instrumentation] followNetworkNodes failed:", error);
+    }
+
     // Restarts that were planned before the panel went down: the plans are
     // on record, the timers that carry them out are not.
     try {
