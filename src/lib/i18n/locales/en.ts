@@ -33,6 +33,8 @@ export const en = {
     breadcrumb: "Breadcrumb",
   },
   auth: {
+    crossOrigin:
+      "The panel took this request for one from another site and refused it. If you reach the panel through a reverse proxy, the proxy must pass on the address you opened (Host or X-Forwarded-Host).",
     login: {
       subtitle: "Sign in to your account",
       usernameOrEmail: "Username or Email",

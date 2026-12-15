@@ -35,6 +35,8 @@ export const de = {
     breadcrumb: "Navigationspfad",
   },
   auth: {
+    crossOrigin:
+      "Das Panel hat diese Anfrage für die einer anderen Seite gehalten und abgelehnt. Wenn du das Panel über einen Reverse-Proxy erreichst, muss er die Adresse weitergeben, die du geöffnet hast (Host oder X-Forwarded-Host).",
     login: {
       subtitle: "Melde dich in deinem Konto an",
       usernameOrEmail: "Benutzername oder E-Mail",

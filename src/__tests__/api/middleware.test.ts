@@ -203,3 +203,110 @@ describe("middleware without a usable session", () => {
     expect(res.status).toBe(307);
   });
 });
+
+// The session cookie is SameSite=Lax: a page on a sibling subdomain, or on
+// another port of the panel's machine, sends it along. The cookie alone must
+// not be enough to change something.
+describe("middleware on a write from another site's page", () => {
+  const PANEL = "https://panel.example.com";
+  let warn: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => warn.mockRestore());
+
+  function write(path: string, headers: Record<string, string>, method = "POST") {
+    return middleware(
+      new NextRequest(`${PANEL}${path}`, { method, headers: { host: "panel.example.com", ...headers } }),
+    );
+  }
+  async function signedIn() {
+    const { token } = await signAccessToken("user-1", ["admin"]);
+    return { cookie: `access_token=${token}` };
+  }
+  const passed = (res: Response) => res.headers.get("x-middleware-next") === "1";
+
+  it.each(["POST", "PUT", "PATCH", "DELETE"])("refuses a %s with a code the page can say", async (method) => {
+    const res = await write("/api/users", { ...(await signedIn()), "sec-fetch-site": "same-site" }, method);
+
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: expect.stringContaining("another site"), code: "CROSS_ORIGIN" });
+    expect(res.headers.getSetCookie()).toEqual([]);
+  });
+
+  it("refuses by Origin where the browser sends no Sec-Fetch-Site (plain http)", async () => {
+    const res = await write("/api/users", { ...(await signedIn()), origin: "https://map.example.com" });
+
+    expect(res.status).toBe(403);
+  });
+
+  it("refuses before it renews a session", async () => {
+    const res = await write("/api/users", { cookie: "refresh_token=old-refresh", "sec-fetch-site": "same-site" });
+
+    expect(res.status).toBe(403);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["the login (signed in as somebody else)", "/api/auth/login"],
+    ["the logout", "/api/auth/logout"],
+    ["the first setup", "/api/setup"],
+  ])("refuses %s, which takes no session", async (_what, path) => {
+    expect((await write(path, { "sec-fetch-site": "cross-site" })).status).toBe(403);
+  });
+
+  it("refuses a server action posted as a form with Origin null, which Next lets through", async () => {
+    const cookie = await signedIn();
+
+    expect((await write("/admin/users", { ...cookie, origin: "null" })).status).toBe(403);
+    expect((await write("/login", { ...cookie, origin: "null" })).status).toBe(403);
+  });
+
+  it("lets the panel's own pages write", async () => {
+    const cookie = await signedIn();
+
+    expect(passed(await write("/api/users", { ...cookie, "sec-fetch-site": "same-origin" }))).toBe(true);
+    expect(passed(await write("/api/users", { ...cookie, origin: PANEL }))).toBe(true);
+    expect(passed(await write("/admin/users", { ...cookie, origin: PANEL }))).toBe(true);
+    expect(passed(await write("/api/auth/login", { origin: PANEL }))).toBe(true);
+  });
+
+  it("lets another site's link to the panel be followed", async () => {
+    const res = await write("/dashboard", { ...(await signedIn()), "sec-fetch-site": "cross-site" }, "GET");
+
+    expect(passed(res)).toBe(true);
+  });
+
+  it("leaves callers that are no browser alone: the modules' callbacks, the runners, its own renewal", async () => {
+    // As they come: no Origin, no Sec-Fetch-Site, the panel's address in the Docker network.
+    const bearer = { host: "aethera-app:3000", authorization: "Bearer key" };
+    for (const path of [
+      "/api/backups/callback?token=t",
+      "/api/discord/callback/command",
+      "/api/runner/heartbeat",
+      "/api/auth/refresh",
+    ]) {
+      expect(passed(await write(path, bearer)), path).toBe(true);
+    }
+  });
+
+  it("says a refusal in the log once, not for each request", async () => {
+    vi.resetModules();
+    const fresh = (await import("@/middleware")).middleware;
+    const request = () =>
+      fresh(new NextRequest(`${PANEL}/api/users`, { method: "POST", headers: { origin: `https://${"x".repeat(5000)}` } }));
+    for (let i = 0; i < 50; i++) expect((await request()).status).toBe(403);
+
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0]).length).toBeLessThan(600);
+
+    vi.useFakeTimers({ now: Date.now() + 61 * 60_000 });
+    try {
+      await request();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(warn).toHaveBeenCalledTimes(2);
+  });
+});
