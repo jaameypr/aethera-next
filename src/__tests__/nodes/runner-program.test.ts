@@ -271,8 +271,52 @@ describe("running", () => {
     await until(async () => (await NodeModel.findById(nodeId).lean())?.capacity);
 
     await nodes.revokeNode(nodeId, admin);
-    await until(() => logs.some((l) => /refuses this node/i.test(l)));
+    await until(() => logs.some((l) => /revoked this node/i.test(l)));
     await expect(outbox.sendOrder(nodeId, "node.version", {}, 600)).rejects.toThrow(/not active/);
+  });
+
+  describe("a revoked runner (#71)", () => {
+    const asks = () => challenges;
+    let challenges = 0;
+    beforeEach(() => {
+      challenges = 0;
+    });
+    const count = (extra?: (pass: () => Promise<Response>) => Promise<Response> | undefined): Between =>
+      async (url, _init, pass) => {
+        if (url.pathname === "/api/runner/session/challenge") {
+          challenges++;
+          const own = extra?.(pass);
+          if (own) return own;
+        }
+        return pass();
+      };
+
+    it("says so in its log and stops asking until it is enrolled again", async () => {
+      const nodeId = await enrolled();
+      between = count();
+      await nodes.revokeNode(nodeId, admin);
+      start({ refusedWaitMs: 30 });
+      await until(() => logs.some((l) => /revoked this node[\s\S]*enroll it anew/i.test(l)));
+      const seen = asks();
+      await new Promise((r) => setTimeout(r, 400));
+      expect(asks()).toBe(seen);
+      expect(logs.filter((l) => /Trying again/.test(l))).toHaveLength(0);
+    });
+
+    it.each([
+      ["a plain 403 JSON from a proxy", () => json({ error: "Forbidden" }, 403)],
+      ["a 403 that names a revocation it did not sign", () => json({ error: "Refused", revoked: "AAAA" }, 403)],
+      ["a 403 web page", () => new Response("<html>blocked</html>", { status: 403, headers: { "content-type": "text/html" } })],
+      ["a 5xx", () => json({ error: "Internal error" }, 500)],
+      ["a bad gateway page", () => new Response("<html>bad gateway</html>", { status: 502, headers: { "content-type": "text/html" } })],
+      ["a network error", () => Promise.reject(new TypeError("fetch failed"))],
+    ] as [string, () => Promise<Response> | Response][])("never reads %s as revoked: it asks again", async (_what, answer) => {
+      await enrolled();
+      between = count(() => Promise.resolve(answer()));
+      start({ refusedWaitMs: 30 });
+      await until(() => asks() >= 3);
+      expect(logs.some((l) => /revoked this node/i.test(l))).toBe(false);
+    });
   });
 
   it("refuses a panel whose generation is lower than one it has seen", async () => {

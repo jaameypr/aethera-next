@@ -9,6 +9,8 @@ export class GatewayError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** More fields of the JSON answer, next to `error`. */
+    readonly extra?: Record<string, unknown>,
   ) {
     super(message);
     this.name = "GatewayError";

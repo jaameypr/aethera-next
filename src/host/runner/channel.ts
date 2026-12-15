@@ -23,7 +23,7 @@ import {
   removePoint,
   switchedTo,
 } from "./address";
-import { PanelClient, PanelError } from "./client";
+import { NodeRevoked, PanelClient, PanelError } from "./client";
 import type { OrderHandler } from "./order-handler";
 import { loadKey, loadState, StateStore, type RunnerState } from "./state";
 import { readEvents, StreamHeldBack } from "./stream";
@@ -314,11 +314,19 @@ export async function runChannel(options: {
     const { renew = false, via = client, rule = "own" } = options;
     const asked = monotonic();
     const nonce = b64url(randomBytes(32));
-    const c = (await via.json(
-      RUNNER_ROUTES.challenge,
-      { nodeId: store.state.nodeId, nonce },
-      { auth: renew, signal },
-    )) as {
+    const c = (await via
+      .json(RUNNER_ROUTES.challenge, { nodeId: store.state.nodeId, nonce }, { auth: renew, signal })
+      .catch((err: unknown) => {
+        // Revoked is only what the pinned panel key signed for this request.
+        const word = err instanceof PanelError && err.status === 403 ? err.body?.revoked : undefined;
+        if (
+          typeof word === "string" &&
+          verifyBytes(store.state.panelPublicKey, statement("revoked", store.state.nodeId, nonce), word)
+        ) {
+          throw new NodeRevoked();
+        }
+        throw err;
+      })) as {
       challenge?: unknown;
       generation?: unknown;
       signature?: unknown;
@@ -682,6 +690,20 @@ export async function runChannel(options: {
       if (signal.aborted) break;
       if (againstAddress(err)) failed++;
       let pause: number;
+      if (err instanceof NodeRevoked) {
+        // Stops asking: the next ask would be refused the same, and it would be
+        // every few minutes for as long as the node stays revoked. A node that
+        // is enrolled again is a new runner volume and a new start.
+        log(
+          "The panel revoked this node: its key no longer opens a session. This runner stops asking the panel now. " +
+            "To use this machine as a node again, enroll it anew (remove this runner's volume and run the install command with a new token); the new start asks again.",
+        );
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) return resolve();
+          signal.addEventListener("abort", () => resolve(), { once: true });
+        });
+        break;
+      }
       if (err instanceof PanelRefused) {
         pause = t.refusedWaitMs;
         log(`${err.message} Trying again in ${Math.round(pause / 1000)} s.`);

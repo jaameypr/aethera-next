@@ -215,6 +215,12 @@ On first run, the setup wizard will guide you through creating the admin account
 
 See `.env.example` for the full list.
 
+### One panel process per database
+
+The panel is **one process** per MongoDB database: its runner sessions, the order queue, which nodes are online and the locks for folder names and ports live in that process's memory, so two panel processes on one database would split them. This is enforced at the start: a panel takes a lease in the database (renewed every 10 seconds, 30 seconds long) before it starts anything. A second panel process that finds it held waits up to 45 seconds (a restart or a self-update, where the old and the new process overlap for a moment, passes), then exits with a message that names the process that holds it. A panel that crashed frees its lease by itself within 30 seconds; a clean stop gives it back at once. Do not run several replicas of the panel container, and do not point two panels at one database (give each its own). The backup worker and the scripts (`aethera-migrate.sh`, `install.sh`) are not a second panel and are not refused.
+
+A node that was revoked in **Admin → Nodes** is told so (signed by the panel), says so in its log and stops asking the panel; enroll it anew (remove its runner volume, run the install command with a new token) to use the machine again. A network error, a 5xx or an answer of a proxy in front of the panel is never read as a revocation: the runner keeps trying.
+
 ### Nodes: servers on other machines
 
 A node is another Linux machine with Docker whose servers the panel runs through a small program on it, the runner (`aethera-runner`). Servers keep running when the panel is down; the panel talks to a runner only over https. A machine without nodes works exactly as before.

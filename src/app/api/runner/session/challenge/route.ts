@@ -1,6 +1,6 @@
 import { signBytes } from "@/host/protocol/keys";
 import { parseChallengeRequest, statement } from "@/host/protocol/messages";
-import { activeNodeKey, failedOpening, renewingNode, runnerJson, runnerRoute } from "@/lib/nodes/gateway";
+import { activeNodeKey, failedOpening, isRevokedNode, renewingNode, runnerJson, runnerRoute } from "@/lib/nodes/gateway";
 import { peekPanelIdentity } from "@/lib/nodes/identity";
 import { GatewayError, readJson } from "@/lib/nodes/limits";
 import { issueChallenge } from "@/lib/nodes/sessions";
@@ -28,7 +28,21 @@ export const POST = runnerRoute(async (req) => {
     // The node first: an installation without nodes looks up nothing more.
     const key = await activeNodeKey(nodeId, !renewing);
     const panel = key ? await peekPanelIdentity() : null;
-    if (!key || !panel) throw new GatewayError(403, "Refused");
+    if (!key || !panel) {
+      // A node whose key was taken away is told so, signed with the panel's key
+      // for this request's nonce: a runner that reads it stops asking until it
+      // is enrolled again. Nothing but this signature says "revoked" (a proxy's
+      // 403 never does), and an unknown node id gets the same plain refusal as before.
+      if (!key && (await isRevokedNode(nodeId))) {
+        const own = await peekPanelIdentity();
+        if (own) {
+          throw new GatewayError(403, "Refused", {
+            revoked: signBytes(own.privateKey, statement("revoked", nodeId, nonce)),
+          });
+        }
+      }
+      throw new GatewayError(403, "Refused");
+    }
 
     // Signed with the runner's nonce: the runner takes only a challenge given for its own request.
     const challenge = issueChallenge(nodeId, panel.generation, nonce);

@@ -534,6 +534,8 @@ const PURPOSES = {
   session: "aethera-session-v1",
   order: "aethera-order-v1",
   address: "aethera-address-v1",
+  // The panel's word that a node is revoked, for one challenge request (nonce): see RevokedAnswer.
+  revoked: "aethera-revoked-v1",
 } as const;
 
 /**
