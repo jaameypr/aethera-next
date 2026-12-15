@@ -380,7 +380,7 @@ describe("adding a CloudNet node", () => {
     const free = await createNetwork("Spare", "spare", new mongoose.Types.ObjectId().toString());
     const list = await (await GET(req("/api/nodes", "GET", headers), ctx())).json();
     expect(list.cloudnetSetup).toEqual({ ready: true });
-    expect(list.networks).toEqual([free]);
+    expect(list.networks).toEqual([{ id: free.id, name: free.name, key: free.key }]);
     // The network the waiting node holds, by its name: added again, it keeps it.
     const main = await mongoose.connection.collection("networks").findOne({ key: "main" });
     expect(list.waitingNetworks).toEqual([{ id: main!._id.toString(), name: "Main", key: "main", nodeName: "lobby-1" }]);

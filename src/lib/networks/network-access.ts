@@ -4,6 +4,7 @@ import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { NetworkModel, type INetwork } from "@/lib/db/models/network";
 import { HttpError } from "@/lib/api/errors";
+import { objectIdOf } from "./ids";
 import { isNetworkKey } from "./network.service";
 import {
   isNetworkMemberRole,
@@ -35,17 +36,12 @@ export interface NetworkListRow {
   role: NetworkRole;
 }
 
-/** An id as the panel makes them: 24 hex digits (ObjectId.isValid also takes any 12 characters). */
-export function isObjectIdText(v: unknown): v is string {
-  return typeof v === "string" && /^[0-9a-f]{24}$/i.test(v);
-}
-
 type AccessDoc = Pick<INetwork, "_id" | "key" | "name" | "owner"> & Partial<Pick<INetwork, "members" | "description">>;
 
-/** The user's role in the network: owner, a member's known role, or none. */
-function roleIn(doc: AccessDoc, userId: string): NetworkRole | null {
-  if (doc.owner.toString() === userId) return "owner";
-  const member = (doc.members ?? []).find((m) => m.userId.toString() === userId);
+/** The user's role in the network: owner, a member's known role, or none. Ids compare as ObjectIds. */
+function roleIn(doc: AccessDoc, uid: mongoose.Types.ObjectId): NetworkRole | null {
+  if (uid.equals(doc.owner)) return "owner";
+  const member = (doc.members ?? []).find((m) => uid.equals(m.userId));
   return member && isNetworkMemberRole(member.role) ? member.role : null;
 }
 
@@ -61,14 +57,14 @@ function openTo(uid: mongoose.Types.ObjectId) {
  * roles or permissions.
  */
 export async function resolveNetworkAccess(key: string, userId: string): Promise<NetworkAccess | null> {
-  if (!isNetworkKey(key) || !isObjectIdText(userId)) return null;
+  const uid = objectIdOf(userId);
+  if (!isNetworkKey(key) || !uid) return null;
   await connectDB();
-  const uid = new mongoose.Types.ObjectId(userId);
   const doc = await NetworkModel.findOne({ key, ...openTo(uid) })
     .select("_id key name owner members")
     .lean<AccessDoc>();
   if (!doc) return null;
-  const role = roleIn(doc, userId);
+  const role = roleIn(doc, uid);
   if (!role) return null;
   return { id: doc._id.toString(), key: doc.key, name: doc.name, role, permissions: networkPermissionsOf(role) };
 }
@@ -91,14 +87,15 @@ export async function assertNetworkPermission(
 
 /** The networks a user owns or is a member of, with the user's role, by name. */
 export async function networksOpenTo(userId: string): Promise<NetworkListRow[]> {
-  if (!isObjectIdText(userId)) return [];
+  const uid = objectIdOf(userId);
+  if (!uid) return [];
   await connectDB();
-  const docs = await NetworkModel.find(openTo(new mongoose.Types.ObjectId(userId)))
+  const docs = await NetworkModel.find(openTo(uid))
     .select("_id key name description owner members")
     .sort({ name: 1, key: 1 })
     .lean<AccessDoc[]>();
   return docs.flatMap((doc) => {
-    const role = roleIn(doc, userId);
+    const role = roleIn(doc, uid);
     return role
       ? [{ id: doc._id.toString(), key: doc.key, name: doc.name, description: doc.description ?? "", role }]
       : [];
@@ -107,7 +104,8 @@ export async function networksOpenTo(userId: string): Promise<NetworkListRow[]> 
 
 /** Whether a user owns or is a member of any network (the nav entry). */
 export async function hasAnyNetwork(userId: string): Promise<boolean> {
-  if (!isObjectIdText(userId)) return false;
+  const uid = objectIdOf(userId);
+  if (!uid) return false;
   await connectDB();
-  return !!(await NetworkModel.exists(openTo(new mongoose.Types.ObjectId(userId))));
+  return !!(await NetworkModel.exists(openTo(uid)));
 }

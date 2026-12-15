@@ -194,3 +194,92 @@ describe("the network's log", () => {
     for (const entry of page.entries) expect(entry.projectName).toBe("New");
   });
 });
+
+describe("no change without its entry", () => {
+  it("makes no network when its entry cannot be written", async () => {
+    vi.spyOn(ProjectLogModel, "create").mockRejectedValueOnce(new Error("database down"));
+    await expect(networks.createNetwork("Lobby net", "lobby", owner)).rejects.toThrow("database down");
+    expect(await NetworkModel.countDocuments({})).toBe(0);
+  });
+
+  it("leaves no entry for a network whose key is taken", async () => {
+    await networks.createNetwork("Lobby net", "lobby", owner);
+    expect(await refusal(networks.createNetwork("Other", "lobby", owner))).toEqual({ status: 409, code: "NETWORK_KEY_TAKEN" });
+    expect(await ProjectLogModel.countDocuments({ action: "NETWORK_CREATED" })).toBe(1);
+    expect(await NetworkModel.countDocuments({})).toBe(1);
+  });
+
+  it("logs the network under the id it gets", async () => {
+    const row = await networks.createNetwork("Lobby net", "lobby", owner);
+    const entry = await ProjectLogModel.findOne({ action: "NETWORK_CREATED" }).lean();
+    expect(entry?.projectKey).toBe("_network:" + row.id);
+    expect(entry?.details).toEqual({ networkId: row.id, networkName: "Lobby net", networkKey: "lobby" });
+  });
+
+  it("changes nothing when the update's entry cannot be written", async () => {
+    const row = await networks.createNetwork("Lobby net", "lobby", owner);
+    vi.spyOn(ProjectLogModel, "create").mockRejectedValueOnce(new Error("database down"));
+    await expect(networks.updateNetwork(row.id, owner, { name: "New" })).rejects.toThrow("database down");
+    expect((await NetworkModel.findById(row.id).lean())?.name).toBe("Lobby net");
+  });
+
+  it("answers 409 NETWORK_CHANGED, and takes its entry back, when another change came first", async () => {
+    const row = await networks.createNetwork("Lobby net", "lobby", owner);
+    const real = NetworkModel.updateOne.bind(NetworkModel);
+    vi.spyOn(NetworkModel, "updateOne").mockImplementationOnce(((filter: any, update: any, options: any) =>
+      (async () => {
+        // Someone else renames it between the read and the write.
+        await mongoose.connection.db!.collection("networks").updateOne(
+          { _id: new mongoose.Types.ObjectId(row.id) },
+          { $set: { name: "Theirs" } },
+        );
+        return real(filter, update, options);
+      })()) as any);
+    expect(await refusal(networks.updateNetwork(row.id, owner, { name: "Mine" }))).toEqual({
+      status: 409,
+      code: "NETWORK_CHANGED",
+    });
+    expect((await NetworkModel.findById(row.id).lean())?.name).toBe("Theirs");
+    expect(await ProjectLogModel.countDocuments({ action: "NETWORK_UPDATED" })).toBe(0);
+  });
+
+  it("keeps the entry when the write fails without saying whether it happened", async () => {
+    const row = await networks.createNetwork("Lobby net", "lobby", owner);
+    vi.spyOn(NetworkModel, "updateOne").mockRejectedValueOnce(new Error("connection reset"));
+    await expect(networks.updateNetwork(row.id, owner, { name: "New" })).rejects.toThrow("connection reset");
+    expect(await ProjectLogModel.countDocuments({ action: "NETWORK_UPDATED" })).toBe(1);
+  });
+
+  it("updates a network from before #57 that has no description field", async () => {
+    const row = await networks.createNetwork("Lobby net", "lobby", owner);
+    await mongoose.connection.db!.collection("networks").updateOne(
+      { _id: new mongoose.Types.ObjectId(row.id) },
+      { $unset: { description: "" } },
+    );
+    const changed = await networks.updateNetwork(row.id, owner, { name: "New" });
+    expect(changed).toMatchObject({ name: "New", description: "" });
+    expect(await ProjectLogModel.countDocuments({ action: "NETWORK_UPDATED" })).toBe(1);
+  });
+});
+
+describe("ids in upper-case hex", () => {
+  it("keep the owner's canonical id", async () => {
+    const row = await networks.createNetwork("Lobby net", "lobby", owner.toUpperCase());
+    expect((await NetworkModel.findById(row.id).lean())?.owner.toString()).toBe(owner);
+    const entry = await ProjectLogModel.findOne({ action: "NETWORK_CREATED" }).lean();
+    expect(entry?.actor.toString()).toBe(owner);
+  });
+
+  it("name the same network in an update, logged under its canonical id", async () => {
+    const row = await networks.createNetwork("Lobby net", "lobby", owner);
+    await networks.updateNetwork(row.id.toUpperCase(), owner, { name: "New" });
+    const entry = await ProjectLogModel.findOne({ action: "NETWORK_UPDATED" }).lean();
+    expect(entry?.projectKey).toBe("_network:" + row.id);
+    expect((entry?.details as { networkId?: string }).networkId).toBe(row.id);
+  });
+
+  it("are refused as an owner when they are not 24 hex digits", async () => {
+    expect(await refusal(networks.createNetwork("Lobby net", "lobby", "abcdefghijkl"))).toEqual({ status: 400, code: undefined });
+    expect(await NetworkModel.countDocuments({})).toBe(0);
+  });
+});

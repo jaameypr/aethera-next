@@ -15,7 +15,8 @@ import {
 import { NodeModel } from "@/lib/db/models/node";
 import { CLOUDNET_VERSION } from "@/lib/nodes/cloudnet-pins";
 import { badRequest, HttpError } from "@/lib/api/errors";
-import { logNetworkAction } from "./network-log";
+import { canonicalId, objectIdOf } from "./ids";
+import { changeWithEntry } from "./network-log";
 
 export { NETWORK_KEY };
 
@@ -23,7 +24,8 @@ export { NETWORK_KEY };
  * CloudNet networks (#56, #57): made with a name, a key and maybe a
  * description by a user who becomes their owner; renamed and described
  * again from their settings. Every change is logged under the network
- * (`_network:<id>`).
+ * (`_network:<id>`), with changeWithEntry: the entry first, so that no
+ * change is ever without its entry.
  */
 
 export interface NetworkRow {
@@ -70,10 +72,16 @@ function toRow(doc: Pick<INetwork, "_id" | "name" | "key"> & Partial<Pick<INetwo
   };
 }
 
+/** Whether a failed write certainly wrote nothing: a taken key, or a record the schema refused. */
+function wroteNothing(err: unknown): boolean {
+  return (err as { code?: number }).code === 11000 || (err as { name?: string }).name === "ValidationError";
+}
+
 /**
  * Makes a network owned by `ownerId`, with a new cluster id and the CloudNet
- * version of this panel, and logs it under the network. A key that is taken
- * is a conflict. When the entry cannot be written, the network goes again.
+ * version of this panel. Its NETWORK_CREATED entry is written first, under
+ * the id the network then gets; when the network is not made (a key that is
+ * taken: 409 NETWORK_KEY_TAKEN), the entry is taken back.
  */
 export async function createNetwork(
   name: string,
@@ -86,38 +94,44 @@ export async function createNetwork(
   if (!isNetworkKey(key)) throw new HttpError(400, KEY_RULE, "BAD_KEY");
   const about = networkDescription(description);
   if (about === null) throw new HttpError(400, DESCRIPTION_RULE, "BAD_DESCRIPTION");
-  if (!mongoose.Types.ObjectId.isValid(ownerId)) throw badRequest("Not a user");
+  const owner = objectIdOf(ownerId);
+  if (!owner) throw badRequest("Not a user");
   await connectDB();
-  let made;
-  try {
-    made = await NetworkModel.create({
-      name: kept,
-      key,
-      description: about,
-      owner: ownerId,
-      members: [],
-      clusterId: randomUUID(),
-      cloudnetVersion: CLOUDNET_VERSION,
-    });
-  } catch (err) {
-    if ((err as { code?: number }).code === 11000) throw new HttpError(409, "A network with this key exists", "NETWORK_KEY_TAKEN");
-    throw err;
+
+  const _id = new mongoose.Types.ObjectId();
+  const id = _id.toString();
+  const outcome: { row?: NetworkRow; refused?: unknown } = {};
+  await changeWithEntry(
+    id,
+    "NETWORK_CREATED",
+    owner.toString(),
+    { networkId: id, networkName: kept, networkKey: key },
+    async () => {
+      try {
+        const made = await NetworkModel.create({
+          _id,
+          name: kept,
+          key,
+          description: about,
+          owner,
+          members: [],
+          clusterId: randomUUID(),
+          cloudnetVersion: CLOUDNET_VERSION,
+        });
+        outcome.row = toRow(made);
+        return true;
+      } catch (err) {
+        if (!wroteNothing(err)) throw err;
+        outcome.refused = err;
+        return false;
+      }
+    },
+  );
+  if (outcome.row) return outcome.row;
+  if ((outcome.refused as { code?: number }).code === 11000) {
+    throw new HttpError(409, "A network with this key exists", "NETWORK_KEY_TAKEN");
   }
-  const row = toRow(made);
-  try {
-    await logNetworkAction(row.id, "NETWORK_CREATED", ownerId, {
-      networkId: row.id,
-      networkName: row.name,
-      networkKey: row.key,
-    });
-  } catch (err) {
-    // No network without its entry.
-    await NetworkModel.deleteOne({ _id: made._id }).catch((cleanup: unknown) =>
-      console.warn(`[networks] The network ${key}, whose entry could not be written, could not be taken away again:`, cleanup),
-    );
-    throw err;
-  }
-  return row;
+  throw outcome.refused;
 }
 
 /**
@@ -126,6 +140,8 @@ export async function createNetwork(
  * logged as NETWORK_UPDATED: the name with `from` and `to`, the description
  * only as `description: true` (its text can be long). A value that stayed
  * the same is not logged, and nothing at all is written when nothing differs.
+ * The write is conditional on the values the entry names as before: a change
+ * that lost a race to another one is 409 NETWORK_CHANGED, without an entry.
  */
 export async function updateNetwork(
   networkId: string,
@@ -139,31 +155,36 @@ export async function updateNetwork(
   if (hasName && name === null) throw new HttpError(400, NAME_RULE, "BAD_NAME");
   const description = hasDescription ? networkDescription(patch.description) : null;
   if (hasDescription && description === null) throw new HttpError(400, DESCRIPTION_RULE, "BAD_DESCRIPTION");
-  if (!mongoose.Types.ObjectId.isValid(networkId)) throw new HttpError(404, "Network not found", "NETWORK_NOT_FOUND");
+  const id = canonicalId(networkId);
+  if (!id) throw new HttpError(404, "Network not found", "NETWORK_NOT_FOUND");
   await connectDB();
 
-  const current = await NetworkModel.findById(networkId).select("name key description cloudnetVersion").lean<INetwork>();
-  if (!current) throw new HttpError(404, "Network not found", "NETWORK_NOT_FOUND");
-  const set: Record<string, string> = {};
-  if (name !== null && name !== current.name) set.name = name;
-  if (description !== null && description !== (current.description ?? "")) set.description = description;
-  if (!Object.keys(set).length) return toRow(current);
-
-  // The values before this change, read in the same step that changes them.
-  const before = await NetworkModel.findOneAndUpdate({ _id: networkId }, { $set: set }, { new: false, runValidators: true })
-    .select("name key description cloudnetVersion")
-    .lean<INetwork>();
+  const before = await NetworkModel.findById(id).select("name key description cloudnetVersion").lean<INetwork>();
   if (!before) throw new HttpError(404, "Network not found", "NETWORK_NOT_FOUND");
+  const beforeDescription = before.description ?? "";
+  const set: Record<string, string> = {};
+  if (name !== null && name !== before.name) set.name = name;
+  if (description !== null && description !== beforeDescription) set.description = description;
+  if (!Object.keys(set).length) return toRow(before);
+
   const after = { ...before, ...set } as INetwork;
-  const details: Record<string, unknown> = { networkId, networkKey: before.key, networkName: after.name };
-  if (set.name !== undefined && set.name !== before.name) {
+  const details: Record<string, unknown> = { networkId: id, networkKey: before.key, networkName: after.name };
+  if (set.name !== undefined) {
     details.from = before.name;
     details.to = set.name;
   }
-  if (set.description !== undefined && set.description !== (before.description ?? "")) details.description = true;
-  if (details.from !== undefined || details.description) {
-    await logNetworkAction(networkId, "NETWORK_UPDATED", actorId, details);
-  }
+  if (set.description !== undefined) details.description = true;
+  // A record from before #57 has no description field: "" stands for it.
+  const sameDescription = before.description === undefined ? { $in: [null, ""] } : before.description;
+  const changed = await changeWithEntry(id, "NETWORK_UPDATED", actorId, details, async () => {
+    const res = await NetworkModel.updateOne(
+      { _id: id, name: before.name, description: sameDescription },
+      { $set: set },
+      { runValidators: true },
+    );
+    return res.modifiedCount === 1;
+  });
+  if (!changed) throw new HttpError(409, "The network was changed meanwhile: load it again", "NETWORK_CHANGED");
   return toRow(after);
 }
 

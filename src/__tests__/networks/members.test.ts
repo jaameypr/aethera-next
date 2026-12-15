@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import mongoose from "mongoose";
 import { HttpError } from "@/lib/api/errors";
 import { networkFixture, setUpNetworkDb, type NetworkFixture } from "./fixture";
@@ -8,6 +8,10 @@ import { networkFixture, setUpNetworkDb, type NetworkFixture } from "./fixture";
 // made one; a user is a member once.
 
 setUpNetworkDb();
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 let access: typeof import("@/lib/networks/network-access");
 let members: typeof import("@/lib/networks/members.service");
@@ -220,5 +224,155 @@ describe("removing a member", () => {
     );
     await members.removeNetworkMember(a, f.users.admin, f.users.viewer);
     expect((await access.resolveNetworkAccess(other.key, f.users.viewer))?.role).toBe("viewer");
+  });
+});
+
+describe("a user id in upper-case hex", () => {
+  // Mongo casts it to the same ObjectId as its lower-case text: it is the
+  // same user, and every entry names the user by the canonical id.
+  const upper = (id: string) => id.toUpperCase();
+
+  it("adds the same user once, with its entry under the canonical id", async () => {
+    const { f, a } = await setUp();
+    const row = await members.addNetworkMember(a, f.users.admin, upper(f.users.outsider), "viewer");
+    expect(row).toMatchObject({ userId: f.users.outsider, username: await username(f.users.outsider), role: "viewer" });
+    const logged = await entries(f, "NETWORK_MEMBER_ADDED");
+    expect(logged).toHaveLength(1);
+    expect(logged[0].details).toMatchObject({ memberId: f.users.outsider, member: await username(f.users.outsider) });
+    for (const again of [f.users.outsider, upper(f.users.outsider)]) {
+      expect(await refusal(members.addNetworkMember(a, f.users.admin, again, "manager"))).toEqual({
+        status: 409,
+        code: "ALREADY_MEMBER",
+      });
+    }
+    expect(await entries(f, "NETWORK_MEMBER_ADDED")).toHaveLength(1);
+  });
+
+  it("is the owner still: 409 IS_OWNER, and no entry", async () => {
+    const { f, a } = await setUp();
+    expect(await refusal(members.addNetworkMember(a, f.users.admin, upper(f.users.owner), "admin"))).toEqual({
+      status: 409,
+      code: "IS_OWNER",
+    });
+    expect(await entries(f, "NETWORK_MEMBER_ADDED")).toHaveLength(0);
+    expect((await access.resolveNetworkAccess(f.key, f.users.owner))?.role).toBe("owner");
+  });
+
+  it("changes the member's role, with its entry", async () => {
+    const { f, a } = await setUp();
+    const row = await members.setNetworkMemberRole(a, f.users.admin, upper(f.users.viewer), "manager");
+    expect(row).toMatchObject({ userId: f.users.viewer, username: await username(f.users.viewer), role: "manager" });
+    const logged = await entries(f, "NETWORK_MEMBER_ROLE_CHANGED");
+    expect(logged).toHaveLength(1);
+    expect(logged[0].details).toMatchObject({ memberId: f.users.viewer, from: "viewer", to: "manager" });
+    expect((await access.resolveNetworkAccess(f.key, f.users.viewer))?.role).toBe("manager");
+  });
+
+  it("keeps the same role without an entry", async () => {
+    const { f, a } = await setUp();
+    const row = await members.setNetworkMemberRole(a, f.users.admin, upper(f.users.viewer), "viewer");
+    expect(row).toMatchObject({ userId: f.users.viewer, role: "viewer" });
+    expect(await entries(f, "NETWORK_MEMBER_ROLE_CHANGED")).toHaveLength(0);
+  });
+
+  it("removes the member, with its entry", async () => {
+    const { f, a } = await setUp();
+    await members.removeNetworkMember(a, f.users.admin, upper(f.users.viewer));
+    expect(await access.resolveNetworkAccess(f.key, f.users.viewer)).toBeNull();
+    const logged = await entries(f, "NETWORK_MEMBER_REMOVED");
+    expect(logged).toHaveLength(1);
+    expect(logged[0].details).toMatchObject({ memberId: f.users.viewer, member: await username(f.users.viewer), role: "viewer" });
+  });
+
+  it("does not make the owner a member to change or remove", async () => {
+    const { f, a } = await setUp();
+    expect(await refusal(members.setNetworkMemberRole(a, f.users.admin, upper(f.users.owner), "viewer"))).toEqual({
+      status: 404,
+      code: "NOT_MEMBER",
+    });
+    expect(await refusal(members.removeNetworkMember(a, f.users.admin, upper(f.users.owner)))).toEqual({
+      status: 404,
+      code: "NOT_MEMBER",
+    });
+    expect(await ProjectLogModel.countDocuments({ projectKey: `_network:${f.id}`, action: /^NETWORK_MEMBER_/ })).toBe(0);
+  });
+
+  it("gives the same access, by the same role", async () => {
+    const f = await networkFixture();
+    for (const who of ["owner", "admin", "manager", "viewer"] as const) {
+      const mine = await access.resolveNetworkAccess(f.key, upper(f.users[who]));
+      expect(mine?.role).toBe(who);
+    }
+    expect(await access.resolveNetworkAccess(f.key, upper(f.users.outsider))).toBeNull();
+    expect(await access.resolveNetworkAccess(f.key, upper(f.users.superadmin))).toBeNull();
+    expect((await access.networksOpenTo(upper(f.users.viewer))).map((n) => n.role)).toEqual(["viewer"]);
+    expect(await access.hasAnyNetwork(upper(f.users.manager))).toBe(true);
+  });
+});
+
+describe("no member change without its entry", () => {
+  const logDown = () => vi.spyOn(ProjectLogModel, "create").mockRejectedValueOnce(new Error("database down"));
+
+  it("adds no one when the entry cannot be written", async () => {
+    const { f, a } = await setUp();
+    logDown();
+    await expect(members.addNetworkMember(a, f.users.admin, f.users.outsider, "viewer")).rejects.toThrow("database down");
+    expect(await access.resolveNetworkAccess(f.key, f.users.outsider)).toBeNull();
+  });
+
+  it("changes no role when the entry cannot be written", async () => {
+    const { f, a } = await setUp();
+    logDown();
+    await expect(members.setNetworkMemberRole(a, f.users.admin, f.users.viewer, "admin")).rejects.toThrow("database down");
+    expect((await access.resolveNetworkAccess(f.key, f.users.viewer))?.role).toBe("viewer");
+  });
+
+  it("removes no one when the entry cannot be written", async () => {
+    const { f, a } = await setUp();
+    logDown();
+    await expect(members.removeNetworkMember(a, f.users.admin, f.users.viewer)).rejects.toThrow("database down");
+    expect((await access.resolveNetworkAccess(f.key, f.users.viewer))?.role).toBe("viewer");
+  });
+
+  /** Lets another change to the viewer happen between the read and the write. */
+  function raceWith(f: NetworkFixture, role: string) {
+    const real = NetworkModel.updateOne.bind(NetworkModel);
+    vi.spyOn(NetworkModel, "updateOne").mockImplementationOnce(((filter: any, update: any, options: any) =>
+      (async () => {
+        await mongoose.connection.db!.collection("networks").updateOne(
+          { _id: new mongoose.Types.ObjectId(f.id), "members.userId": new mongoose.Types.ObjectId(f.users.viewer) },
+          { $set: { "members.$.role": role } },
+        );
+        return real(filter, update, options);
+      })()) as any);
+  }
+
+  it("answers 409 MEMBER_CHANGED to a role change that came second, and takes its entry back", async () => {
+    const { f, a } = await setUp();
+    raceWith(f, "admin");
+    expect(await refusal(members.setNetworkMemberRole(a, f.users.admin, f.users.viewer, "manager"))).toEqual({
+      status: 409,
+      code: "MEMBER_CHANGED",
+    });
+    expect((await access.resolveNetworkAccess(f.key, f.users.viewer))?.role).toBe("admin");
+    expect(await entries(f, "NETWORK_MEMBER_ROLE_CHANGED")).toHaveLength(0);
+  });
+
+  it("answers 409 MEMBER_CHANGED to a removal that came second, and takes its entry back", async () => {
+    const { f, a } = await setUp();
+    raceWith(f, "admin");
+    expect(await refusal(members.removeNetworkMember(a, f.users.admin, f.users.viewer))).toEqual({
+      status: 409,
+      code: "MEMBER_CHANGED",
+    });
+    expect((await access.resolveNetworkAccess(f.key, f.users.viewer))?.role).toBe("admin");
+    expect(await entries(f, "NETWORK_MEMBER_REMOVED")).toHaveLength(0);
+  });
+
+  it("keeps the entry when the write fails without saying whether it happened", async () => {
+    const { f, a } = await setUp();
+    vi.spyOn(NetworkModel, "updateOne").mockRejectedValueOnce(new Error("connection reset"));
+    await expect(members.removeNetworkMember(a, f.users.admin, f.users.viewer)).rejects.toThrow("connection reset");
+    expect(await entries(f, "NETWORK_MEMBER_REMOVED")).toHaveLength(1);
   });
 });
