@@ -35,6 +35,7 @@ export const PANEL_PORT = 8443;
 /** Stand-ins for the machine the panel runs on (panel-host.ts), each with a Docker of its own. */
 export const PANEL_HOSTS = [
   { name: "nodes-test-cn-panel", image: "debian:12", ip: "172.31.250.33", volume: "nodes-test-cn-panel-docker" },
+  { name: "nodes-test-cn-panel-jammy", image: "ubuntu:22.04", ip: "172.31.250.35", volume: "nodes-test-cn-panel-jammy-docker" },
   { name: "nodes-test-cn-panel-noble", image: "ubuntu:24.04", ip: "172.31.250.34", volume: "nodes-test-cn-panel-noble-docker" },
 ] as const;
 /** Another machine on the stand-ins' network, for a moment: one that may set its own routes. */

@@ -55,9 +55,10 @@ import { nodeMaker } from "./maker";
 // What the panel asks of its own machine is asked there, from inside its
 // container, by the host code of this checkout.
 //
-// Debian 12 runs every row; Ubuntu 24.04 (another systemd) the install, the
-// walls, the memory limit, the servers beside it and the ports. Opt in: it
-// downloads Docker, Java, CloudNet and Velocity, and takes an hour or more.
+// Debian 12 runs every row; Ubuntu 22.04 and 24.04 (other systemds, other
+// nftables) the install, the walls, the memory limit, the servers beside it,
+// the ports, the router's way to the proxy and the uninstall. Opt in: it
+// downloads Docker, Java, CloudNet and Velocity, and takes half an hour or more.
 //
 //   NODES_TEST_LOCAL_NODE=1 npx vitest run src/__tests__/nodes/local-node.docker.test.ts
 
@@ -254,6 +255,9 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
     /** An install token that is not used yet, for the node `nodeId`. */
     let token = "";
     let networkCount = 0;
+    // The machines share the panel and its database: each has names of its own, as one a network gave up is held for it.
+    const letter = "dju"[PANEL_HOSTS.indexOf(m)];
+    const lobby = `lobby-${letter}`;
     /** The containers and the machine's own firewall before CloudNet came. */
     let containersBefore = "";
     let rulesBefore = "";
@@ -271,7 +275,7 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
     /** A network of its own, and a node in it that waits for its install. */
     async function newNode(): Promise<{ nodeId: string; token: string; network: { id: string; key: string } }> {
       const { createNetwork } = await import("@/lib/networks/network.service");
-      const n = `${++networkCount}${full ? "d" : "u"}`;
+      const n = `${++networkCount}${letter}`;
       const made = await createNetwork(`Local ${n}`, `local${n}`, admin);
       const added = await nodes.addNode(`local-${n}`, await nodeMaker(admin), { role: "cloudnet", network: { id: made.id } });
       return { nodeId: added.nodeId, token: added.token, network: { id: made.id, key: made.key } };
@@ -311,7 +315,8 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
     /** What another machine on the network is answered on the stand-in's 25565 for a hostname. */
     const ping = (hostname: string) => {
       const octal = [...pingBytes(hostname)].map((b) => `\\${b.toString(8).padStart(3, "0")}`).join("");
-      return exec(NODE1.name, `printf '${octal}' | nc -w 5 ${m.ip} 25565 2>/dev/null`).out;
+      // Its side stays open for a while, as a client's does: a router drops one that says it is done.
+      return exec(NODE1.name, `{ printf '${octal}'; sleep 2; } | nc -w 5 ${m.ip} 25565 2>/dev/null`).out;
     };
     const serverAnswers = () => exec(NODE1.name, `nc -w 5 ${m.ip} ${SERVER_PORT} </dev/null`).out.includes("here");
 
@@ -322,10 +327,13 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
         m.name,
         [
           `curl -fsS -o /tmp/claims ${harness.panelUrl}${RELEASE_PATH}${cloudnetAsset("amd64")} && chmod 0755 /tmp/claims || exit 90`,
-          "rm -rf /tmp/claims-state && install -d -m 0700 -o nobody /tmp/claims-state || exit 91",
-          `AETHERA_INSTALL_TOKEN=${t} AETHERA_RUNNER_STATE=/tmp/claims-state AETHERA_LOCAL_NODE='${claim}' NODE_EXTRA_CA_CERTS=${CA_FILE} \\`,
+          "rm -rf /tmp/claims-state /tmp/claims-lib && install -d -m 0700 -o nobody /tmp/claims-state || exit 91",
+          // The library the script would have installed, beside it: nothing is installed here.
+          "mkdir -m 0755 /tmp/claims-lib && cd /tmp/claims-lib && apt-get download -qq libatomic1 >/dev/null 2>&1 && dpkg -x ./*.deb . || exit 92",
+          'lib=$(dirname "$(find /tmp/claims-lib -name "libatomic.so.1" | head -n 1)"); cd /',
+          `AETHERA_INSTALL_TOKEN=${t} AETHERA_RUNNER_STATE=/tmp/claims-state AETHERA_LOCAL_NODE='${claim}' NODE_EXTRA_CA_CERTS=${CA_FILE} LD_LIBRARY_PATH=$lib \\`,
           `  runuser -u nobody -- /tmp/claims enroll --panel ${harness.panelUrl} 2>&1`,
-          "s=$?; rm -rf /tmp/claims /tmp/claims-state; exit $s",
+          "s=$?; rm -rf /tmp/claims /tmp/claims-state /tmp/claims-lib; exit $s",
         ].join("\n"),
         { timeoutMs: 2 * MINUTE },
       );
@@ -430,6 +438,10 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
     });
 
     it("1: the panel's machine, with its database and a server", async () => {
+      // As a panel that never routed: the machine before this one had a domain.
+      const { SystemSettingsModel } = await import("@/lib/db/models/system-settings");
+      await SystemSettingsModel.updateOne({ key: "system" }, { $unset: { playersDomain: 1 } });
+      (await import("@/lib/routing/routes-sync")).forgetRoutes("local");
       await panelHost(m, harness.panelUrl);
       expect(await ports.findPortUse({ host: null, ports: [SERVER_PORT] })).toEqual({ port: SERVER_PORT, protocol: "tcp", by: "container" });
       expect(await localNodes.localNode()).toBeNull();
@@ -510,7 +522,7 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       walledOff();
     }, 10 * MINUTE);
 
-    onDebian("7: CloudNet reaches its own ports, name service and the internet, and nothing else of this machine", () => {
+    it("7: CloudNet reaches its own ports, name service and the internet, and nothing else of this machine", () => {
       const reach = (user: string, url: string) =>
         exec(m.name, `runuser -u ${user} -- curl -s -o /dev/null --http0.9 --max-time 10 '${url}'`).status;
       const mongod = on("docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' aethera-mongo").trim();
@@ -599,6 +611,16 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       await until("the listener", () => listening(30123).length > 0, 10_000);
       const list = await cloudnet.listNodePorts(nodeId);
       on("pkill -u cloudnet -x perl");
+      // Where systemd can, the unit's processes cannot even open such a port, but their own and "any free one".
+      if (on("systemctl --version").includes("+BPF_FRAMEWORK")) {
+        const opens = (port: number) =>
+          exec(
+            m.name,
+            `echo $$ > /sys/fs/cgroup$(systemctl show -p ControlGroup --value cloudnet.service)/cgroup.procs && exec runuser -u cloudnet -- perl -MIO::Socket::INET -e 'exit(IO::Socket::INET->new(Listen => 1, LocalAddr => "127.0.0.1", LocalPort => ${port}) ? 0 : 7)'`,
+          ).status;
+        expect([30123, 25565, FROM - 1, TO + 1].map(opens)).toEqual([7, 7, 7, 7]);
+        expect([0, FROM + 9, TO].map(opens)).toEqual([0, 0, 0]);
+      }
       expect(list.local).toEqual({ proxyPort: PROXY_PORT, servicePorts: [FROM, TO], proxyAddress: bridge(), outside: [30123] });
       // The firewall is the owner's: nothing is opened from the panel.
       expect(await refusal(cloudnet.openNodePort(nodeId, { port: 25580, proto: "tcp" }, admin))).toBe("FIREWALL_NOT_OURS");
@@ -626,13 +648,13 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       await nodes.revokeNode(second.nodeId, admin);
     }, 10 * MINUTE);
 
-    onDebian("12: the panel's router passes the network's hostname on to its proxy, and no other name; nobody else reaches it", async () => {
+    it("12: the panel's router passes the network's hostname on to its proxy, and no other name; nobody else reaches it", async () => {
       const { setPlayersDomain } = await import("@/lib/routing/routing.service");
       await setPlayersDomain("local", DOMAIN, admin);
-      await localRoutes.setLocalRoute(network, admin, { name: "lobby", proxyProtocol: false });
+      await localRoutes.setLocalRoute(network, admin, { name: lobby, proxyProtocol: false });
       await until("the route", async () => (await localRoutes.localRouteOf(network))?.route.live === true, 5 * MINUTE);
-      expect((await localRoutes.localRouteOf(network))?.route).toMatchObject({ hostname: `lobby.${DOMAIN}`, reason: null, why: null });
-      await until("Velocity's answer", () => ping(`lobby.${DOMAIN}`).includes("Velocity"), MINUTE);
+      expect((await localRoutes.localRouteOf(network))?.route).toMatchObject({ hostname: `${lobby}.${DOMAIN}`, reason: null, why: null });
+      await until("Velocity's answer", () => ping(`${lobby}.${DOMAIN}`).includes("Velocity"), MINUTE);
       expect(ping(`other.${DOMAIN}`)).not.toContain("Velocity");
       // Past the router it is closed: at the machine's own address, and at
       // the bridge's for a neighbour who sends what is for that one here.
@@ -703,7 +725,11 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       expect(cloudnetUp).toBeGreaterThanOrEqual(walls);
       on("nft list table inet aethera_cloudnet");
       await until("the proxy", () => listening(PROXY_PORT).includes(`${bridge()}:${PROXY_PORT}`), 5 * MINUTE);
-      await until("the hostname", () => ping(`lobby.${DOMAIN}`).includes("Velocity"), 3 * MINUTE);
+      // The panel does this at its own start (event-listener): Docker alone leaves a router that was told to
+      // read its routes again (a signal, and so "stopped by hand" to Docker) as it is.
+      const { syncRoutes } = await import("@/lib/routing/routes-sync");
+      await syncRoutes("local", { force: true });
+      await until("the hostname", () => ping(`${lobby}.${DOMAIN}`).includes("Velocity"), 3 * MINUTE);
       containersBefore = containers();
       walledOff();
     }, 20 * MINUTE);
@@ -759,7 +785,7 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       walledOff();
     }, 20 * MINUTE);
 
-    onDebian("15: the uninstall leaves the panel's machine as it was, and its place is free again", async () => {
+    it("15: the uninstall leaves the panel's machine as it was, and its place is free again", async () => {
       const gone = await script("--role cloudnet --uninstall --yes", 20 * MINUTE);
       expect(gone.out).toContain("Done: the CloudNet node is removed from this machine.");
       expect(gone.status).toBe(0);
@@ -849,7 +875,7 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
         walledOff();
         expect(await ports.findPortUse({ host: servers.nodeId, ports: [FROM] })).toMatchObject({ port: FROM, by: "cloudnet" });
         // There is no router of the panel's own here.
-        expect(await refusal(localRoutes.setLocalRoute(network, admin, { name: "lobby" }))).toBe("LOCAL_HOST_OFF");
+        expect(await refusal(localRoutes.setLocalRoute(network, admin, { name: lobby }))).toBe("LOCAL_HOST_OFF");
         const update = await script("--update");
         expect(update.status, update.out).toBe(0);
         expect((await row(servers.nodeId))?.online).toBe(true);
