@@ -209,8 +209,6 @@ const IMPORTERS: Record<string, string[]> = {
   "src/instrumentation.ts": ["cloudnet-update", "cluster-job", "cluster-shut-out", "network-state"],
   // The role names of the record, and the limits of its rule for backups.
   "src/lib/db/models/network.ts": ["keys", "network-backup-types", "permissions"],
-  // How long a line is ever shown: how many lines of a service's log the install lets CloudNet keep.
-  "src/lib/nodes/install-cloudnet.ts": ["console-text"],
   // The role names, to say a member's role in the audit log.
   "src/lib/utils/activity-format.ts": ["permissions"],
   // A CloudNet node joins a network by its id, and gives it its version; its token's maker must have an open account
