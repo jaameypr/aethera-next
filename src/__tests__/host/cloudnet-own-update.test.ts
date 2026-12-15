@@ -15,6 +15,7 @@ import { CloudnetUpdates, fetchCloudnet, updateByHand } from "@/host/cloudnet/cl
 import { BackupJournal } from "@/host/cloudnet/backups/journal";
 import { localRest, type LocalRest } from "@/host/cloudnet/local-rest";
 import { removeTree } from "@/host/cloudnet/remove-tree";
+import { asCloudnetTakesIt } from "@/host/cloudnet/service-configuration";
 import { unzipOne } from "@/host/cloudnet/unzip";
 
 // An update of CloudNet itself (#65), from the runner's download to the end:
@@ -136,6 +137,7 @@ const service = (name: string, o: { isStatic?: boolean; state?: string; node?: s
       serviceId: { taskName: name.slice(0, at), nameSplitter: "-", taskServiceId: Number(name.slice(at + 1)), nodeUniqueId: o.node ?? "Node-1" },
       staticService: o.isStatic ?? true,
       processConfig: { jvmOptions: ["-Dmine=1"] },
+      retryConfiguration: { maxRetries: 0, backoffStrategy: [], eventReceivers: {} },
     },
   };
 };
@@ -191,7 +193,9 @@ function machine(
     }
     if (at === "/api/v3/cluster") return o.cluster ?? { nodes: [{ node: { uniqueId: "Node-1" }, local: true, state: "READY" }] };
     if (at.startsWith("/api/v3/service/create/serviceConfig")) {
-      const id = (body as { serviceId: { taskName: string; taskServiceId: number } }).serviceId;
+      const { serviceId: id, retryConfiguration: retry } = body as ReturnType<typeof service>["configuration"];
+      // As the real one refuses what it gave itself.
+      if (retry && retry.maxRetries < 1) throw new Error("CloudNet answered 400");
       const name = `${id.taskName}-${id.taskServiceId}`;
       if (o.refuses?.includes(name)) throw new Error("400");
       services.push(service(name));
@@ -428,6 +432,13 @@ describe("the update", () => {
     expect(made[0][2]).toMatchObject({ processConfig: { jvmOptions: ["-Dmine=1"] } });
   });
 
+  it("a configuration goes back to CloudNet with its retries only where it has some: its API refuses none of them", () => {
+    const { configuration } = service("Survival-1");
+    expect(asCloudnetTakesIt(configuration)).toEqual({ ...configuration, retryConfiguration: null });
+    const some = { ...configuration, retryConfiguration: { maxRetries: 2, backoffStrategy: [5000], eventReceivers: {} } };
+    expect(asCloudnetTakesIt(some)).toBe(some);
+  });
+
   it("starts them again after it went back too", async () => {
     await ready();
     const end = await update(machine({ services: [service("Survival-1")], answers: (v) => (v === NEW ? null : v) }));
@@ -591,6 +602,17 @@ describe("the files in CloudNet's folder", () => {
     await swapBack({ dir, id: ID });
     asBefore();
     await expect(swapBack({ dir, id: "../../etc" })).rejects.toThrow(/Not an update's id/);
+  });
+
+  it("has its copies on the disk before it replaces the first file", async () => {
+    const seen: unknown[] = [];
+    const sync = async (kept: string) => {
+      seen.push(path.relative(dir, kept), versionThere(), (await readdir(kept)).sort(), (await readdir(path.join(kept, "files"))).length);
+      throw new Error("this disk cannot be asked for it");
+    };
+    await swapIn({ dir, id: ID, staged: path.join(workFolder(helperDir), "files"), files: FILES, sync });
+    expect(seen).toEqual([path.join(KEPT_FOLDER, ID), OLD, ["files", "settings"], NAMES.length]);
+    expect(versionThere()).toBe(NEW);
   });
 
   it("leaves nothing of a copy that did not come to its end: CloudNet needs the room", async () => {

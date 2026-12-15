@@ -213,6 +213,11 @@ export async function startCloudnetUpdateUnit(): Promise<void> {
   await run(SYSTEMCTL, ["start", "--no-block", CLOUDNET_UPDATE_UNIT]);
 }
 
+/** Has the disk `dir` is on hold all that was written to it: one call, where a folder has thousands of files. */
+export async function syncDisk(dir: string): Promise<void> {
+  await run("/usr/bin/sync", ["-f", dir], { timeoutMs: 60_000 });
+}
+
 /**
  * The machine as an update of CloudNet changes it. What it does in
  * `cloudnetDir` runs as that folder's owner, the user CloudNet runs as, with

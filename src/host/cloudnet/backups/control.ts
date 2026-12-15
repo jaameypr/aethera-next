@@ -3,6 +3,7 @@ import { RELAY_ALLOWED, type RelayPairs, type RestAnswer, type RestCall } from "
 import { isServiceName } from "../../protocol/cloudnet-files";
 import type { Following } from "../live-log";
 import { RestRelay, type RestCredentials } from "../rest";
+import { asCloudnetTakesIt } from "../service-configuration";
 
 /**
  * What a backup or a restore asks of CloudNet, for one service by its name:
@@ -253,7 +254,7 @@ export class ServiceControl {
    */
   async createAgain(name: string, made: ServiceMade, configuration: Record<string, unknown> | null): Promise<boolean> {
     if (configuration) {
-      const answer = await this.call({ method: "POST", path: "/api/v3/service/create/serviceConfig", body: configuration });
+      const answer = await this.call({ method: "POST", path: "/api/v3/service/create/serviceConfig", body: asCloudnetTakesIt(configuration) });
       if (answer.status >= 200 && answer.status < 300 && (await this.facts(name))) return true;
     }
     if ((await this.task(made.task)) === null) return false;

@@ -31,7 +31,7 @@ import { runHelper } from "./helper/main";
 import { peerProblem } from "./helper/peer";
 import { HELPER_STATE_DIR, PORTS_FILE } from "./helper/ports";
 import { HELPER_RUNTIME_MAX_MS, type HelperRequest } from "./helper/request";
-import { cloudnetUpdateSystem, realSystem, startCloudnetUpdateUnit } from "./helper/system";
+import { cloudnetUpdateSystem, realSystem, startCloudnetUpdateUnit, syncDisk } from "./helper/system";
 import { LAST_UPDATE_FILE, OWN_EXE, readLastUpdate, RUNNER_BIN, runUpdate, updateFolder } from "./helper/update";
 import { realWireguardSystem } from "./helper/wireguard-system";
 import { localRest } from "./local-rest";
@@ -175,7 +175,7 @@ async function cloudnetFiles(args: string[]): Promise<void> {
     const { no, leftOut } = await makeReady({ dir, id, staged, files: JSON.parse(files) as PlacedFile[] });
     console.log(JSON.stringify({ no, leftOut: leftOut.slice(0, 20) }));
   } else if (what === "swap" && args.length === 5) {
-    await swapIn({ dir, id, staged, files: JSON.parse(files) as PlacedFile[] });
+    await swapIn({ dir, id, staged, files: JSON.parse(files) as PlacedFile[], sync: syncDisk });
   } else {
     throw new Error("Not one of cloudnet-files' uses");
   }

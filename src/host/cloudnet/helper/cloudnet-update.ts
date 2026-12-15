@@ -14,6 +14,7 @@ import {
 import { printable } from "../../protocol/messages";
 import { readSmall } from "../config";
 import type { LocalRest } from "../local-rest";
+import { asCloudnetTakesIt } from "../service-configuration";
 import {
   LAST_CLOUDNET_UPDATE_FILE,
   readWork,
@@ -211,7 +212,7 @@ export async function runCloudnetUpdate(o: {
         if ((await there()).has(service.name)) continue;
         // Its end is asked of the list: a start that takes over 30 s is cut off without an answer.
         await o.rest
-          .call("POST", "/api/v3/service/create/serviceConfig?start=true", service.configuration, { signal: o.signal })
+          .call("POST", "/api/v3/service/create/serviceConfig?start=true", asCloudnetTakesIt(service.configuration), { signal: o.signal })
           .catch((err: unknown) => log(`${printable(service.name)} was not started at once: ${messageOf(err)}`));
       }
       const now = await there();
@@ -302,7 +303,10 @@ export async function runCloudnetUpdate(o: {
     await o.system.files.swapIn({ id: work.id, staged, files });
     await at("starting");
     log(`Starting CloudNet ${work.version}...`);
-    await o.system.startCloudnet();
+    await o.system.startCloudnet().catch((err: unknown) => {
+      log(messageOf(err));
+      throw new Error(`CloudNet ${work.version} did not start (journalctl -u cloudnet)`);
+    });
     if (!(await answersAs(work.version))) {
       notStopped();
       throw new Error(`CloudNet ${work.version} did not answer within ${Math.round((o.waitMs ?? CLOUDNET_WAIT_MS) / 1000)} s`);
