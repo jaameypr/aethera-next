@@ -209,6 +209,10 @@ export const SHARED_ORDERS = ["node.version", "node.capacity", "node.uptime", "n
  * helper, which checks each port again.
  *
  *   cloudnet.rest         a RestCall → a RestAnswer
+ *   cloudnet.restUpload   a BulkUpload → nothing: the bytes of a transfer,
+ *                         as a file of a template
+ *   cloudnet.restDownload a BulkDownload → nothing: a template's file, zip or
+ *                         list, sent as a transfer
  *   cloudnet.hostMetrics  {} → HostMetrics
  *   cloudnet.restart      {} → { state: "restarting" }
  *   cloudnet.ports        {} → PortList
@@ -219,6 +223,8 @@ export const SHARED_ORDERS = ["node.version", "node.capacity", "node.uptime", "n
  */
 export const CLOUDNET_ORDERS = [
   "cloudnet.rest",
+  "cloudnet.restUpload",
+  "cloudnet.restDownload",
   "cloudnet.hostMetrics",
   "cloudnet.restart",
   "cloudnet.ports",
@@ -459,6 +465,8 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
     case "backups.receive":
     case "transfer.sendServer":
     case "transfer.receiveServer":
+    case "cloudnet.restUpload":
+    case "cloudnet.restDownload":
       return TRANSFER_ORDER_TIMEOUT_MS;
     case "backups.runJob":
     case "backups.create":
@@ -979,6 +987,8 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "routing.restartRouter": parseRoutingState,
   "firewall.status": parseFirewallState,
   "cloudnet.rest": parseRestAnswer,
+  "cloudnet.restUpload": nothing,
+  "cloudnet.restDownload": nothing,
   "cloudnet.hostMetrics": parseHostMetrics,
   "cloudnet.restart": parseRestartAnswer,
   "cloudnet.ports": parsePortList,

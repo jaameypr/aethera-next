@@ -47,6 +47,10 @@ export type HostErrorCode =
   | "CLOUDNET_UNREACHABLE"
   /** CloudNet's REST API did not take the runner's credentials. */
   | "REST_AUTH_FAILED"
+  /** A CloudNet node's disk has no room for what an order would write to it. */
+  | "NO_DISK_ROOM"
+  /** CloudNet stopped in the middle of writing a file of a template: what it had written was removed. */
+  | "FILE_CUT_OFF"
   /** A build a CloudNet runner is not replaced with: not signed, not newer, not the one ordered, or one is under way. */
   | "UPDATE_REFUSED";
 

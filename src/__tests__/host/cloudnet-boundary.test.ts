@@ -24,6 +24,8 @@ const RUNNER_ALLOWED = new Set([
   "runner/address.ts",
   "runner/announce.ts",
   "runner/stream.ts",
+  // The files of templates, in pieces to and from the panel (#60): the panel's client, checksums, nothing of the host.
+  "runner/transfer.ts",
 ]);
 /** The one file that may start a process: the root helper's, ufw and systemctl by absolute path. */
 const MAY_START_A_PROCESS = new Set(["cloudnet/helper/system.ts"]);
