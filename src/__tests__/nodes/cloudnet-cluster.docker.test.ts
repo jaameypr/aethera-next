@@ -555,7 +555,6 @@ describe.skipIf(!ENABLED)("the nodes of one network, and one of another", () => 
     const own = await address(A.name);
     const before = [A, C].map((m) => startedAt(m.name));
     const name = await client.cloudnetIdentity(ids[B.name]);
-    const first = await client.cloudnetIdentity(ids[A.name]);
     await typed(A.name, "tasks create Solo VELOCITY");
     await typed(A.name, `tasks task Solo add node ${name}`);
     expect((await shown()).orphans).toEqual([]);
@@ -580,7 +579,8 @@ describe.skipIf(!ENABLED)("the nodes of one network, and one of another", () => 
     expect((await shown()).nodes.map((n) => [n.name, n.link])).toEqual([A, C].map((m) => [m.name.slice(-4), "connected"]));
     await until("whole", async () => JSON.stringify(await lines()) === JSON.stringify({ ac: "connected" }), MINUTE);
 
-    // The task only it could run is named with the commands, and they do it.
+    // The task only it could run is named with the commands, and they do it. Its new home is the one that leads now.
+    const first = (await seen.clusterSeenBy(ids[A.name])).find((one) => one.head)!.cloudnetId;
     const commands = [`tasks task Solo add node ${first}`, `tasks task Solo remove node ${name}`];
     expect((await shown()).job?.orphans).toEqual([{ task: "Solo", commands }]);
     for (const line of commands) await typed(A.name, line);
