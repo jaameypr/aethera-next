@@ -2842,6 +2842,19 @@ export const de = {
     notFound: "Den Fortschritt gibt es nicht mehr.",
     lost: "Der Fortschritt konnte nicht verfolgt werden.",
   },
+  networkState: {
+    errors: {
+      noNode: "Dieses Netzwerk hat noch keinen Node.",
+      hostUnreachable: "Gerade ist kein Node dieses Netzwerks mit dem Panel verbunden.",
+      cloudnetUnreachable: "CloudNet antwortet auf dem Node nicht. Vielleicht startet es gerade neu.",
+      cloudnetAnswer: "CloudNet hat etwas geantwortet, das das Panel nicht lesen kann. Einige Werte können veraltet sein.",
+      restAuthFailed: "CloudNet hat die Anmeldung des Runners auf dem Node nicht angenommen.",
+      runnerTooOld: "Der Runner auf diesem Node ist zu alt für den Live-Zustand. Aktualisiere ihn unter Admin → Nodes.",
+      tooLarge: "Dieses Netzwerk ist zu groß, als dass das Panel es auf einmal lesen könnte.",
+      timeout: "CloudNet braucht lange für eine Antwort. Du siehst den letzten bekannten Zustand.",
+      failed: "Der Zustand konnte nicht gelesen werden. Das Panel versucht es weiter.",
+    },
+  },
   networkConsole: {
     node: "Node",
     nodeOffline: "{node} (offline)",
