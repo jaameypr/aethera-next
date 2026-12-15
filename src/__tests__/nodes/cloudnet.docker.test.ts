@@ -456,13 +456,13 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
       const { cloudnetIdentity } = await import("@/lib/networks/cloudnet-client");
       const { consoleCommandPath } = await import("@/host/protocol/cloudnet");
       const path = consoleCommandPath(await cloudnetIdentity(nodeId));
-      // Past every check of the panel, as a panel taken over would send it. CloudNet itself takes both as `rest`.
-      for (const line of ["REST user aethera", "re\u017ft user aethera"]) {
+      // Past every check of the panel, as a panel taken over would send it. CloudNet itself takes the first two as `rest`, and the third from a proxy.
+      for (const line of ["REST user aethera", "re\u017ft user aethera", "service Proxy-1 command cloudnet rest user aethera"]) {
         const sent = outbox.sendOrder(nodeId, "cloudnet.rest", { method: "POST", path, query: {}, body: { command: line } });
         expect(await refusal(sent), line).toBe("REFUSED");
       }
       const journal = () => ok(exec(m.name, `journalctl -a --no-pager -o cat -u aethera-runner --since @${since}`), "journal");
-      await until("the refusals in the runner's journal", () => journal().split("Refused a REST call of the panel: ").length === 3, 15_000);
+      await until("the refusals in the runner's journal", () => journal().split("Refused a REST call of the panel: ").length === 4, 15_000);
       expect(journal()).not.toContain("user aethera");
       expect((await cloudnet.cloudnetRest(nodeId, { method: "GET", path: "/api/v3/node", query: {} })).status).toBe(200);
     }, 2 * MINUTE);

@@ -268,6 +268,37 @@ describe("a console command", () => {
     expect(consoleCommandProblem(command)).toEqual(expect.any(String));
   });
 
+  it.each([
+    // Typed into a proxy's own console, whose `cloudnet` command (alias `cloud`) runs a command of the node.
+    "service Proxy-1 command cloudnet rest user create evil secretpw",
+    "ser Proxy-1 cmd cloud rest user x",
+    "SERVICE Proxy-1 COMMAND CloudNet REST user x",
+    "service Proxy-1 command /cloudnet rest user x",
+    "service Proxy-1 command cloudnet /rest user x",
+    "service Proxy-1 command  cloudnet \u2003 rest user x",
+    "service Proxy-1 command cloudnet re\u017Ft user x",
+    "service Proxy-1 command \"cloudnet rest user x\"",
+    "service Proxy-1 command cloudnet service Proxy-1 command cloudnet rest user x",
+    "cloudnet rest user x",
+    "/cloud rest user x",
+  ])("may not be one of the REST module through a proxy's cloudnet command: %j", (command) => {
+    expect(isRestCommand(command)).toBe(true);
+    expect(consoleCommandProblem(command)).toEqual(expect.any(String));
+  });
+
+  it.each([
+    "service Proxy-1 command cloudnet tasks list",
+    "service Proxy-1 command cloudnet restart",
+    "service Proxy-1 command cloudnet-rest",
+    "service Proxy-1 command cloud",
+    // Words in a text, not a command: a chat message may say them.
+    "service Lobby-1 command say cloudnet rest is back",
+    "service Lobby-1 command say the cloud rest",
+    "tasks create cloud rest",
+  ])("may name the cloudnet command, or the words in a text: %j", (command) => {
+    expect(consoleCommandProblem(command)).toBeNull();
+  });
+
   it("is told as one of the REST module even where a tab or a line break alone would refuse it", () => {
     for (const command of ["\trest user", "rest\tuser x", "\nrest user", "rest\r\nuser"]) {
       expect(isRestCommand(command), JSON.stringify(command)).toBe(true);
