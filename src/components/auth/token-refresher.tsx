@@ -6,6 +6,7 @@ import {
   startTokenRefresh,
   type RefreshOutcome,
 } from "@/lib/auth/token-refresh-loop";
+import { clearConsoleHistory } from "@/lib/utils/console-history";
 
 /** Read the client-visible access_token_exp cookie (not httpOnly). */
 function readAccessTokenExp(): Date | null {
@@ -35,6 +36,8 @@ function callRefreshEndpoint(): Promise<RefreshOutcome> {
 }
 
 function goToLogin() {
+  // The next to sign in here may be somebody else.
+  clearConsoleHistory();
   window.location.href = "/login";
 }
 
