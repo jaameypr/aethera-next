@@ -36,6 +36,46 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+describe("a world upload that stopped at a full disk", () => {
+  it("goes on as it was when the user says so, in the same toast, or is let go of", async () => {
+    const { UploadError } = await vi.importActual<typeof import("@/lib/utils/upload-chunked")>("@/lib/utils/upload-chunked");
+    const zip = new File(["zip"], "w.zip");
+    uploads.uploadToServer.mockImplementation(async (_server, _file, _purpose, _body, options) => {
+      options.onStarted(UPLOAD);
+      throw new UploadError("refused", "full", 507, "DISK_FULL", { kept: true });
+    });
+    expect(await uploadWorldInToast("s1", zip, text)).toBe(false);
+    const [said, options] = toast.error.mock.calls.at(-1)!;
+    expect(said).toContain(t("uploads.diskFull"));
+    expect([options.action.label, options.cancel.label]).toEqual(["Noch einmal versuchen", "Verwerfen"]);
+
+    options.cancel.onClick({ preventDefault() {} });
+    expect(uploads.discardUpload).toHaveBeenCalledWith("s1", UPLOAD);
+
+    uploads.uploadToServer.mockImplementation(async (_server, _file, _purpose, _body, opts) => {
+      opts.onStarted(UPLOAD);
+      return { status: "done", result: { restoreJobId: "r1" } };
+    });
+    restores.r1 = { status: "done" };
+    options.action.onClick({ preventDefault() {} });
+    // The same toast says the new try, without the buttons.
+    const [, again] = toast.message.mock.calls.at(-1)!;
+    expect(again).toEqual({ id: options.id, duration: undefined, action: undefined, cancel: undefined });
+    await vi.waitFor(() => expect(toast.success).toHaveBeenCalledWith(text.restored, expect.anything()));
+    expect(uploads.uploadToServer.mock.calls[1].slice(0, 4)).toEqual(["s1", zip, "world", {}]);
+    expect(uploads.uploadToServer.mock.calls[0][4].goOn).toBeUndefined();
+    expect(uploads.uploadToServer.mock.calls[1][4].goOn).toBe(UPLOAD);
+    expect(uploads.finishAgain).not.toHaveBeenCalled();
+  });
+
+  it("offers nothing when it was refused for good", async () => {
+    const { UploadError } = await vi.importActual<typeof import("@/lib/utils/upload-chunked")>("@/lib/utils/upload-chunked");
+    uploads.uploadToServer.mockRejectedValue(new UploadError("refused", "No", 400));
+    expect(await uploadWorldInToast("s1", new File(["zip"], "w.zip"), text)).toBe(false);
+    expect(toast.error.mock.calls.at(-1)![1].action).toBeUndefined();
+  });
+});
+
 describe("a world upload whose restore failed", () => {
   it("offers to try again, and puts the world the panel kept in place by the same upload", async () => {
     uploads.uploadToServer.mockImplementation(async (_server, _file, _purpose, _body, options) => {

@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import os from "node:os";
 import path from "node:path";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { createLocalHost } from "@/host/local";
 import { guardHost } from "@/host/guard";
 import { answerError, createHandlers, fitTree, type Handlers, type RunnerTransfersApi } from "@/host/runner/handlers";
@@ -337,6 +337,19 @@ describe("add-on orders", () => {
     expect(beside[0].size).toBeGreaterThanOrEqual(piece);
     expect(await readdir(mods)).toEqual(["big.jar"]);
     expect((await readFile(path.join(mods, "big.jar"))).at(-1)).toBe(4);
+  });
+
+  it("remove what an upload killed long ago left beside the add-ons", async () => {
+    const s = await seed({ "mods/a.jar": "a", "mods/.aethera-0123456789ab.tmp": "half of an add-on" });
+    const mods = path.join(s.dir, "mods");
+    const old = new Date(Date.now() - 24 * 60 * 60_000);
+    await utimes(path.join(mods, ".aethera-0123456789ab.tmp"), old, old);
+    const up = transferId();
+    arrivals.set(up, new Blob(["b"]).stream());
+
+    await handlers["addons.upload"]({ server: s.server, kind: "mods", filename: "b.jar", transfer: up, size: 1 });
+
+    expect((await readdir(mods)).sort()).toEqual(["a.jar", "b.jar"]);
   });
 
   it("leave nothing of an add-on that breaks off on its way: no part under its name, and the one before whole", async () => {

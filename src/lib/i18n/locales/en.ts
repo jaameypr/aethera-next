@@ -1349,6 +1349,7 @@ export const en = {
         ROUTING_NEEDS_UPDATE: "Routing needs a newer runner on this host. Update the runner first.",
         SERVER_MOVING: "The server is being moved. Try again when that is done.",
         SERVER_CHANGED: "The server was changed in the meantime. Reload the page and try again.",
+        SERVER_STARTING: "The server is starting with the ports it has. Change them once it runs, or stop it first.",
         HOST_UNREACHABLE: "This host cannot be reached right now.",
       },
     },    page: {
@@ -1673,6 +1674,8 @@ export const en = {
         "This server runs, but it does not start again: another server on its host reserves its port ({ports}). Give one of the two another port before its next start.",
       portReserved:
         "This server does not start: another server on its host reserves a port of it. Give one of the two another port, then start it.",
+      rconPortNoneFree:
+        "This server does not start: another server on its host reserves its RCON port, and the panel found no free port to replace it. Delete a server or module on that host that is no longer needed, or stop another program that uses its ports, then start the server again.",
       proxyKindUnknown:
         "This server does not start: the panel cannot tell which software it runs, and its folder may still have more than one PROXY switch on from earlier loaders. Turn those switches off in the server's folder (the PROXY entry in its Paper, Fabric or NeoForge configuration), or make it a server of a type the panel knows (Vanilla, Spigot, Paper, Purpur, Fabric, Quilt, Forge or NeoForge, not a pack whose loader it cannot read), then start it.",
       autopauseHardenedRunning:
@@ -2017,6 +2020,7 @@ export const en = {
       nodeRemoved: "Node {name} was removed. Its archive stays on that machine; only the entry can be deleted here.",
       archiveChanged: "The backup archive is not the one that was made: its checksum differs",
       notCompleted: "The backup was not completed, so its archive may be partial: it is not restored",
+      backupMoved: "The backup was being moved to another place. Start the restore again.",
       shareRunning: "This backup is being shared already: try again when that share has finished",
       restoreNoRoom:
         "There is not enough free space on the server's disk to restore this backup. Nothing was restored. Free up some space and try again.",
@@ -2828,6 +2832,8 @@ export const en = {
     noDiskRoom: "There is not enough free space on the panel's disk for this upload.",
     nodeNoDiskRoom: "There is not enough free space on the disk of the server's node for this upload.",
     diskFull: "The disk is full. Free up some space and try again.",
+    tryAgain: "Try again",
+    discard: "Discard",
     promised: "Your uploads under way already add up to as much as one upload may hold. Wait until one has finished.",
     zipEntries: "The zip holds more than 200,000 entries.",
     zipNames: "The names of the files in the zip are too long altogether.",

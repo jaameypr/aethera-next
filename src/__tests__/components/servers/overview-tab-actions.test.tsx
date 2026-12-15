@@ -624,6 +624,26 @@ describe("a server whose port another server reserves", () => {
     expect(said).toMatch(FIX);
     expect(answered).toHaveBeenCalledWith(false);
   });
+
+  it("has one that found no free RCON port said with what can be done: no page changes that port", async () => {
+    const WAY_OUT = /Delete a server or module .* no longer needed/i;
+    answer = () => Response.json({ error: "the panel's own words", code: "RCON_PORT_NONE_FREE" }, { status: 409 });
+    renderTab("stopped");
+    fireEvent.click(mainButton("Start"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalled());
+    expect(String(toast.error.mock.calls[0][0])).toMatch(WAY_OUT);
+    cleanup();
+    // The same where the start failed after it was claimed.
+    render(
+      <OverviewTab
+        server={SERVER}
+        projectKey="proj"
+        live={{ status: "error", containerStatus: "No free RCON port", begin, refresh }}
+        canUseConsole
+      />,
+    );
+    expect(screen.getByText(WAY_OUT)).toBeTruthy();
+  });
 });
 
 /** Opens the menu behind the arrow next to Restart. */

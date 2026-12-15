@@ -9,7 +9,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
-import { uploadPercent, uploadToServer, type UploadPurpose } from "@/lib/utils/server-upload";
+import { offerToGoOn } from "@/components/servers/upload-again";
+import { discardUpload, uploadPercent, uploadToServer, type UploadPurpose } from "@/lib/utils/server-upload";
 import { UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
 
 interface AddonEntry {
@@ -79,8 +80,12 @@ function AddonSection({
   async function handleUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (!file) return;
+    if (file) await send(file);
+  }
 
+  /** Uploads the add-on; with `goOn`, goes on with the upload of it that stopped at a full disk. */
+  async function send(file: File, goOn?: string) {
+    let uploadId = "";
     const abort = new AbortController();
     controller.current = abort;
     setFinishing(false);
@@ -88,6 +93,8 @@ function AddonSection({
     try {
       await uploadToServer(serverId, file, PURPOSE[type], { filename: file.name }, {
         signal: abort.signal,
+        goOn,
+        onStarted: (started) => (uploadId = started),
         onProgress: (p) => setUploadProgress(p.percent),
         onJobAccepted: () => {
           setFinishing(true);
@@ -99,8 +106,15 @@ function AddonSection({
       fetchItems();
     } catch (err) {
       // A cancel is the user's own doing: nothing to report.
-      if (!(err instanceof UploadError && err.kind === "cancelled")) {
-        toast.error(uploadErrorText(err, t, t("servers.addons.uploadFailed")));
+      if (err instanceof UploadError && err.kind === "cancelled") return;
+      const said = uploadErrorText(err, t, t("servers.addons.uploadFailed"));
+      if (err instanceof UploadError && err.kept) {
+        toast.error(
+          said,
+          offerToGoOn(t, `upload-${uploadId}`, () => void send(file, uploadId), () => void discardUpload(serverId, uploadId)),
+        );
+      } else {
+        toast.error(said);
       }
     } finally {
       controller.current = null;

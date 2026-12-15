@@ -37,6 +37,7 @@ vi.mock("@/lib/routing/routes-sync", () => ({
 
 let svc: typeof import("@/lib/services/port-check.service");
 let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
+let InstalledModuleModel: typeof import("@/lib/db/models/installed-module").InstalledModuleModel;
 let HttpError: typeof import("@/lib/api/errors").HttpError;
 
 let mongo: MongoMemoryServer;
@@ -51,6 +52,7 @@ beforeAll(async () => {
 
   svc = await import("@/lib/services/port-check.service");
   ServerModel = (await import("@/lib/db/models/server")).ServerModel;
+  InstalledModuleModel = (await import("@/lib/db/models/installed-module")).InstalledModuleModel;
   HttpError = (await import("@/lib/api/errors")).HttpError;
   await (await import("@/lib/db/connection")).connectDB();
 });
@@ -62,6 +64,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   await ServerModel.deleteMany({});
+  await InstalledModuleModel.deleteMany({});
   asked.length = 0;
   for (const key of Object.keys(domains)) delete domains[key];
   hostAnswer = () => ({ status: "free" });
@@ -96,6 +99,34 @@ describe("a port that is free", () => {
     hostAnswer = () => ({ status: "unknown", reason: "connect ENOENT /var/run/docker.sock" });
 
     expect(await svc.findPortUse({ ports: [25565] })).toBeNull();
+  });
+});
+
+describe("a port an installed module has", () => {
+  const NODE = "0123456789abcdef01234567";
+  beforeEach(async () => {
+    // Stopped: nothing on the host shows its port.
+    await InstalledModuleModel.collection.insertOne({ moduleId: "stats", status: "stopped", assignedPort: 4000 });
+    await InstalledModuleModel.collection.insertOne({ moduleId: "discord", status: "running" });
+  });
+
+  it("is in use on the panel's machine, also while the module is stopped, and says so", async () => {
+    for (const host of [undefined, null, "local"]) {
+      expect(await svc.findPortUse({ ports: [3999, 4000], host })).toEqual({ port: 4000, protocol: "tcp", by: "module" });
+    }
+    expect(await svc.findPortUse({ ports: [4000], quick: true })).toMatchObject({ by: "module" });
+    await expect(svc.assertPortsFree({ ports: [4000] })).rejects.toMatchObject({
+      statusCode: 409,
+      code: "PORT_IN_USE",
+      message: "Port 4000 is already used by a module of the panel",
+    });
+  });
+
+  it("is free on a node, over UDP, and for the module itself", async () => {
+    expect(await svc.findPortUse({ ports: [4000], host: NODE })).toBeNull();
+    expect(await svc.findPortUse({ ports: [{ port: 4000, protocol: "udp" }] })).toBeNull();
+    expect(await svc.findPortUse({ ports: [4000], exceptModuleId: "stats" })).toBeNull();
+    expect(await svc.findPortUse({ ports: [4000], exceptModuleId: "discord" })).toMatchObject({ by: "module" });
   });
 });
 

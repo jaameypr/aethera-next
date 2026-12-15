@@ -13,8 +13,17 @@ import {
 export type UploadPurpose = "file" | "mod" | "plugin" | "datapack" | "world";
 
 export interface ServerUploadOptions {
-  /** Told the upload's id before its first piece goes: a finish of it may be asked for again (finishAgain). */
+  /**
+   * Told the upload's id before its first piece goes: a finish of it may be
+   * asked for again (finishAgain), or it is gone on with (`goOn`).
+   */
   onStarted?: (uploadId: string) => void;
+  /**
+   * The id of an upload of this file that stopped at the panel's full disk
+   * (UploadError.kept): it goes on from what the panel has of it. One let go
+   * of since is sent anew, under an id of its own.
+   */
+  goOn?: string;
   onProgress?: (p: UploadProgress) => void;
   /** Hears the job that hands the file to its host, on every poll. */
   onFinishing?: (job: FollowedJob) => void;
@@ -168,6 +177,29 @@ async function finishAndFollow(
 }
 
 /**
+ * Uploads that stopped at the panel's full disk, which keeps what arrived of
+ * them: their place on the panel and how much of them it has, by their id.
+ * The user goes on with one (`goOn`) or lets go of it (discardUpload); left
+ * with the page, the file is gone, and the panel lets go of it.
+ */
+const stopped = new Map<string, { base: string; bytes: number }>();
+
+function letGoOfStopped(): void {
+  for (const { base } of stopped.values()) fetch(base, { method: "DELETE", keepalive: true }).catch(() => {});
+  stopped.clear();
+  window.removeEventListener("pagehide", letGoOfStopped);
+}
+
+/** Takes an upload off those that stopped: it goes on, or is let go of. Says what the panel has of it. */
+function takeStopped(uploadId: string | undefined): { uploadId: string; bytes: number } | null {
+  const found = uploadId === undefined ? undefined : stopped.get(uploadId);
+  if (!found) return null;
+  stopped.delete(uploadId!);
+  if (stopped.size === 0) window.removeEventListener("pagehide", letGoOfStopped);
+  return { uploadId: uploadId!, bytes: found.bytes };
+}
+
+/**
  * Uploads a blob to a server in pieces, then has the panel hand it to its
  * host and follows that job. Resolves with the done job; throws UploadError.
  *
@@ -177,7 +209,9 @@ async function finishAndFollow(
  * canRetry) is finished again, FINISHES times in all. An upload that fails
  * lets go of its staged file, unless the panel removed it or a hand-over
  * that takes it may still run: its id is not used again. One that is done is
- * the panel's to let go of (a world's, once its restore has ended). One the
+ * the panel's to let go of (a world's, once its restore has ended). One that
+ * stopped at the panel's full disk ends at once, kept as far as it arrived
+ * (UploadError.kept): it goes on with `goOn`. One the
  * page dropped as it was left ends as failed (UPLOAD_DROPPED) when the page
  * is shown again from the back/forward cache.
  */
@@ -190,10 +224,12 @@ export async function uploadToServer(
 ): Promise<FollowedJob> {
   const { onProgress, signal } = options;
   const waitMs = options.waitMs ?? defaultWaitMs;
-  const uploadId = crypto.randomUUID();
+  const goOn = takeStopped(options.goOn);
+  const uploadId = goOn?.uploadId ?? crypto.randomUUID();
   options.onStarted?.(uploadId);
   const base = uploadBase(serverId, uploadId);
   let ended = false;
+  let allSent = false;
   // While a job runs, the hand-over cannot be taken back. A hand-over that
   // failed for good: the panel removed the staged file.
   const state: FinishState = { jobRunning: false, removed: false };
@@ -237,8 +273,9 @@ export async function uploadToServer(
     await sendInPieces(
       file,
       { url: base, method: "PUT", uploadId, headers: { "X-Upload-Purpose": purpose } },
-      { onProgress, signal: work.signal, waitMs },
+      { onProgress, signal: work.signal, waitMs, from: goOn?.bytes },
     );
+    allSent = true;
     const job = await finishAndFollow(base, finishBody, { ...options, signal: work.signal }, state);
     ended = true;
     return job;
@@ -250,6 +287,11 @@ export async function uploadToServer(
     // while the hand-over runs.
     const handingOver = state.jobRunning && err.kind === "cancelled";
     if (state.removed || handingOver) throw err;
+    if (err.kept && !allSent) {
+      stopped.set(uploadId, { base, bytes: err.keptBytes ?? 0 });
+      window.addEventListener("pagehide", letGoOfStopped);
+      throw err;
+    }
     fetch(base, { method: "DELETE", keepalive: true }).catch(() => {});
     // What the panel kept goes with that.
     throw err.kept ? new UploadError(err.kind, err.message, err.status, err.code, { limit: err.limit, fromPanel: err.fromPanel }) : err;
@@ -284,11 +326,12 @@ export async function finishAgain(
 }
 
 /**
- * Has the panel let go of an upload it keeps (a world whose restore failed),
- * which the user will not try again. What does not get through goes with the
+ * Has the panel let go of an upload it keeps (a world whose restore failed,
+ * one that stopped at a full disk), which the user will not try again. What does not get through goes with the
  * panel's sweep.
  */
 export function discardUpload(serverId: string, uploadId: string): Promise<void> {
+  takeStopped(uploadId);
   return fetch(uploadBase(serverId, uploadId), { method: "DELETE" }).then(
     () => {},
     () => {},
