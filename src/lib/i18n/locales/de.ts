@@ -3145,6 +3145,10 @@ export const de = {
       "Neu starten geht hier nicht: CloudNet löscht diesen Service, wenn er stoppt, und er wäre weg. Stoppe ihn stattdessen.",
     noRestartMin:
       "Neu starten geht hier nicht: CloudNet löscht diesen Service, wenn er stoppt. Stoppe ihn stattdessen, dann startet CloudNet wieder einen, denn es hält mindestens {min} von {mode} am Laufen.",
+    noRestartStatic:
+      "Neu starten geht hier nicht: CloudNet lässt diesen Service los, wenn er stoppt. Seine Dateien bleiben auf dem Node. Stoppe ihn und starte ihn dann wieder.",
+    noRestartStaticMin:
+      "Neu starten geht hier nicht: CloudNet lässt diesen Service los, wenn er stoppt. Seine Dateien bleiben auf dem Node. Stoppe ihn, dann startet CloudNet ihn vielleicht von selbst wieder, denn es hält mindestens {min} von {mode} am Laufen.",
     startsAnother:
       "{name} lässt sich gerade nicht starten: CloudNet gibt einem neuen Service von {mode} die kleinste freie Nummer, darum käme {other} an seiner Stelle, ohne seine Dateien. Starte zuerst {other}.",
     toList: "Zu den Services",
@@ -3168,6 +3172,7 @@ export const de = {
     nodeAway: "Der Node {node} ist nicht verbunden, darum geht mit diesem Service gerade nichts.",
     nodeSilent:
       "CloudNet auf dem Node {node} läuft nicht oder ist vom Netzwerk abgeschnitten, darum geht mit diesem Service gerade nichts. Du siehst, was zuletzt bekannt war.",
+    nodesOld: "{nodes}: nicht erreichbar. Services dort sind ausgegraut und so gezeigt, wie sie zuletzt bekannt waren.",
     notListed: "CloudNet hat diesen Service beim Stoppen losgelassen. Seine Dateien sind noch auf dem Node.",
     accessLost: "Du hast hierauf keinen Zugriff mehr. Frag einen Admin dieses Netzwerks.",
     loginEnded: "Deine Anmeldung ist abgelaufen. Melde dich neu an.",
@@ -3207,7 +3212,7 @@ export const de = {
       otherNode:
         "CloudNet startet ihn vielleicht auf einem anderen Node, ohne seine Dateien. Erlaube seinem Spielmodus nur den Node mit seinen Dateien und starte ihn dann.",
       notStarted: "CloudNet hat ihn nicht gestartet: Gerade nimmt ihn kein Node.",
-      noRestart: "CloudNet löscht diesen Service, wenn er stoppt, und kann ihn darum nicht neu starten. Stoppe ihn stattdessen.",
+      noRestart: "CloudNet behält diesen Service nicht, wenn er stoppt, und kann ihn darum nicht neu starten. Stoppe ihn stattdessen.",
       nodeOffline: "Der Node ist nicht verbunden, darum ist nichts passiert.",
       unreachable: "Der Node oder CloudNet darauf antwortet gerade nicht. Versuch es gleich noch einmal.",
       cloudnetAway: "CloudNet auf dem Node antwortet nicht.",

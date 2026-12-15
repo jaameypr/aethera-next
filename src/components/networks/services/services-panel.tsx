@@ -47,10 +47,17 @@ export function NetworkServicesPanel({ networkKey, canChange }: { networkKey: st
   }
 
   const stale = failed || data.stale;
+  // While all of it is old, the notice above says why.
+  const away = stale ? [] : [...new Set(data.services.flatMap((s) => (s.old && s.node ? [s.node.name] : [])))];
   return (
     <div className="space-y-4">
       <p className="text-sm text-muted-foreground">{t("networkServices.subtitle")}</p>
       <StateNotice stale={data.stale} problem={data.problem} failed={failed} />
+      {away.length > 0 && (
+        <p role="status" className="break-words text-sm text-warning">
+          {t("networkServices.nodesOld", { nodes: away.join(", ") })}
+        </p>
+      )}
       {data.bridge === false && <p className="text-sm text-muted-foreground">{t("networkServices.noBridge")}</p>}
 
       {data.services.length === 0 && data.readAt !== null && (
@@ -89,7 +96,7 @@ function ServiceRow({
   const Icon = service.kind === "proxy" ? Waypoints : Server;
   const up = service.phase === "running" || service.phase === "inRound";
   return (
-    <Card data-testid="service-row" className={cn((stale || service.old) && "opacity-70")}>
+    <Card data-testid="service-row" className={cn((stale || service.old) && "border-dashed border-muted-foreground/50 bg-muted grayscale")}>
       <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-3 p-4">
         <span
           className={cn(

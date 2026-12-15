@@ -46,7 +46,7 @@ export function ServiceActionsNote({ service, inList = false }: { service: Servi
       : service.stopping
         ? t(service.stopping.forced ? "networkServices.stoppingByForce" : "networkServices.stoppingTakesTime")
         : isUp(service) && service.autoDelete !== false
-          ? t(min > 0 ? "networkServices.noRestartMin" : "networkServices.noRestart", { mode: service.task, min })
+          ? t(`networkServices.noRestart${service.static ? "Static" : ""}${min > 0 ? "Min" : ""}`, { mode: service.task, min })
           : null;
   return text && <p className="text-xs text-muted-foreground">{text}</p>;
 }

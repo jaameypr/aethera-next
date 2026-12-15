@@ -3117,6 +3117,10 @@ export const en = {
     noRestart: "There is no restart: CloudNet deletes this service when it stops, and it would be gone. Stop it instead.",
     noRestartMin:
       "There is no restart: CloudNet deletes this service when it stops. Stop it instead, and CloudNet starts one again, as it keeps at least {min} of {mode} running.",
+    noRestartStatic:
+      "There is no restart: CloudNet lets go of this service when it stops. Its files stay on the node. Stop it, then start it again.",
+    noRestartStaticMin:
+      "There is no restart: CloudNet lets go of this service when it stops. Its files stay on the node. Stop it, and CloudNet may start it again by itself, as it keeps at least {min} of {mode} running.",
     startsAnother:
       "{name} cannot be started now: CloudNet gives a new service of {mode} the lowest free number, so {other} would come up in its place, without its files. Start {other} first.",
     toList: "To the services",
@@ -3140,6 +3144,7 @@ export const en = {
     nodeAway: "The node {node} is not connected, so nothing can be done with this service.",
     nodeSilent:
       "CloudNet on the node {node} is down or cut off from the network, so nothing can be done with this service. You see what was last known.",
+    nodesOld: "{nodes}: out of reach. Services there are greyed out and shown as they were last known.",
     notListed: "CloudNet let go of this service when it stopped. Its files are still on the node.",
     accessLost: "You no longer have access to this. Ask an admin of this network.",
     loginEnded: "Your login has ended. Sign in again.",
@@ -3178,7 +3183,7 @@ export const en = {
       otherNode:
         "CloudNet may start it on another node, without its files. Allow its game mode only the node its files are on, then start it.",
       notStarted: "CloudNet did not start it: no node takes it right now.",
-      noRestart: "CloudNet deletes this service when it stops, so it cannot restart it. Stop it instead.",
+      noRestart: "CloudNet does not keep this service when it stops, so it cannot restart it. Stop it instead.",
       nodeOffline: "The node is not connected, so nothing was done.",
       unreachable: "The node, or CloudNet on it, does not answer right now. Try again in a moment.",
       cloudnetAway: "CloudNet on the node does not answer.",

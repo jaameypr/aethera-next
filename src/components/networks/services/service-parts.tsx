@@ -13,9 +13,10 @@ export const SERVICE_POLL_MS = 4000;
 type ShownPhase = ServicePhase | "stopping" | "restarting";
 
 const PHASE_STYLE: Record<ShownPhase, { badge: string; pulse: boolean }> = {
-  starting: { badge: "bg-warning-muted text-warning", pulse: true },
+  // The colours the diagram has for them.
+  starting: { badge: "bg-info-muted text-info", pulse: true },
   running: { badge: "bg-brand-muted text-brand", pulse: true },
-  inRound: { badge: "bg-info-muted text-info", pulse: true },
+  inRound: { badge: "bg-warning-muted text-warning", pulse: true },
   stopping: { badge: "bg-warning-muted text-warning", pulse: true },
   restarting: { badge: "bg-warning-muted text-warning", pulse: true },
   stopped: { badge: "bg-muted text-muted-foreground", pulse: false },
@@ -33,7 +34,7 @@ export function PhaseBadge({ service, stale = false }: { service: Pick<ServiceVi
       className={cn(
         "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium",
         style.badge,
-        stale && "opacity-60",
+        stale && "grayscale",
       )}
     >
       <span className="relative flex h-1.5 w-1.5 shrink-0">
