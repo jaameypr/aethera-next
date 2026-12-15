@@ -232,6 +232,28 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
     const uninstall = (flags: string) =>
       execAsync(m.name, `curl -fsSL --cacert ${CA_FILE} ${harness.panelUrl}/api/nodes/install.sh | sh -s -- --role cloudnet --uninstall ${flags}`, { timeoutMs: 20 * MINUTE });
 
+    /** Whether the new CloudNet fails to start: the unit looks whose jar lies there. */
+    const broken = (on: boolean) =>
+      ok(
+        exec(
+          m.name,
+          (on
+            ? [
+                "mkdir -p /etc/systemd/system/cloudnet.service.d",
+                `printf '[Service]\\nExecStartPre=/bin/sh -c "! echo ${PLACED["cloudnet.jar"][1]}  /opt/cloudnet/cloudnet.jar | sha256sum -c --status"\\n' > /etc/systemd/system/cloudnet.service.d/test.conf`,
+              ]
+            : ["rm -r /etc/systemd/system/cloudnet.service.d"]
+          )
+            .concat("systemctl daemon-reload")
+            .join("\n"),
+        ),
+        "the drop-in",
+      );
+    /** A folder no copy can hold whole, as a plugin may make one: closed, with a pipe and a closed folder in it. */
+    const PLUGIN = "directory 500\nfifo 644\ndirectory 0\nbefore\nmine";
+    const plugin = () => exec(m.name, "cd /opt/cloudnet/local/plugin && stat -c '%F %a' . pipe secret && cat data secret/key").out.trim();
+    const moved = () => exec(m.name, "ls -A /opt/cloudnet /opt/cloudnet/local /opt/cloudnet/modules | grep -E 'aethera-(old|new)'").out.trim();
+
     afterAll(() => removeMachine(m.name), 2 * MINUTE);
     beforeEach(({ onTestFailed }) => {
       onTestFailed(() => {
@@ -273,6 +295,9 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
       }
       await until("Survival-1", async () => (await service("Survival-1"))?.lifeCycle === "RUNNING", 10 * MINUTE);
       ok(exec(m.name, "echo kept > /opt/cloudnet/local/services/Survival-1/kept.txt"), "a file of the service");
+      const made = "umask 022; cd /opt/cloudnet/local && mkdir -p plugin/secret && echo mine > plugin/secret/key && echo before > plugin/data && mkfifo plugin/pipe && chmod 0 plugin/secret && chmod 0500 plugin";
+      ok(exec(m.name, `runuser -u cloudnet -- sh -c '${made}'`), "a plugin's folder");
+      expect(plugin()).toBe(PLUGIN);
     }, 25 * MINUTE);
 
     it("3: a runner's user brings no jar of its own: the helper takes only what it lists", async () => {
@@ -296,18 +321,7 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
     }, 5 * MINUTE);
 
     it("4: a new CloudNet that does not start is taken back: the node runs the one before, its static service again, and says why", async () => {
-      // Only the new one fails: the unit looks whose jar lies there.
-      ok(
-        exec(
-          m.name,
-          [
-            "mkdir -p /etc/systemd/system/cloudnet.service.d",
-            `printf '[Service]\\nExecStartPre=/bin/sh -c "! echo ${PLACED["cloudnet.jar"][1]}  /opt/cloudnet/cloudnet.jar | sha256sum -c --status"\\n' > /etc/systemd/system/cloudnet.service.d/test.conf`,
-            "systemctl daemon-reload",
-          ].join("\n"),
-        ),
-        "the drop-in",
-      );
+      broken(true);
       const before = (await service("Survival-1"))!;
       const end = await update();
       expect(end).toMatchObject({ state: "failed", nodes: [{ state: "failed", back: true, missing: [] }] });
@@ -323,8 +337,36 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
         (entry) => (entry.details as { result?: string }).result,
       );
       expect(logged).toEqual(["started", "failed"]);
-      ok(exec(m.name, "rm -r /etc/systemd/system/cloudnet.service.d && systemctl daemon-reload"), "the drop-in");
+      expect(plugin()).toBe(PLUGIN);
+      expect(moved()).toBe("");
+      broken(false);
     }, 30 * MINUTE);
+
+    it.runIf(m.image === "debian:12")("4b: a way back that cannot come to its end loses nothing, says so, and is gone again by its unit", async () => {
+      const work = "/var/lib/aethera/cloudnet-helper/cloudnet-update";
+      const database = "/opt/cloudnet/local/database";
+      broken(true);
+      // What something is mounted on can be copied, but not be moved aside.
+      ok(exec(m.name, `test -d ${database} && mount --bind ${database} ${database}`), "the mount");
+      const end = await update();
+      expect(end).toMatchObject({ state: "failed", nodes: [{ state: "failed", back: false }] });
+      expect(end.nodes[0].error).toMatch(/could not be put back.*local\/database \(EBUSY\).*systemctl start aethera-cloudnet-update/);
+      expect(there(work)).toBe(true);
+      expect(ok(exec(m.name, "find /opt/cloudnet/.aethera-update/*/settings/local/database -type f"), "the copy").trim()).not.toBe("");
+      // All else is back already.
+      placed(0);
+      broken(false);
+
+      ok(exec(m.name, `systemctl stop cloudnet && umount ${database}`, { timeoutMs: 5 * MINUTE }), "the mount goes");
+      ok(exec(m.name, "systemctl start aethera-cloudnet-update"), "the unit");
+      await until("the way back, again", () => !there(work), 15 * MINUTE);
+      placed(0);
+      expect(plugin()).toBe(PLUGIN);
+      expect(moved()).toBe("");
+      expect(record().cloudnetVersion).toBe(OLD);
+      expect(await restVersion()).toBe("RC16");
+      expect(there("/opt/cloudnet/local/services/Survival-1/kept.txt")).toBe(true);
+    }, 45 * MINUTE);
 
     it("5: the update: the new CloudNet answers, with its data, its tasks and the static service that ran", async () => {
       const before = await until("Survival-1", async () => {
@@ -342,6 +384,7 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
       const after = await until("Survival-1 again", async () => service("Survival-1"), 3 * MINUTE);
       expect(after.configuration.serviceId.uniqueId).toBe(before.configuration.serviceId.uniqueId);
       expect(ok(exec(m.name, "cat /opt/cloudnet/local/services/Survival-1/kept.txt"), "the service's file")).toContain("kept");
+      expect(plugin()).toBe(PLUGIN);
       expect(ok(exec(m.name, "stat -c '%U %a' /var/lib/aethera/cloudnet-helper/last-cloudnet-update.json"), "the result")).toContain("root 644");
       // Nothing to do a second time, neither from the panel nor by hand.
       await expect(update()).rejects.toMatchObject({ code: "CLOUDNET_CURRENT" });
@@ -349,7 +392,7 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
       placed(1);
     }, 30 * MINUTE);
 
-    it("6: the uninstall refuses a link in place of a folder, and nothing is removed", async () => {
+    it("6: the uninstall refuses a link in place of a folder, and a mount in one, and nothing is removed", async () => {
       ok(exec(m.name, "mkdir -p /root/victim && touch /root/victim/file && mv /var/lib/aethera/cloudnet-backups /root/backups 2>/dev/null; ln -s /root/victim /var/lib/aethera/cloudnet-backups"), "the link");
       const run = await uninstall("--yes --purge");
       expect(run.status).not.toBe(0);
@@ -357,6 +400,14 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
       expect(there("/root/victim/file")).toBe(true);
       expect(there("/usr/local/bin/aethera-runner")).toBe(true);
       ok(exec(m.name, "rm /var/lib/aethera/cloudnet-backups; mkdir -p /var/lib/aethera/cloudnet-backups && echo archive > /var/lib/aethera/cloudnet-backups/one.tar.gz"), "the backups' folder");
+      // Also one of the same disk, which rm would take for CloudNet's own.
+      ok(exec(m.name, "mkdir /opt/cloudnet/local/worlds && mount --bind /root/victim /opt/cloudnet/local/worlds"), "the mount");
+      const mounted = await uninstall("--yes --purge");
+      expect(mounted.status).not.toBe(0);
+      expect(mounted.out).toContain("is mounted inside a folder of the node: /opt/cloudnet/local/worlds.");
+      expect(there("/root/victim/file")).toBe(true);
+      expect(there("/usr/local/bin/aethera-runner")).toBe(true);
+      ok(exec(m.name, "umount /opt/cloudnet/local/worlds && rmdir /opt/cloudnet/local/worlds"), "the mount goes");
     }, 5 * MINUTE);
 
     it("7: the uninstall without the panel leaves nothing but the data, root's alone", async () => {
