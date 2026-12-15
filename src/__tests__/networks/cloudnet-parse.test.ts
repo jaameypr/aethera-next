@@ -50,7 +50,8 @@ describe("what a real CloudNet said", () => {
     ["Lobby-RUNNING-False-True-LOBBY", "stopping"],
     ["Proxy-PREPARED-False-None-None", "starting"],
     ["Proxy-RUNNING-True-True-LOBBY", "running"],
-    ["Proxy-RUNNING-False-True-LOBBY", "starting"],
+    // Its process is gone too. It is made new each time, so it was online in this run.
+    ["Proxy-RUNNING-False-True-LOBBY", "stopping"],
     // Kept when it stops: made and not started, or stopped, with what it said last.
     ["Survival-PREPARED-False-None-None", "stopped"],
     ["Survival-PREPARED-False-True-LOBBY", "stopped"],
@@ -198,7 +199,8 @@ describe("the phase of a service", () => {
   });
 
   it("is not online by what it said before it was stopped and started again", () => {
-    expect(phase({ lifeCycle: "RUNNING", connectedTime: -1, pid: -1, properties: says({}) })).toBe("starting");
+    const kept = { isStatic: true, autoDeleteOnStop: false };
+    expect(phase({ ...kept, lifeCycle: "RUNNING", connectedTime: -1, pid: -1, properties: says({}) })).toBe("starting");
     expect(phase({ lifeCycle: "RUNNING", pid: -1, properties: says({}) })).toBe("starting");
   });
 
@@ -208,6 +210,13 @@ describe("the phase of a service", () => {
     expect(phase({ ...gone, properties: says({ State: "INGAME" }) })).toBe("stopping");
     expect(phase({ ...gone, environment: "VELOCITY" })).toBe("stopping");
     expect(phase({ ...gone, properties: {} }, false)).toBe("stopping");
+  });
+
+  it("is stopping without a process too for one made new each time that was online: it can have said so in this run only", () => {
+    const gone = { lifeCycle: "RUNNING", connectedTime: -1, pid: -1 };
+    expect(phase({ ...gone, properties: says({}) })).toBe("stopping");
+    expect(phase({ ...gone, properties: says({ Online: false }) })).toBe("starting");
+    expect(phase({ ...gone, properties: {} })).toBe("starting");
   });
 
   it.each([

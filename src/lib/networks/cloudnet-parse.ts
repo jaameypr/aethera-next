@@ -123,7 +123,9 @@ function isKept(configuration: Obj): boolean {
  *   - A service that ends closes its connection first, then saves, which may
  *     take a minute, and is RUNNING until its process is gone. One that
  *     starts has no pid before it is connected, so a pid without a
- *     connection is one that ends.
+ *     connection is one that ends. A process that is gone before its
+ *     connection has no pid either: then `Online` tells, where CloudNet
+ *     makes the service new each time, as it was said in this run.
  *   - Without the Bridge module nobody says a pid or `Online`: it runs once
  *     it is connected, and rounds are not known.
  *
@@ -138,9 +140,11 @@ function phaseOf(service: Obj, kind: ServiceKind, bridge: boolean): ServicePhase
   }
   // One this panel does not know counts by the connection.
   if (lifeCycle !== "RUNNING" && (lifeCycle === "STOPPED" || connected !== true)) return "stopped";
-  if (connected === false) return process === true ? "stopping" : "starting";
-  if (!bridge) return "running";
   const says = obj(service.properties);
+  if (connected === false) {
+    return process === true || (says.Online === true && !isKept(obj(service.configuration))) ? "stopping" : "starting";
+  }
+  if (!bridge) return "running";
   if (says.Online !== true || process === false) return "starting";
   const round = [says.State, says.Motd, says.Extra].some((text) => typeof text === "string" && IN_ROUND.test(text));
   return round && kind === "server" ? "inRound" : "running";

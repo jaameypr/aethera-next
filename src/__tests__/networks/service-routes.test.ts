@@ -355,7 +355,7 @@ describe("start, stop and restart", () => {
 
   it("ask for force where there is no command to stop it: it still starts, or the panel does not know it", async () => {
     cluster.now.services = [
-      saidService("Lobby", { lifeCycle: "RUNNING", connectedTime: -1, pid: -1 }),
+      saidService("Lobby", { lifeCycle: "RUNNING", connectedTime: -1, pid: -1, properties: {} }),
       saidService("Survival", { isStatic: true, autoDeleteOnStop: false, environment: "MINESTOM" }),
     ];
     for (const [name, action] of [["Lobby-1", "stop"], ["Survival-1", "stop"], ["Survival-1", "restart"]] as const) {
@@ -378,7 +378,7 @@ describe("start, stop and restart", () => {
   it("send no start to one that was started already, and write none in the log", async () => {
     expect(await change("Lobby-1", "start")).toMatchObject({ status: 200, body: { outcome: "already", name: "Lobby-1" } });
     // Its server still comes up.
-    cluster.now.services = [saidService("Lobby", { connectedTime: -1, pid: -1 })];
+    cluster.now.services = [saidService("Lobby", { connectedTime: -1, pid: -1, properties: {} })];
     later();
     expect(await change("Lobby-1", "start")).toMatchObject({ status: 200, body: { outcome: "already" } });
     expect(cluster.now.changes).toEqual([]);
