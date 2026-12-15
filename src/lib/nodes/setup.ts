@@ -141,3 +141,13 @@ export function updateCommand(): string | null {
   const url = panelUrl();
   return url.ok ? scriptCommand(url.url, "--update") : null;
 }
+
+/**
+ * The command that takes a CloudNet node off its machine (install-cloudnet-remove.ts):
+ * CloudNet's data and the backups stay there, readable by root only, unless
+ * `purge` deletes them too. Null while the panel has no https address.
+ */
+export function cloudnetUninstallCommand(options: { purge?: boolean } = {}): string | null {
+  const url = panelUrl();
+  return url.ok ? scriptCommand(url.url, `--role cloudnet --uninstall${options.purge ? " --purge" : ""}`) : null;
+}

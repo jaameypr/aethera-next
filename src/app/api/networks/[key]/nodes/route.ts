@@ -1,6 +1,6 @@
 import { localNode } from "@/lib/nodes/local-node";
 import { addNode, isNodeName } from "@/lib/nodes/node.service";
-import { cloudnetInstallCommand, cloudnetSetup, isProxyPort } from "@/lib/nodes/setup";
+import { cloudnetInstallCommand, cloudnetSetup, cloudnetUninstallCommand, isProxyPort } from "@/lib/nodes/setup";
 import { checkPermission } from "@/lib/services/permission-check";
 import { listNodesOfNetwork } from "@/lib/networks/network-nodes";
 import { jsonObject, notAnObject, withNetwork } from "@/lib/networks/route";
@@ -23,6 +23,7 @@ const LOCAL_PORT_RULE = `The proxy's port is outside the services' ports on the 
  * the panel can add CloudNet nodes now (without its address or runner pin).
  * Who may add them also sees whether the one place on the panel's own
  * machine is taken (#64), by whichever network's node.
+ * Who may change nodes also gets what takes one off its machine.
  */
 export const GET = withNetwork("network.view", async (_req, { session, access }) => {
   const [nodes, canManage] = await Promise.all([
@@ -36,6 +37,7 @@ export const GET = withNetwork("network.view", async (_req, { session, access })
       canManage,
       setup: setup.ready ? { ready: true } : { ready: false, reason: setup.reason },
       ...(canManage ? { localPlace: (await localNode()) ? "taken" : "free" } : {}),
+      uninstall: canManage ? { keep: cloudnetUninstallCommand(), purge: cloudnetUninstallCommand({ purge: true }) } : null,
     },
     { headers: NO_STORE },
   );

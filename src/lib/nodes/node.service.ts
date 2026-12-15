@@ -39,8 +39,8 @@ import { dropNode } from "./outbox";
 import { closeTransfersOf } from "./bulk";
 import { forgetNode, isConnected, isOnline, lastSeen } from "./presence";
 import { getLocalHost, isPanelMachine, LOCAL_HOST_ID, localHostOff, panelEngineId } from "@/lib/hosts";
-import { isMarkedLocal, localNode } from "./local-node";
-import { panelUrl, scriptCommand } from "./setup";
+import { localNode } from "./local-node";
+import { cloudnetUninstallCommand, panelUrl, scriptCommand } from "./setup";
 import { recordedSupport, settleRunnerUpdates, updatesItself } from "./node-update.service";
 import { supportOf, type RunnerSupport } from "./runner-support";
 import { APP_VERSION } from "@/lib/version";
@@ -595,10 +595,9 @@ export async function removeNode(
 ): Promise<NodeRemoval> {
   const left = await leftOnNode(nodeId);
   const node = await NodeModel.findById(nodeId)
-    .select("name state role local")
-    .lean<Pick<INode, "_id" | "name" | "state" | "role" | "local">>();
+    .select("name state role")
+    .lean<Pick<INode, "_id" | "name" | "state" | "role">>();
   if (!node || node.state === "removed") throw notFound("Node not found");
-  const local = !!node.local && isMarkedLocal(node, await panelEngineId());
   nodeId = node._id.toString();
   if ((left.servers > 0 || left.backups > 0) && !options.leaveData) {
     throw new HttpError(
@@ -620,11 +619,11 @@ export async function removeNode(
     servers: left.servers,
     backups: left.backups,
   });
+  if (roleOf(node) === "cloudnet") {
+    return { ...left, uninstall: cloudnetUninstallCommand(), purge: cloudnetUninstallCommand({ purge: true }) };
+  }
   const url = panelUrl();
-  // The servers install's --uninstall is not for a CloudNet node: that has its
-  // own on the panel's machine (elsewhere it comes with #65).
-  const role = roleOf(node) === "servers" ? "" : local ? "--role cloudnet " : null;
-  const command = (flags: string) => (url.ok && role !== null ? scriptCommand(url.url, `${role}${flags}`) : null);
+  const command = (flags: string) => (url.ok && roleOf(node) === "servers" ? scriptCommand(url.url, flags) : null);
   return { ...left, uninstall: command("--uninstall"), purge: command("--uninstall --purge") };
 }
 

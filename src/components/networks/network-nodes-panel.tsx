@@ -25,6 +25,7 @@ import { AddNetworkNodeDialog } from "./add-network-node-dialog";
 import { networkErrorText } from "./error-text";
 import { SetupProblemText } from "./install-command";
 import type { CloudnetSetupView } from "./network-wizard";
+import { UninstallCommands, type CloudnetUninstall } from "./node-commands";
 
 interface NetworkNodeView {
   id: string;
@@ -42,6 +43,8 @@ interface NodesAnswer {
   setup: CloudnetSetupView;
   /** Whether a CloudNet node may still be added on the panel's own machine; only for who may add one. */
   localPlace?: "free" | "taken";
+  /** What takes a node off its machine; null for who may not manage nodes. */
+  uninstall?: CloudnetUninstall | null;
 }
 
 /**
@@ -69,6 +72,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
   const [revokeBusy, setRevokeBusy] = useState(false);
   const [revokeError, setRevokeError] = useState<string | null>(null);
   const [portsOf, setPortsOf] = useState<NetworkNodeView | null>(null);
+  const [uninstallOf, setUninstallOf] = useState<NetworkNodeView | null>(null);
   const mounted = useRef(true);
 
   const load = useCallback(
@@ -133,6 +137,8 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
         return;
       }
       toast.success(t("networks.nodes.revokedToast", { name: revoking.name }));
+      // What runs on the machine is still there: the next step is its uninstall.
+      if (revoking.state === "active") setUninstallOf(revoking);
       closeRevoke();
       await load(true);
     } catch {
@@ -252,6 +258,17 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                     <span className="hidden sm:inline">{t("networks.nodes.ports")}</span>
                   </Button>
                 )}
+                {canManage && node.state === "revoked" && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`${t("networkUpdates.uninstall.show")} ${node.name}`}
+                    onClick={() => setUninstallOf(node)}
+                  >
+                    <TerminalSquare className="h-4 w-4 sm:mr-1" />
+                    <span className="hidden sm:inline">{t("networkUpdates.uninstall.show")}</span>
+                  </Button>
+                )}
                 {canManage && node.state !== "revoked" && (
                   <Button
                     variant="ghost"
@@ -293,6 +310,19 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
             portsUrl={portsOf ? `/api/networks/${networkKey}/nodes/${portsOf.id}/ports` : undefined}
             onClose={() => setPortsOf(null)}
           />
+
+          <Dialog open={!!uninstallOf} onOpenChange={(next) => !next && setUninstallOf(null)}>
+            <DialogContent>
+              <DialogHeader>
+                <DialogTitle>{t("networkUpdates.uninstall.title", { name: uninstallOf?.name ?? "" })}</DialogTitle>
+                <DialogDescription>{t("networkUpdates.uninstall.desc")}</DialogDescription>
+              </DialogHeader>
+              {data?.uninstall && <UninstallCommands commands={data.uninstall} />}
+              <DialogFooter>
+                <Button onClick={() => setUninstallOf(null)}>{t("networks.nodes.close")}</Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
 
           <Dialog open={!!revoking} onOpenChange={(next) => !next && closeRevoke()}>
             <DialogContent>

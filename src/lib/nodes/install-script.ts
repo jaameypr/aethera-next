@@ -52,6 +52,7 @@ const TEMPLATE = `#!/bin/sh
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --firewall-off
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --token <token> --role cloudnet [--accept-eula] [--proxy-port <port>]
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --role cloudnet --update
+#   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --role cloudnet --uninstall [--purge] [--yes]
 #
 # Options:
 #   --token <token>     the install token (required)
@@ -105,7 +106,12 @@ const TEMPLATE = `#!/bin/sh
 #                       --ca-cert, and no other option. With --update alone,
 #                       on a CloudNet node: replace its runner with this
 #                       panel's; the one before comes back when the new one
-#                       does not reach the panel within a minute
+#                       does not reach the panel within a minute. With
+#                       --uninstall: take CloudNet, the runner, their units and
+#                       users and the install's firewall rules off the machine
+#                       again; CloudNet's data and its backups stay, readable by
+#                       root only. --purge deletes those too (type DELETE, or
+#                       give --yes)
 #   --accept-eula       with --role cloudnet: accept the Minecraft EULA
 #                       (https://aka.ms/MinecraftEULA) without being asked
 #   --proxy-port <port> with --role cloudnet: the proxy's port, open over tcp

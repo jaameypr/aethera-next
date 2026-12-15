@@ -308,24 +308,6 @@ describe("the node in the panel's lists", () => {
     machine.engine = "engine-two";
     expect(await marks()).toEqual({ [here.nodeId]: null, [remote.nodeId]: null });
   });
-
-  it("gets CloudNet's uninstall when it is removed, also after it was revoked; a remote one gets none", async () => {
-    const before = process.env.APP_PUBLIC_URL;
-    process.env.APP_PUBLIC_URL = "https://panel.example.com";
-    try {
-      const [here, remote] = [await waiting(), await waiting()];
-      await tryEnroll(here.token, proven(here.token));
-      await tryEnroll(remote.token);
-      await nodes.revokeNode(here.nodeId, admin);
-      const removed = await nodes.removeNode(here.nodeId, admin, { leaveData: false });
-      expect(removed.uninstall).toMatch(/ -- --role cloudnet --uninstall$/);
-      expect(removed.purge).toMatch(/ -- --role cloudnet --uninstall --purge$/);
-      expect(await nodes.removeNode(remote.nodeId, admin, { leaveData: false })).toMatchObject({ uninstall: null, purge: null });
-    } finally {
-      if (before === undefined) delete process.env.APP_PUBLIC_URL;
-      else process.env.APP_PUBLIC_URL = before;
-    }
-  });
 });
 
 describe("the ports of the servers there", () => {

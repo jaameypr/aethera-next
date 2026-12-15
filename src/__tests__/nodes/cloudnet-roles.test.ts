@@ -367,13 +367,13 @@ describe("a CloudNet node's settings and its removal", () => {
     expect(doc?.playersDomain).toBeUndefined();
   });
 
-  it("gives no servers uninstall command for a CloudNet node", async () => {
+  it("gives a CloudNet node its own uninstall commands, not the servers ones", async () => {
     process.env.APP_PUBLIC_URL = "https://panel.example.com";
     try {
       const cn = await node("cloudnet");
       expect(await nodes.removeNode(cn.id, admin.toString(), { leaveData: false })).toMatchObject({
-        uninstall: null,
-        purge: null,
+        uninstall: "curl -fsSL https://panel.example.com/api/nodes/install.sh | sudo sh -s -- --role cloudnet --uninstall",
+        purge: "curl -fsSL https://panel.example.com/api/nodes/install.sh | sudo sh -s -- --role cloudnet --uninstall --purge",
       });
       const servers = await node("legacy");
       expect((await nodes.removeNode(servers.id, admin.toString(), { leaveData: false })).uninstall).toContain(

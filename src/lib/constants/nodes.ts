@@ -16,3 +16,9 @@ export const NETWORK_LOG_PREFIX = "_network:";
 export function networkLogKey(networkId: string): string {
   return NETWORK_LOG_PREFIX + networkId;
 }
+
+/**
+ * What takes a CloudNet node off its machine without the panel: its install
+ * keeps the script there (CN_SCRIPT in lib/nodes/install-cloudnet-remove.ts).
+ */
+export const CLOUDNET_UNINSTALL_ON_NODE = "sudo sh /usr/local/lib/aethera/cloudnet-node.sh --role cloudnet --uninstall";

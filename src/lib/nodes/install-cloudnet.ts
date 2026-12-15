@@ -11,6 +11,7 @@ import {
   JAVA_PACKAGES,
   NODE_JAVA_PACKAGE,
 } from "./cloudnet-pins";
+import { CLOUDNET_REMOVE_FUNCTIONS } from "./install-cloudnet-remove";
 
 /**
  * The install script's CloudNet part (`--role cloudnet`): one command turns a
@@ -38,6 +39,9 @@ import {
  *   back. The panel orders the same of the node (host/cloudnet/update.ts),
  *   where the root helper does it (host/cloudnet/helper/update.ts): the two
  *   keep apart by one lock, update.lock in the helper's folder.
+ *
+ * - cn_uninstall (--role cloudnet --uninstall) takes the node off the machine
+ *   again (install-cloudnet-remove.ts).
  *
  * What it installs is pinned: the runner by the release's signed manifest
  * and the panel's own pin of its SHA-256s (cloudnetInstall), CloudNet's
@@ -178,18 +182,23 @@ cn_refuse_servers() {
     fi
     [ "$cn_mode" != --update ] ||
       fail "This machine is a CloudNet node. --update is for servers nodes. Here it is --role cloudnet --update."
+    [ "$cn_mode" != --uninstall ] ||
+      fail "This machine is a CloudNet node. --uninstall is for servers nodes. Here it is --role cloudnet --uninstall."
     [ -z "$cn_mode" ] || fail "This machine is a CloudNet node. $cn_mode is for servers nodes."
     fail "This machine is a CloudNet node. A servers node needs a machine of its own."
   fi
 }
 
 # What an install makes, and its undo takes away again, that is on the
-# machine: its paths (a link too) and users, in cn_left, one list ("" for none).
+# machine: its paths (a link too) and users, in cn_left, one list ("" for
+# none). Paths given are left out.
 cn_leftovers() {
   cn_left=
   for cn_path in "$CN_ETC" "$CN_STATE" "$CN_HELPER_STATE" "$CN_DIR" "$CN_BIN/aethera-runner" \\
     "$UNIT_DIR/cloudnet.service" "$UNIT_DIR/aethera-runner.service" \\
-    "$UNIT_DIR/aethera-cloudnet-helper.socket" "$UNIT_DIR/aethera-cloudnet-helper@.service"; do
+    "$UNIT_DIR/aethera-cloudnet-helper.socket" "$UNIT_DIR/aethera-cloudnet-helper@.service" \\
+    "$CN_BACKUPS" "$CN_SCRIPT"; do
+    case " $* " in *" $cn_path "*) continue ;; esac
     if [ -e "$cn_path" ] || [ -L "$cn_path" ]; then cn_left="$cn_left, $cn_path"; fi
   done
   for cn_user in aethera-runner cloudnet; do
@@ -307,12 +316,12 @@ cn_check() {
   fi
 
   [ ! -e "$CN_ETC/cloudnet.json" ] ||
-    fail "CloudNet is installed here already. No command of this panel removes a CloudNet node yet: to install one again, start from a fresh machine."
+    fail "CloudNet is installed here already. To install it again, remove it first: run this command with --role cloudnet --uninstall and no other option, as the panel shows it."
   # What the install makes, and its undo takes away again: none of it may
   # be there before, or the undo would take what is not its own.
   cn_leftovers
   [ -z "$cn_left" ] ||
-    fail "Already on this machine: $cn_left. A CloudNet install that was cut short left this, or something else uses it, and the install's undo would remove it. Nothing was changed: remove it, then run this again."
+    fail "Already on this machine: $cn_left. A CloudNet install that was cut short left this, or something else uses it, and the install's undo would remove it. Nothing was changed. --role cloudnet --uninstall removes what an install left (with --purge also the data an uninstall kept); else remove it yourself. Then run this again."
 
   # Another firewall, or what installing ufw would remove.
   if systemctl is-active --quiet firewalld 2>/dev/null; then
@@ -842,12 +851,13 @@ AETHERA_UNIT
   cn_loopback_only
 
   # 8: the firewall: nothing comes in but SSH and the proxy. First ufw's
-  # files as they are, kept (root's temp folder) for the undo to put back;
+  # files as they are, kept for the undo and the uninstall to put back;
   # last what is live then: the install's rules alone.
   cn_step=8
-  mkdir -m 0700 "$CN_TMP/ufw" && cp -p "$UFW_DIR"/*.rules "$CN_TMP/ufw/" && cp -p "$UFW_DEFAULTS" "$CN_TMP/ufw/defaults" ||
+  cn_saved=$CN_HELPER_STATE/ufw-before
+  mkdir -m 0700 "$cn_saved" && cp -p "$UFW_DIR"/*.rules "$cn_saved/" && cp -p "$UFW_DEFAULTS" "$cn_saved/defaults" ||
     fail "ufw's files could not be kept for an undo. $CN_FAILED"
-  CN_UFW_SAVED=$CN_TMP/ufw
+  CN_UFW_SAVED=$cn_saved
   say "Turning the firewall on: only SSH ($SSH_PORTS) and the proxy ($PROXY_PORT/tcp) are open..."
   if fw_ipv6_to_set; then
     fw_put_ipv6 IPV6=yes || fail "$CN_FAILED"
@@ -855,6 +865,8 @@ AETHERA_UNIT
   fi
   ufw default deny incoming >/dev/null || fail "$CN_FAILED"
   ufw default allow outgoing >/dev/null || fail "$CN_FAILED"
+  # As the install leaves them: the uninstall puts back only what nobody changed since.
+  cp -p "$UFW_DEFAULTS" "$cn_saved/defaults.after" || fail "$CN_FAILED"
   for cn_port in $SSH_PORTS; do
     ufw allow "$cn_port/tcp" comment aethera-ssh >/dev/null || fail "$CN_FAILED"
   done
@@ -879,6 +891,7 @@ AETHERA_UNIT
   fi
   trap - EXIT INT TERM HUP PIPE
   rm -rf "$CN_TMP"
+  cn_keep_script
   say "Done: this node shows as online in the panel."
 }
 
@@ -925,16 +938,18 @@ cn_undo() {
     fi
   fi
   rm -f "$CN_BIN/aethera-runner"
-  rm -rf "$CN_ETC" "$CN_STATE" "$CN_HELPER_STATE" "$CN_DIR"
+  rm -rf "$CN_STATE" "$CN_HELPER_STATE" "$CN_DIR" "$CN_ETC/cloudnet.json" "$CN_ETC/panel-ca.pem"
   rmdir "\${CN_HELPER_STATE%/*}" 2>/dev/null
   for cn_user in $CN_USERS; do
     userdel "$cn_user" >/dev/null 2>&1
   done
   [ -z "$CN_TMP" ] || rm -rf "$CN_TMP"
-  cn_leftovers
+  # The mark goes last, and only with nothing else left: the uninstall goes by it.
+  cn_leftovers "$CN_ETC"
+  [ -n "$cn_left" ] || rm -rf "$CN_ETC"
   cn_stays="What apt installed stays (Java, ufw and the rest), and Adoptium's apt source."
   if [ -n "$cn_left" ]; then
-    say "Not everything could be removed: $cn_left. Remove it, then run this again. $cn_stays"
+    say "Not everything could be removed: $cn_left. Remove it with --role cloudnet --uninstall, then run this again. $cn_stays"
   elif [ -n "$cn_ufw_left" ]; then
     say "The rest is undone. $cn_stays"
   else
@@ -1021,9 +1036,21 @@ cn_update_undo() {
   [ -z "$CN_TMP" ] || rm -rf "$CN_TMP"
 }
 
+${CLOUDNET_REMOVE_FUNCTIONS}
 # --role cloudnet: the options a CloudNet node takes, the checks, the EULA,
-# the install; or with --update, the update alone.
+# the install; or with --update or --uninstall, that alone.
 cn_main() {
+  # Before the build's runner is asked for: a build without one removes a node too.
+  if [ "$MODE" = uninstall ]; then
+    for cn_option in $OPTIONS; do
+      case "$cn_option" in
+        --role | --uninstall | --purge | --yes | -y) ;;
+        *) fail "$cn_option does not go with --role cloudnet --uninstall, which takes only --purge and --yes." ;;
+      esac
+    done
+    cn_uninstall
+    return 0
+  fi
   [ -n "$CN_RUNNER_VERSION" ] || fail "This panel build cannot install CloudNet nodes."
   # The longest waits, cut by this much: only the tests set it.
   CN_WAIT_SCALE=\${CN_WAIT_SCALE:-1}
