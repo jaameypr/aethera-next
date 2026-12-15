@@ -65,6 +65,9 @@ function view(over: Partial<MoveView>): MoveView {
     errorCode: null,
     errorParams: null,
     notRestarted: false,
+    notRestartedCode: null,
+    backByName: false,
+    givingUp: false,
     waitingFor: null,
     logLines: [],
     left: null,
@@ -674,6 +677,86 @@ describe("the move at the top of the server page", () => {
     expect(screen.getByText("Stopping the server")).toBeTruthy();
   });
 
+  it("when going back is refused as the server's port is taken there, says the ways on, and goes back with another port (#93)", async () => {
+    let move = view({
+      state: "moved",
+      step: "done",
+      left: { host: LOCAL, bytes: null, backups: 0 },
+      canConfirm: true,
+      canRevert: true,
+    });
+    routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
+    let refuse = true;
+    routes["POST /api/servers/s1/move/revert"] = () => {
+      if (refuse) return { status: 409, body: { error: "Port 25565 is already used by another server", code: "PORT_IN_USE" } };
+      move = view({ state: "reverting", step: "revertStopping" });
+      return { status: 202, body: { move } };
+    };
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Back to the state before the move" })).toBeTruthy());
+
+    fireEvent.click(screen.getByRole("button", { name: "Back to the state before the move" }));
+    let dialog = screen.getByRole("dialog");
+    // Its own port there, unless it is taken: no field before.
+    expect(within(dialog).queryByLabelText("Port on This machine")).toBeNull();
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "I understand" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Go back" }));
+
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "The server's port is taken on This machine now. Keep the move by confirming it, or go back with another port.",
+        { description: "Port 25565 is already used by another server" },
+      ),
+    );
+    dialog = screen.getByRole("dialog");
+    const field = within(dialog).getByLabelText("Port on This machine") as HTMLInputElement;
+    const go = within(dialog).getByRole("button", { name: "Go back" }) as HTMLButtonElement;
+    fireEvent.change(field, { target: { value: "70000" } });
+    expect(go.disabled).toBe(true);
+    fireEvent.change(field, { target: { value: "25570" } });
+    expect(go.disabled).toBe(false);
+    refuse = false;
+    fireEvent.click(go);
+
+    await waitFor(() =>
+      expect(posts().at(-1)).toEqual({ key: "POST /api/servers/s1/move/revert", body: { understood: true, port: 25570 } }),
+    );
+    await waitFor(() => expect(screen.getByText("Going back from berlin to This machine")).toBeTruthy());
+  });
+
+  it("offers no other port for going back by name, and says the ways on (#93)", async () => {
+    routes["GET /api/servers/s1/move"] = () => ({
+      status: 200,
+      body: {
+        move: view({
+          state: "moved",
+          step: "done",
+          left: { host: LOCAL, bytes: null, backups: 0 },
+          canConfirm: true,
+          canRevert: true,
+          backByName: true,
+        }),
+      },
+    });
+    routes["POST /api/servers/s1/move/revert"] = () => ({
+      status: 409,
+      body: { error: "Port 25575 is already used by another server", code: "PORT_IN_USE" },
+    });
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Back to the state before the move" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Back to the state before the move" }));
+    const dialog = screen.getByRole("dialog");
+    fireEvent.click(within(dialog).getByRole("checkbox", { name: "I understand" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Go back" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith(
+        "A port of the server is taken on This machine now. Keep the move by confirming it, or go back once that port is free there.",
+        { description: "Port 25575 is already used by another server" },
+      ),
+    );
+    expect(within(screen.getByRole("dialog")).queryByLabelText("Port on This machine")).toBeNull();
+  });
+
   it("after going back, offers to delete what is left on the new host", async () => {
     routes["GET /api/servers/s1/move"] = () => ({
       status: 200,
@@ -771,6 +854,61 @@ describe("why a move stopped, and the ways out", () => {
       "The server could not be started on the target.",
     );
     expect(screen.getByText("The server could not be started again on This machine.")).toBeTruthy();
+  });
+
+  it("says what to do when the server was not started again because the router there has its port 25565 now (#93)", async () => {
+    await showMove(
+      view({
+        state: "failed",
+        step: "returning",
+        errorCode: "MOVE_NOT_READY",
+        notRestarted: true,
+        notRestartedCode: "ROUTER_PORT",
+      }),
+      "The server did not report running on the target in time.",
+    );
+    expect(
+      screen.getByText(
+        "The server was not started again on This machine: port 25565 is its router's there now, which reaches servers by name. Give the server another port, or switch it to a name, then start it.",
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText("The server could not be started again on This machine.")).toBeNull();
+  });
+
+  it("says to give the server another port when it went back without one another server reserved (M4)", async () => {
+    await showMove(
+      view({
+        state: "failed",
+        step: "returning",
+        errorCode: "TARGET_REVOKED",
+        notRestarted: true,
+        notRestartedCode: "PORT_TAKEN",
+      }),
+      "The target node was revoked, so the server went back to the host it came from.",
+    );
+    const text =
+      "The server was not started on This machine: another server reserved one of its ports there meanwhile. Give the server another port in its settings, then start it.";
+    expect(screen.getByText(text)).toBeTruthy();
+    expect(screen.queryByText("The server could not be started again on This machine.")).toBeNull();
+  });
+
+  it("says it after a going back too, which was not started for a port another server reserved (M4)", async () => {
+    await showMove(
+      view({
+        state: "reverted",
+        step: "done",
+        errorCode: "REVERT_NOT_STARTED",
+        error: "Back on the source, but not started there: a port of it is another server's there now",
+        notRestarted: true,
+        notRestartedCode: "PORT_TAKEN",
+      }),
+      "The server is back on the host it came from, but could not be started there.",
+    );
+    expect(
+      screen.getByText(
+        "The server was not started on This machine: another server reserved one of its ports there meanwhile. Give the server another port in its settings, then start it.",
+      ),
+    ).toBeTruthy();
   });
 
   it("after a failure past the placement, offers to delete the target's newer data, saying so", async () => {
@@ -935,6 +1073,29 @@ describe("why a move stopped, and the ways out", () => {
     ).toBeTruthy();
     fireEvent.click(within(dialog).getByRole("button", { name: "Give up" }));
     await waitFor(() => expect(posts().map((p) => p.key)).toEqual(["POST /api/servers/s1/move/give-up"]));
+  });
+
+  it("says that a give-up waits for the try that runs now, and does not offer it again meanwhile (#93)", async () => {
+    let move = view({ state: "reverting", step: "revertRestoring", errorCode: "HOST_UNREACHABLE", canGiveUp: true });
+    routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
+    routes["POST /api/servers/s1/move/give-up"] = () => {
+      move = view({ state: "reverting", step: "revertRestoring", errorCode: "HOST_UNREACHABLE", givingUp: true });
+      return { status: 202, body: { move } };
+    };
+    renderStatus();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Give up" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Give up" }));
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Give up" }));
+
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        "The move is given up as soon as the try that runs now has ended.",
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByText("An admin gave this up: it ends as soon as the try that runs now has ended.")).toBeTruthy(),
+    );
+    expect(screen.queryByRole("button", { name: "Give up" })).toBeNull();
   });
 
   it("says why giving up was refused", async () => {

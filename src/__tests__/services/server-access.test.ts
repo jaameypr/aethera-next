@@ -1,8 +1,34 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
+import os from "node:os";
+import path from "node:path";
+import { mkdtemp, rm } from "node:fs/promises";
+
+// createServer asks the host whether its port is free. That is Docker, and
+// without Docker a real listen on the port: nothing a test of access may
+// depend on (a slow or missing socket, or any program on 25570, fails it).
+vi.mock("@pruefertit/docker-orchestrator", () => ({
+  listContainers: vi.fn(async () => []),
+  checkPortAvailable: vi.fn(async () => true),
+  createClient: vi.fn(),
+  createOrchestrator: vi.fn(),
+  definePreset: vi.fn(),
+}));
+vi.mock("@/lib/docker/orchestrator", () => ({
+  getOrchestrator: vi.fn(),
+  getDockerClient: vi.fn(async () => ({
+    getContainer: () => ({
+      inspect: async () => {
+        throw Object.assign(new Error("no such container"), { statusCode: 404 });
+      },
+    }),
+  })),
+  CONTAINER_PREFIX_MC: "aethera-mc-",
+}));
 
 let mongo: MongoMemoryServer;
+let dataDir: string;
 let serverAccess: typeof import("@/lib/services/server-access");
 let ServerModel: typeof import("@/lib/db/models/server").ServerModel;
 let ProjectModel: typeof import("@/lib/db/models/project").ProjectModel;
@@ -17,6 +43,8 @@ beforeAll(async () => {
   await mongoose.disconnect();
   (global as any).mongooseConnection = { conn: null, promise: null };
 
+  dataDir = await mkdtemp(path.join(os.tmpdir(), "aethera-access-"));
+  process.env.AETHERA_DATA_DIR = dataDir;
   mongo = await MongoMemoryServer.create();
   process.env.MONGODB_URI = mongo.getUri();
 
@@ -40,6 +68,8 @@ beforeAll(async () => {
 afterAll(async () => {
   await mongoose.disconnect();
   await mongo.stop();
+  await rm(dataDir, { recursive: true, force: true });
+  delete process.env.AETHERA_DATA_DIR;
 });
 
 beforeEach(async () => {

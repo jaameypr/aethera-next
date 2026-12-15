@@ -166,6 +166,8 @@ export function ConnectionSection({
             {t("servers.settings.routing.connect", { address: currentAddress })}
           </p>
         )}
+        {/* The panel adds the PROXY mod itself; a listing file given to the image is not read by the panel. */}
+        {routed && <p className="text-xs text-muted-foreground">{t("servers.settings.routing.modListHint")}</p>}
 
         {/* The name: a routed server can be renamed in any state; an own-port one picks its first. */}
         {(routed || stopped) && (

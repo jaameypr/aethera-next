@@ -8,12 +8,12 @@ import { HttpError } from "@/lib/api/errors";
 import { settleKeys } from "@/lib/services/port-reservations";
 import { checkPermission } from "@/lib/services/permission-check";
 import type { MoveView } from "@/lib/moves/types";
-import { moves } from "./state";
+import { givingUp, moves, moveTiming, sleep } from "./state";
 import { messageOf, NO_REASON } from "./failures";
 import { hostOf, reachable, targetFolder, serverToHost, syncLater, switchBackups } from "./hosts";
-import { againOnTarget, syncHosts } from "./routing";
+import { againOnTarget, portsAfter, syncHosts } from "./routing";
 import { holdMoveNames, clearMark, audit, latestMove, leftOn, markedOn } from "./record";
-import { leftArchives } from "./cleanup";
+import { leftArchives, leftOnTarget } from "./cleanup";
 import { viewOf } from "./view";
 
 /** Giving up a confirmation or a going back that keeps failing. */
@@ -39,29 +39,99 @@ export function beingGivenUp(move: Pick<IServerMove, "driver">): boolean {
  * admin to remove by hand; a going back ends where it stood: before the
  * switch back the server stays on the target (as moved), after it on the
  * source (as reverted). Nothing is removed.
+ *
+ * A try this process runs meanwhile (the settling's) ends first, which may
+ * take as long as its orders (minutes to hours): one that has not ended
+ * within moveTiming.giveUpWaitMs is waited for after the answer, the move
+ * shown as being given up meanwhile (MoveView.givingUp).
  */
 export async function giveUpMove(serverId: string, userId: string): Promise<MoveView> {
   await connectDB();
   if (!(await checkPermission(userId, "nodes.manage"))) throw new HttpError(403, "Forbidden");
   const move = await latestMove(serverId);
+  const giving = givingUp();
+  // Asked again while a give-up of this process runs (another tab, another
+  // admin): that one ends it, also when the move has ended meanwhile (it
+  // holds it until it has let go). Held from here, before the first wait, so
+  // two never both take the move.
+  if (move && giving.has(move._id.toString())) return (await viewOf(move._id, userId))!;
   if (!move || (move.state !== "reverting" && move.state !== "confirming") || !move.error) {
     throw new HttpError(409, "There is no confirmation or going back that keeps failing", NOTHING_TO_GIVE_UP);
   }
-  // Taken from whoever drives it: a loop that wakes up meanwhile writes nothing
-  // (save), and the settling never takes it over (GIVING_UP).
+  const id = move._id.toString();
   const token = `${GIVING_UP}${randomUUID()}`;
-  const taken = await ServerMoveModel.findOneAndUpdate(
-    { _id: move._id, state: move.state, step: move.step, error: { $exists: true } },
-    { $set: { driver: token } },
-    { new: true },
-  );
-  if (!taken) throw new HttpError(409, "The move changed meanwhile; try again", NOTHING_TO_GIVE_UP);
-  // A try this process runs meanwhile (the settling's) ends first: what it did
-  // on a host is undone below, not after; it writes nothing to the move (save).
-  await moves()
-    .driving.get(taken._id.toString())
-    ?.catch(() => {});
+  giving.set(id, token);
+  const letGo = () => {
+    if (giving.get(id) === token) giving.delete(id);
+  };
+  let background = false;
+  try {
+    // Taken from whoever drives it: a loop that wakes up meanwhile writes nothing
+    // (save), and the settling never takes it over (GIVING_UP).
+    const taken = await ServerMoveModel.findOneAndUpdate(
+      { _id: move._id, state: move.state, step: move.step, error: { $exists: true } },
+      { $set: { driver: token } },
+      { new: true },
+    );
+    if (!taken) throw new HttpError(409, "The move changed meanwhile; try again", NOTHING_TO_GIVE_UP);
+    const running = moves().driving.get(id);
+    const ended =
+      !running ||
+      (await Promise.race([
+        running.then(
+          () => true,
+          () => true,
+        ),
+        sleep(moveTiming.giveUpWaitMs).then(() => false),
+      ]));
+    if (ended) {
+      await endGivenUp(taken._id, token, userId);
+      // Over before the answer: the page reads it as given up, not as being given up.
+      letGo();
+      return (await viewOf(taken._id, userId))!;
+    }
+    // What the try does on a host is undone once it has ended, not while it runs;
+    // it writes nothing to the move (save). A give-up that fails then says so on the move.
+    background = true;
+    void running!
+      .catch(() => {})
+      .then(() => endGivenUp(taken._id, token, userId))
+      .catch((err: unknown) => givenUpFailed(taken._id, token, err))
+      .finally(letGo);
+    return (await viewOf(taken._id, userId))!;
+  } finally {
+    if (!background) letGo();
+  }
+}
 
+export const GIVE_UP_FAILED = "GIVE_UP_FAILED";
+
+/**
+ * A give-up that ended the move after the answer, and failed: said on the
+ * move as its reason (the page shows it, and offers the give-up again), as
+ * long as the give-up still holds it.
+ */
+async function givenUpFailed(moveId: IServerMove["_id"], token: string, err: unknown): Promise<void> {
+  const why = messageOf(err);
+  console.warn(`[move] ${moveId}: giving the move up failed:`, why);
+  await ServerMoveModel.updateOne(
+    { _id: moveId, driver: token },
+    { $set: { error: `Giving the move up failed: ${why}`, errorCode: GIVE_UP_FAILED, errorParams: null } },
+  ).catch((write) => console.error(`[move] ${moveId}: the give-up's failure could not be written:`, messageOf(write)));
+}
+
+/**
+ * Ends a move this give-up took over (`token`), as it is now: read again, as
+ * a try that ran meanwhile may have done more on a host than the move says.
+ */
+async function endGivenUp(moveId: IServerMove["_id"], token: string, userId: string): Promise<void> {
+  const taken = await ServerMoveModel.findOne({ _id: moveId, driver: token });
+  if (!taken) {
+    // Ended by another give-up meanwhile (another process): that is what was asked.
+    const now = await ServerMoveModel.findById(moveId).select("state givenUpBy").lean<IServerMove>();
+    if (now?.givenUpBy && now.state !== "reverting" && now.state !== "confirming") return;
+    throw new HttpError(409, "The move changed meanwhile; try again", NOTHING_TO_GIVE_UP);
+  }
   const id = taken._id.toString();
   const end = { givenUpBy: userId, finishedAt: new Date(), driver: moves().driver };
   /** Writes the move's end while this give-up holds it (another give-up that took it over ends it). */
@@ -92,12 +162,15 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
         .catch((err) => console.warn(`[move] ${id}: the source's folder could not be set aside again:`, messageOf(err)));
     }
     // With what it had there when going back began (the target kept its name).
-    const current = await ServerModel.findById(taken.serverId).select("route").lean<IServer>();
+    const current = await ServerModel.findById(taken.serverId).select("route port rconPort").lean<IServer>();
     const there = againOnTarget(taken, current);
-    await serverToHost(markedOn(taken, taken.from), taken.to, taken, {
-      set: there.set,
-      unset: { ...there.unset, nodeReports: 1 },
-    });
+    await serverToHost(
+      markedOn(taken, taken.from),
+      taken.to,
+      taken,
+      { set: there.set, unset: { ...there.unset, nodeReports: 1 } },
+      { list: portsAfter(current, there), taken: "without" },
+    );
     // Back on the target: the name it was to have on the source is held for its project.
     await holdMoveNames(taken);
     await switchBackups(taken, "forward");
@@ -107,13 +180,24 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
     backOnTarget = true;
   } else {
     // On its source again: it stays there; what the target has is left where it is.
-    const aside = taken.asideOnTarget;
+    let aside = taken.asideOnTarget;
+    let leftBytes = taken.leftBytes;
+    // A try that ran meanwhile may have set the target's folder aside without
+    // saying so (it writes nothing to the move then): asked there.
+    if (!aside && reachable(taken.to)) {
+      const size = await hostOf(taken.to).transfer.asideSize(id).catch(() => null);
+      if (typeof size === "number") {
+        aside = true;
+        leftBytes = await leftOnTarget(taken);
+      }
+    }
     // The name it had on the target is held for its project.
     await holdMoveNames(taken);
     await endAs({
       state: "reverted",
       step: "done",
       asideOnTarget: true,
+      ...(leftBytes !== undefined ? { leftBytes } : {}),
       error: "An admin gave the move up before going back ended",
       errorCode: "MOVE_GIVEN_UP",
       errorParams: null,
@@ -128,5 +212,4 @@ export async function giveUpMove(serverId: string, userId: string): Promise<Move
   syncLater(taken.to);
   // Ended as it was before going back, or back on the source: only the latter changed its address.
   await audit(taken, "givenUp", userId, taken.error, backOnSource ? "back" : undefined);
-  return (await viewOf(taken._id, userId))!;
 }

@@ -11,6 +11,7 @@ import { checkPermission } from "@/lib/services/permission-check";
 import type { MoveHostView, MoveView } from "@/lib/moves/types";
 import { MOVE_FAILED } from "./failures";
 import { reachOf } from "./routing";
+import { givingUp } from "./state";
 import { AWAITING, awaitsConfirmation, mayDecide, latestMove, leftOn, waitsForMark } from "./record";
 
 /** What others ask: moves under way or waiting, and a server's latest move as its page shows it. */
@@ -64,6 +65,7 @@ export async function viewOf(moveId: mongoose.Types.ObjectId | string, userId: s
   const waiting = awaitsConfirmation(move);
   const may = await mayDecide(move, userId);
   const stuck = (move.state === "reverting" || move.state === "confirming") && !!move.error;
+  const givingUpNow = givingUp().has(move._id.toString());
   const left =
     waiting || move.state === "confirming"
       ? {
@@ -86,14 +88,20 @@ export async function viewOf(moveId: mongoose.Types.ObjectId | string, userId: s
     errorCode: move.errorCode ?? (move.error ? MOVE_FAILED : null),
     errorParams: move.errorParams ?? null,
     notRestarted: move.notRestarted ?? false,
+    notRestartedCode: move.notRestartedCode ?? null,
+    backByName: !!move.previousRoute?.name,
     waitingFor: move.state === "moving" && move.waitingFor ? await hostView(move.waitingFor) : null,
     logLines: move.logLines ?? [],
     left,
     pending: move.pending,
     canConfirm: waiting && may && move.pending.length === 0 && (leftOn(move) === move.from ? from : to).online,
     canRevert: move.state === "moved" && may && move.pending.length === 0 && move.asideOnSource && from.online && to.online,
-    canGiveUp: stuck && (await checkPermission(userId, "nodes.manage")),
-    canMarkAgain: waitsForMark(move) && to.online && (await checkPermission(userId, "nodes.manage")),
+    // Given up already: it ends once the try that runs now has ended.
+    givingUp: givingUpNow,
+    canGiveUp: stuck && !givingUpNow && (await checkPermission(userId, "nodes.manage")),
+    canMarkAgain:
+      waitsForMark(move) && !givingUpNow && !move.driver?.startsWith("given-up-") && to.online &&
+      (await checkPermission(userId, "nodes.manage")),
     givenUp: move.givenUp
       ? { host: await hostView(move.givenUp.host), folder: move.givenUp.folder ?? null, archives: move.givenUp.archives }
       : null,

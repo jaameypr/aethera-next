@@ -652,6 +652,35 @@ describe("moving a running server", () => {
     expect(await treeOf(leftDir(a, move._id.toString()))).toEqual(before);
   }, 60_000);
 
+  it("is not started again over the port 25565 its source's router has now, and says to give it another port or a name (#93)", async () => {
+    const servers = await import("@/lib/services/server.service");
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    b.comesUp = false;
+    // It had 25565 on node-a when node-a got its players' domain: the router waited for the port.
+    const { id, dir } = await serverOn(a);
+    await ServerModel.updateOne({ _id: id }, { $set: { port: 25565 }, $unset: { portKeys: 1 } });
+    await servers.startServer(id, OWNER);
+    await withDomain(a, "a.example.com");
+    const before = await treeOf(dir);
+
+    // It left node-a, whose router took 25565 then; the move fails past the switch.
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const move = await finished(id);
+    expect(move).toMatchObject({ state: "failed", errorCode: "MOVE_NOT_READY", notRestarted: true, notRestartedCode: "ROUTER_PORT" });
+    expect(move.error).toMatch(/router/);
+    expect(move.pending).toEqual([]);
+
+    // Back on node-a with its folder as it was, not started over the router's port.
+    const server = (await ServerModel.findById(id).lean())!;
+    expect(server).toMatchObject({ host: a.nodeId, port: 25565, status: "stopped" });
+    expect(server.move).toBeFalsy();
+    expect([...a.fake.containers.values()].filter((c) => c.running)).toEqual([]);
+    expect([...b.fake.containers.values()]).toEqual([]);
+    expect(await treeOf(dir)).toEqual(before);
+    expect(await moves.moveView(id, OWNER)).toMatchObject({ notRestarted: true, notRestartedCode: "ROUTER_PORT" });
+  }, 60_000);
+
   it("that does not start on the target runs on the source again, with the last lines of the failed start", async () => {
     const a = await nodeRunning("node-a");
     const b = await nodeRunning("node-b");
@@ -721,6 +750,49 @@ describe("a move that fails before the switch", () => {
     expect(await treeOf(dir)).toEqual(before);
     expect(await noMoveFolders(b)).toEqual([]);
     expect(await noMoveFolders(a)).toEqual([]);
+  }, 60_000);
+
+  it("whose end could not be written is ended by the settling, never driven on to the target (#114 2)", async () => {
+    const verify = flaky("listReceived");
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b", verify.tamper);
+    const { id, server } = await serverOn(a, { running: true });
+    await (await import("@/lib/services/port-reservations")).assignPortKeys();
+    // The write of its end fails once (the database away for a moment), after
+    // the failure started the server on its source again.
+    const real = ServerMoveModel.updateOne.bind(ServerMoveModel) as (...args: unknown[]) => unknown;
+    let thrown = false;
+    const spy = vi.spyOn(ServerMoveModel, "updateOne").mockImplementation(((...args: unknown[]) => {
+      const set = (args[1] as { $set?: { state?: string } } | undefined)?.$set;
+      if (!thrown && set?.state === "failed") {
+        thrown = true;
+        return Promise.reject(new Error("connection reset by the database"));
+      }
+      return real(...args);
+    }) as never);
+    let move;
+    try {
+      await moves.requestMove(id, b.nodeId, OWNER);
+      await until(() => thrown);
+      // The copy's check would pass now: a move driven on would switch to the target.
+      verify.state.failing = false;
+      move = await finished(id);
+    } finally {
+      spy.mockRestore();
+    }
+    // Ended with the reason its failure wrote, not as cut by a restart.
+    expect(move).toMatchObject({ state: "failed", errorCode: "MOVE_FAILED", notRestarted: false });
+    expect(move.error).toMatch(/Input\/output error/);
+    const after = (await ServerModel.findById(id).lean())!;
+    expect(after.host).toBe(a.nodeId);
+    expect(after.move).toBeFalsy();
+    expect(after.portKeys).toEqual([`${a.nodeId}:${server.port}/tcp`]);
+    await until(async () => (await ServerModel.findById(id).lean())?.status === "running");
+    // Started once on its source, never on the target.
+    expect([...a.fake.containers.values()].filter((c) => c.running)).toHaveLength(1);
+    expect([...b.fake.containers.values()]).toEqual([]);
+    expect(b.calls).not.toContain("placeReceived");
+    expect(await noMoveFolders(b)).toEqual([]);
   }, 60_000);
 
   it("when the target's disk is too small, before anything is copied", async () => {
@@ -1023,6 +1095,93 @@ describe("after a move", () => {
     expect(back).toMatchObject({ host: a.nodeId, port: server.port });
   }, 60_000);
 
+  it("goes back with another port when its own is taken on the source now (#93)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a, { running: true });
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    a.fake.listen(server.port);
+    await expect(moves.revertMove(id, OWNER, { understood: true })).rejects.toMatchObject({ code: "PORT_IN_USE" });
+    await expect(moves.revertMove(id, OWNER, { understood: true, port: 70000 })).rejects.toMatchObject({ statusCode: 400 });
+    await NodeModel.updateOne({ _id: a.nodeId }, { $set: { address: "203.0.113.5" } });
+
+    await moves.revertMove(id, OWNER, { understood: true, port: 27989 });
+    expect((await finished(id)).state).toBe("reverted");
+    const back = (await ServerModel.findById(id).lean())!;
+    expect(back).toMatchObject({ host: a.nodeId, port: 27989, status: "running" });
+    expect(a.fake.containers.get(back.containerId!)?.ports).toContain(27989);
+    expect(back.portKeys).toEqual([`${a.nodeId}:27989/tcp`]);
+    // What players type after it is the new port, in the audit log as on the source.
+    const logged = await until(
+      async () =>
+        (await ProjectLogModel.findOne({ action: "SERVER_MOVED", "details.serverId": id, "details.result": "reverted" }).lean())
+          ?.details,
+    );
+    expect(logged).toMatchObject({ addressAfter: "203.0.113.5:27989" });
+  }, 60_000);
+
+  it("does not go back onto its own RCON port (#93)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a);
+    await ServerModel.updateOne({ _id: id }, { $set: { rconPort: server.port + 5000 } });
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+
+    await expect(
+      moves.revertMove(id, OWNER, { understood: true, port: server.port + 5000 }),
+    ).rejects.toMatchObject({ statusCode: 400, message: expect.stringMatching(/RCON port/) });
+    expect((await moveOf(id))?.state).toBe("moved");
+    expect((await ServerModel.findById(id).lean())?.move).toBeFalsy();
+  }, 60_000);
+
+  it("does not go back onto its own RCON port either when the move remembers that port (#93, N2)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a);
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    // The RCON port was set to the port the server had on the source since the move.
+    await ServerModel.updateOne({ _id: id }, { $set: { rconPort: server.port } });
+
+    await expect(moves.revertMove(id, OWNER, { understood: true })).rejects.toMatchObject({
+      statusCode: 400,
+      message: expect.stringMatching(/RCON port/),
+    });
+    expect((await moveOf(id))?.state).toBe("moved");
+    expect((await ServerModel.findById(id).lean())?.move).toBeFalsy();
+  }, 60_000);
+
+  it("is started again on going back although a list of left-out ports of an earlier going back is left (#114 1a, N1)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id } = await serverOn(a, { running: true });
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const moved = await finished(id);
+    expect(moved.state).toBe("moved");
+    await ServerMoveModel.updateOne({ _id: moved._id }, { $set: { portsLeftOut: [`${a.nodeId}:1/tcp`] } });
+
+    await moves.revertMove(id, OWNER, { understood: true });
+    const reverted = await finished(id);
+    expect(reverted).toMatchObject({ state: "reverted" });
+    expect(reverted.errorCode).toBeUndefined();
+    expect(reverted.portsLeftOut ?? []).toEqual([]);
+    await until(async () => (await ServerModel.findById(id).lean())?.status === "running");
+  }, 60_000);
+
+  it("takes no port of its own for going back by name", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    await withDomain(a, "a.example.com");
+    const { id } = await serverByName(a, "lobby");
+    await moves.requestMove(id, b.nodeId, OWNER, { port: 27988 });
+    expect((await finished(id)).state).toBe("moved");
+    await expect(moves.revertMove(id, OWNER, { understood: true, port: 27987 })).rejects.toMatchObject({ statusCode: 400 });
+    expect((await moveOf(id))?.state).toBe("moved");
+    expect((await moves.moveView(id, OWNER))?.backByName).toBe(true);
+  }, 60_000);
+
   it("that fails to start on another port gets its own port back on the source", async () => {
     const a = await nodeRunning("node-a");
     const b = await nodeRunning("node-b");
@@ -1202,7 +1361,10 @@ describe("the ports of a server while it moves", () => {
     const b = await nodeRunning("node-b");
     const { id } = await serverOn(a);
     // The driver's last look at the move, the one that finds it ended, waits
-    // at the gate with what it read: a confirmation comes in meanwhile.
+    // at the gate with what it read: a confirmation comes in meanwhile. Only
+    // a look at the whole move is the driver's: the settling's look at a
+    // marked server's move asks for a few fields, and holding that one would
+    // let the test pass without the driver's chain (drive).
     const lastLook = gate();
     let held = false;
     const findById = ServerMoveModel.findById.bind(ServerMoveModel);
@@ -1212,7 +1374,9 @@ describe("the ports of a server while it moves", () => {
       (query as unknown as { then: unknown }).then = (resolve: (v: unknown) => unknown, reject: (e: unknown) => unknown) =>
         exec()
           .then(async (doc) => {
-            if (!held && (doc as { state?: string } | null)?.state === "moved") {
+            const fields = query.projection() as Record<string, unknown> | undefined | null;
+            const whole = !fields || Object.keys(fields).length === 0;
+            if (!held && whole && (doc as { state?: string } | null)?.state === "moved") {
               held = true;
               await lastLook.pass();
             }
@@ -1232,6 +1396,322 @@ describe("the ports of a server while it moves", () => {
     }
 
     expect((await finished(id)).state).toBe("confirmed");
+  }, 60_000);
+
+  /**
+   * The mark's own end (unmark) waits at a gate: what is seen meanwhile is what
+   * the move wrote before it. `release` lets it through and puts the spy away.
+   */
+  function holdUnmark() {
+    const unmarking = gate();
+    const updateOne = ServerModel.updateOne.bind(ServerModel);
+    const spy = vi.spyOn(ServerModel, "updateOne").mockImplementation(((...args: Parameters<typeof updateOne>) => {
+      const update = args[1] as unknown;
+      if (Array.isArray(update) && update.some((stage) => "$unset" in stage)) {
+        return unmarking.pass().then(() => updateOne(...args));
+      }
+      return updateOne(...args);
+    }) as never);
+    return {
+      reached: unmarking.reached,
+      release: async (id: string) => {
+        unmarking.open();
+        await until(async () => !(await ServerModel.findById(id).lean())?.move);
+        spy.mockRestore();
+      },
+    };
+  }
+
+  /** Once the move reads as ended and its mark still waits to go: the mark is on, and the keys are `keys`. */
+  async function endedWithKeys(id: string, held: ReturnType<typeof holdUnmark>, keys: string[]) {
+    await held.reached;
+    const record = (await ServerModel.findById(id).lean())!;
+    expect(record.move).toBeTruthy();
+    expect([...(record.portKeys ?? [])].sort()).toEqual([...keys].sort());
+  }
+
+  it("of the host it left are free before a move that failed after the switch reads as ended", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    b.comesUp = false;
+    const { id, server } = await serverOn(a, { running: true });
+    await (await import("@/lib/services/port-reservations")).assignPortKeys();
+    const held = holdUnmark();
+    try {
+      await moves.requestMove(id, b.nodeId, OWNER);
+      expect((await finished(id)).state).toBe("failed");
+      await endedWithKeys(id, held, [`${a.nodeId}:${server.port}/tcp`]);
+    } finally {
+      await held.release(id);
+    }
+  }, 60_000);
+
+  it("of the target are free before a going back reads as ended", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a);
+    await (await import("@/lib/services/port-reservations")).assignPortKeys();
+    await moves.requestMove(id, b.nodeId, OWNER, { port: 27995 });
+    expect((await finished(id)).state).toBe("moved");
+    const held = holdUnmark();
+    try {
+      await moves.revertMove(id, OWNER, { understood: true });
+      expect((await finished(id)).state).toBe("reverted");
+      await endedWithKeys(id, held, [`${a.nodeId}:${server.port}/tcp`]);
+    } finally {
+      await held.release(id);
+    }
+  }, 60_000);
+
+  it("on the target are free before a move that failed before the switch reads as ended", async () => {
+    const verify = flaky("listReceived");
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b", verify.tamper);
+    const { id, server } = await serverOn(a);
+    await (await import("@/lib/services/port-reservations")).assignPortKeys();
+    const held = holdUnmark();
+    try {
+      await moves.requestMove(id, b.nodeId, OWNER, { port: 27994 });
+      expect((await finished(id)).state).toBe("failed");
+      await endedWithKeys(id, held, [`${a.nodeId}:${server.port}/tcp`]);
+    } finally {
+      await held.release(id);
+    }
+  }, 60_000);
+
+  it("of the source are free before a going back an admin gave up reads as ended", async () => {
+    const restore = flaky("restoreAside");
+    const a = await nodeRunning("node-a", restore.tamper);
+    const b = await nodeRunning("node-b");
+    const { id } = await serverOn(a);
+    await (await import("@/lib/services/port-reservations")).assignPortKeys();
+    await moves.requestMove(id, b.nodeId, OWNER, { port: 27993 });
+    expect((await finished(id)).state).toBe("moved");
+    await moves.revertMove(id, OWNER, { understood: true });
+    await until(async () => {
+      const now = await moveOf(id);
+      return now?.state === "reverting" && !!now.error;
+    });
+    const admin = await nodesAdmin();
+    const held = holdUnmark();
+    let givingUp: Promise<unknown> = Promise.resolve();
+    try {
+      givingUp = moves.giveUpMove(id, admin);
+      await endedWithKeys(id, held, [`${b.nodeId}:27993/tcp`]);
+      expect((await moveOf(id))?.state).toBe("moved");
+    } finally {
+      await held.release(id);
+    }
+    await givingUp;
+  }, 60_000);
+
+  it("of the source are reserved again in the write that sends it back, after an end that was not written (#114 1a)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a, { running: true });
+    await (await import("@/lib/services/port-reservations")).assignPortKeys();
+    // The end's write fails once, and the target is revoked meanwhile: the
+    // move goes back to its source after the keys there were given free.
+    const real = ServerMoveModel.updateOne.bind(ServerMoveModel) as (...args: unknown[]) => unknown;
+    let thrown = false;
+    const spy = vi.spyOn(ServerMoveModel, "updateOne").mockImplementation(((...args: unknown[]) => {
+      const set = (args[1] as { $set?: { state?: string } } | undefined)?.$set;
+      if (!thrown && set?.state === "moved") {
+        thrown = true;
+        return nodes.revokeNode(b.nodeId, OWNER).then(() => Promise.reject(new Error("connection reset by the database")));
+      }
+      return real(...args);
+    }) as never);
+    const held = holdUnmark();
+    try {
+      await moves.requestMove(id, b.nodeId, OWNER);
+      expect(await finished(id)).toMatchObject({ state: "failed", errorCode: "TARGET_REVOKED" });
+      expect(thrown).toBe(true);
+      expect((await ServerModel.findById(id).lean())?.host).toBe(a.nodeId);
+      await endedWithKeys(id, held, [`${a.nodeId}:${server.port}/tcp`]);
+    } finally {
+      spy.mockRestore();
+      await held.release(id);
+    }
+    await until(async () => (await ServerModel.findById(id).lean())?.status === "running");
+  }, 60_000);
+
+  it("of the source that another server reserved meanwhile: it goes back without them and is not started on them (#114 1a, M4)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a, { running: true });
+    await (await import("@/lib/services/port-reservations")).assignPortKeys();
+    const key = `${a.nodeId}:${server.port}/tcp`;
+    let other = "";
+    // The end's write fails once; meanwhile the target is revoked and another
+    // server reserves the port the move gave free on the source.
+    const real = ServerMoveModel.updateOne.bind(ServerMoveModel) as (...args: unknown[]) => unknown;
+    let thrown = false;
+    const spy = vi.spyOn(ServerMoveModel, "updateOne").mockImplementation(((...args: unknown[]) => {
+      const set = (args[1] as { $set?: { state?: string } } | undefined)?.$set;
+      if (!thrown && set?.state === "moved") {
+        thrown = true;
+        return nodes
+          .revokeNode(b.nodeId, OWNER)
+          .then(() => serverOn(a))
+          .then(async (made) => {
+            other = made.id;
+            await ServerModel.updateOne({ _id: made.id }, { $set: { port: server.port, portKeys: [key] } });
+          })
+          .then(() => Promise.reject(new Error("connection reset by the database")));
+      }
+      return real(...args);
+    }) as never);
+    try {
+      await moves.requestMove(id, b.nodeId, OWNER);
+      expect(await finished(id)).toMatchObject({
+        state: "failed",
+        errorCode: "TARGET_REVOKED",
+        notRestarted: true,
+        notRestartedCode: "PORT_TAKEN",
+        portsLeftOut: [key],
+      });
+    } finally {
+      spy.mockRestore();
+    }
+    const back = (await ServerModel.findById(id).lean())!;
+    expect(back.host).toBe(a.nodeId);
+    expect(back.portKeys ?? []).not.toContain(key);
+    expect((await ServerModel.findById(other).lean())?.portKeys).toEqual([key]);
+    // Not started on a port that is another's: it stays stopped, its folder back in place.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect((await ServerModel.findById(id).lean())?.status).toBe("stopped");
+    expect([...a.fake.containers.values()].some((c) => c.running && c.ports.includes(server.port))).toBe(false);
+  }, 60_000);
+
+  it("of the source that another server reserved: not started on them either when the note of it was lost (#114 1a, N1)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a, { running: true });
+    await (await import("@/lib/services/port-reservations")).assignPortKeys();
+    const key = `${a.nodeId}:${server.port}/tcp`;
+    let other = "";
+    const real = ServerMoveModel.updateOne.bind(ServerMoveModel) as (...args: unknown[]) => unknown;
+    let thrown = false;
+    const spy = vi.spyOn(ServerMoveModel, "updateOne").mockImplementation(((...args: unknown[]) => {
+      const update = args[1] as { $set?: Record<string, unknown> } | undefined;
+      // The write that notes the left-out keys is lost.
+      if (update?.$set && "portsLeftOut" in update.$set) {
+        const { portsLeftOut: _lost, ...rest } = update.$set;
+        void _lost;
+        return real(args[0], { ...update, $set: rest }, ...args.slice(2));
+      }
+      if (!thrown && update?.$set?.state === "moved") {
+        thrown = true;
+        return nodes
+          .revokeNode(b.nodeId, OWNER)
+          .then(() => serverOn(a))
+          .then(async (made) => {
+            other = made.id;
+            await ServerModel.updateOne({ _id: made.id }, { $set: { port: server.port, portKeys: [key] } });
+          })
+          .then(() => Promise.reject(new Error("connection reset by the database")));
+      }
+      return real(...args);
+    }) as never);
+    try {
+      await moves.requestMove(id, b.nodeId, OWNER);
+      expect(await finished(id)).toMatchObject({ state: "failed", notRestarted: true, notRestartedCode: "PORT_TAKEN" });
+    } finally {
+      spy.mockRestore();
+    }
+    expect((await moveOf(id))?.portsLeftOut ?? []).toEqual([]);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect((await ServerModel.findById(id).lean())?.status).toBe("stopped");
+    expect([...a.fake.containers.values()].some((c) => c.running && c.ports.includes(server.port))).toBe(false);
+    expect((await ServerModel.findById(other).lean())?.portKeys).toEqual([key]);
+    // Run again from the record that lost the note (the settling's retry): the port is looked at now, not remembered.
+    const { restartOnSource } = await import("@/lib/services/server-move/cleanup");
+    const again = (await moveOf(id))!;
+    expect(again.portsLeftOut ?? []).toEqual([]);
+    expect(await restartOnSource(again)).toMatchObject({ owed: false, code: "PORT_TAKEN" });
+    expect((await ServerModel.findById(id).lean())?.status).toBe("stopped");
+  }, 60_000);
+
+  it("on the target are reserved in the write that switches it there, also when they were given free before (#114 1b)", async () => {
+    const verifying = gate();
+    const placing = gate();
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b", (host) =>
+      waitsAt("placeReceived", placing)(waitsAt("listReceived", verifying)(host)),
+    );
+    const { id, server } = await serverOn(a);
+    await (await import("@/lib/services/port-reservations")).assignPortKeys();
+    const there = `${b.nodeId}:${server.port}/tcp`;
+
+    await moves.requestMove(id, b.nodeId, OWNER);
+    await verifying.reached;
+    // Given free as for an end (settleKeys), before the switch.
+    await ServerModel.updateOne({ _id: id }, { $pull: { portKeys: there } });
+    verifying.open();
+    await placing.reached;
+    expect((await ServerModel.findById(id).lean())?.host).toBe(b.nodeId);
+    expect((await ServerModel.findById(id).lean())?.portKeys).toContain(there);
+    placing.open();
+    expect((await finished(id)).state).toBe("moved");
+  }, 60_000);
+
+  it("on the target are another's when one took them meanwhile: the move fails before the switch (#114 1b)", async () => {
+    const verifying = gate();
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b", waitsAt("listReceived", verifying));
+    const { id, server } = await serverOn(a, { running: true });
+    await (await import("@/lib/services/port-reservations")).assignPortKeys();
+    const there = `${b.nodeId}:${server.port}/tcp`;
+
+    await moves.requestMove(id, b.nodeId, OWNER);
+    await verifying.reached;
+    await ServerModel.updateOne({ _id: id }, { $pull: { portKeys: there } });
+    // Another server reserves it then.
+    const other = await serverOn(b);
+    await ServerModel.updateOne({ _id: other.id }, { $set: { port: server.port, portKeys: [there] } });
+    verifying.open();
+
+    expect(await finished(id)).toMatchObject({ state: "failed", step: "switching", errorCode: "PORT_IN_USE" });
+    expect((await ServerModel.findById(id).lean())?.host).toBe(a.nodeId);
+    await until(async () => (await ServerModel.findById(id).lean())?.status === "running");
+    expect((await ServerModel.findById(other.id).lean())?.portKeys).toEqual([there]);
+  }, 60_000);
+
+  it("on the target stay while removing its container there is owed, and go once it is removed (#114 3)", async () => {
+    const removal = { failing: true };
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b", (host) => ({
+      ...host,
+      containers: {
+        ...host.containers,
+        remove: async (...args: Parameters<Host["containers"]["remove"]>) => {
+          if (removal.failing) throw new Error("Docker did not answer");
+          return host.containers.remove(...args);
+        },
+      },
+    }));
+    b.comesUp = false;
+    const { id, server } = await serverOn(a, { running: true });
+    await (await import("@/lib/services/port-reservations")).assignPortKeys();
+
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const failed = await finished(id);
+    expect(failed.pending).toEqual(expect.arrayContaining(["removeTargetContainer", "restartOnSource"]));
+    // A container of it on the target may still publish the port there: still its own.
+    const record = (await ServerModel.findById(id).lean())!;
+    expect(record.move).toBeTruthy();
+    expect([...(record.portKeys ?? [])].sort()).toEqual(
+      [`${a.nodeId}:${server.port}/tcp`, `${b.nodeId}:${server.port}/tcp`].sort(),
+    );
+
+    removal.failing = false;
+    await moves.settleMoves();
+    expect((await moveOf(id))?.pending).toEqual([]);
+    const after = (await ServerModel.findById(id).lean())!;
+    expect(after.move).toBeFalsy();
+    expect(after.portKeys).toEqual([`${a.nodeId}:${server.port}/tcp`]);
+    await until(async () => (await ServerModel.findById(id).lean())?.status === "running");
   }, 60_000);
 
   it("are those of where it is once the move is over, and those it goes back to are reserved again", async () => {
@@ -2385,6 +2865,28 @@ describe("a going back whose folder on the target lost the move's mark", () => {
     expect((await ServerModel.findById(id).lean())?.host).toBe(a.nodeId);
     await expect(moves.markMoveAgain(id, admin)).rejects.toMatchObject({ statusCode: 409, code: "NOTHING_TO_MARK" });
   }, 60_000);
+
+  it("is not marked again while an admin gives it up (M5)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id, server } = await serverOn(a);
+    await moves.requestMove(id, b.nodeId, OWNER);
+    expect((await finished(id)).state).toBe("moved");
+    await rm(path.join(serversDir(b), `proj-${server.identifier}`, MARKER));
+    await moves.revertMove(id, OWNER, { understood: true });
+    const stalled = await until(async () => {
+      const now = await moveOf(id);
+      return now?.errorCode === "MOVE_MARK_MISSING" ? now : null;
+    });
+    await moves.movesDriven(stalled._id.toString());
+    // Taken by a give-up (as giveUpMove takes it) that has not ended it yet.
+    await ServerMoveModel.updateOne({ _id: stalled._id }, { $set: { driver: "given-up-test" } });
+    const admin = await nodesAdmin();
+
+    expect(await moves.moveView(id, admin)).toMatchObject({ canMarkAgain: false });
+    await expect(moves.markMoveAgain(id, admin)).rejects.toMatchObject({ statusCode: 409, code: "NOTHING_TO_MARK" });
+    expect((await moveOf(id))?.driver).toBe("given-up-test");
+  }, 60_000);
 });
 
 describe("a confirmed move", () => {
@@ -3084,18 +3586,197 @@ describe("a server reached by name", () => {
     const at = (slow = gate());
     restore.state.failing = false;
     await at.reached;
-    const givingUp = moves.giveUpMove(id, await nodesAdmin());
-    // Taken by the give-up (or, had it not waited, ended by it already).
-    await until(async () => {
-      const now = await moveOf(id);
-      return now?.driver?.startsWith("given-up-") || now?.state !== "reverting";
-    });
-    at.open();
-    expect(await givingUp).toMatchObject({ state: "moved" });
+    const admin = await nodesAdmin();
+    try {
+      // Answered at once (#93): it ends once the try has ended, and the page says so meanwhile.
+      const answer = await Promise.race([
+        moves.giveUpMove(id, admin),
+        new Promise((resolve) => setTimeout(() => resolve("still waiting for the try"), 5_000)),
+      ]);
+      expect(answer).toMatchObject({ state: "reverting", givingUp: true, canGiveUp: false });
+      expect((await moveOf(id))?.driver).toMatch(/^given-up-/);
+      // Asked again meanwhile: the same give-up goes on.
+      expect(await moves.giveUpMove(id, admin)).toMatchObject({ state: "reverting", givingUp: true });
+    } finally {
+      at.open();
+    }
+    await until(async () => (await moveOf(id))?.state === "moved");
     await moves.movesDriven(given.moveId);
+    await until(async () => (await moves.moveView(id, admin))?.givingUp === false);
     await endedOnTarget(given);
     // The source's folder is set aside, not left in place for no server.
     expect(await exists(path.join(serversDir(a), `proj-${server.identifier}`))).toBe(false);
+  }, 60_000);
+
+  it("answers a second click with the current view while the first still holds the move after it ended (N4)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id } = await serverOn(a);
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const moved = await finished(id);
+    expect(moved.state).toBe("moved");
+    const admin = await nodesAdmin();
+    // Nothing to give up (it ended), but the first give-up has not let go yet.
+    await expect(moves.giveUpMove(id, admin)).rejects.toMatchObject({ statusCode: 409 });
+    const { givingUp } = await import("@/lib/services/server-move/state");
+    givingUp().set(moved._id.toString(), "given-up-test-token");
+    try {
+      expect(await moves.giveUpMove(id, admin)).toMatchObject({ state: "moved" });
+    } finally {
+      givingUp().delete(moved._id.toString());
+    }
+  }, 60_000);
+
+  /** A going back stuck as in stuckGoingBack, whose settling's next try puts the source's folder back slowly (at `gate`). */
+  async function tryRunning() {
+    let slow: ReturnType<typeof gate> | null = null;
+    const given = await stuckGoingBack((host) => ({
+      ...host,
+      transfer: {
+        ...host.transfer,
+        restoreAside: async (...args: Parameters<Host["transfer"]["restoreAside"]>) => {
+          await slow?.pass();
+          return host.transfer.restoreAside(...args);
+        },
+      },
+    }));
+    const at = (slow = gate());
+    given.restore.state.failing = false;
+    await at.reached;
+    return { given, at };
+  }
+
+  it("is taken by one give-up only when two are asked at once: the second waits on the first (M5)", async () => {
+    const { given, at } = await tryRunning();
+    const { id } = given;
+    const admin = await nodesAdmin();
+    const take = ServerMoveModel.findOneAndUpdate.bind(ServerMoveModel) as (...args: unknown[]) => unknown;
+    let takes = 0;
+    const spy = vi.spyOn(ServerMoveModel, "findOneAndUpdate").mockImplementation(((...args: unknown[]) => {
+      const driver = (args[1] as { $set?: { driver?: unknown } } | undefined)?.$set?.driver;
+      if (typeof driver === "string" && driver.startsWith("given-up-")) takes++;
+      return take(...args);
+    }) as never);
+    try {
+      const [first, second] = await Promise.all([moves.giveUpMove(id, admin), moves.giveUpMove(id, admin)]);
+      expect(first).toMatchObject({ state: "reverting", givingUp: true, canGiveUp: false });
+      expect(second).toMatchObject({ state: "reverting", givingUp: true, canGiveUp: false });
+      expect(takes).toBe(1);
+    } finally {
+      spy.mockRestore();
+      at.open();
+    }
+    await until(async () => (await moveOf(id))?.state === "moved");
+    await moves.movesDriven(given.moveId);
+    // Its audit entry is written after the end: once the give-up let go of the move.
+    await until(async () => (await moves.moveView(id, admin))?.givingUp === false);
+    await endedOnTarget(given);
+  }, 60_000);
+
+  it("says on the move when the give-up fails after its answer, and offers it again (M5)", async () => {
+    const { given, at } = await tryRunning();
+    const { id } = given;
+    const admin = await nodesAdmin();
+    const find = ServerMoveModel.findOne.bind(ServerMoveModel) as (...args: unknown[]) => unknown;
+    let failed = false;
+    const spy = vi.spyOn(ServerMoveModel, "findOne").mockImplementation(((...args: unknown[]) => {
+      const driver = (args[0] as { driver?: unknown } | undefined)?.driver;
+      if (!failed && typeof driver === "string" && driver.startsWith("given-up-")) {
+        failed = true;
+        return Promise.reject(new Error("connection reset by the database"));
+      }
+      return find(...args);
+    }) as never);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      expect(await moves.giveUpMove(id, admin)).toMatchObject({ givingUp: true });
+    } finally {
+      at.open();
+    }
+    const view = await until(async () => {
+      const now = await moves.moveView(id, admin);
+      return now?.errorCode === "GIVE_UP_FAILED" && !now.givingUp ? now : null;
+    });
+    spy.mockRestore();
+    expect(failed).toBe(true);
+    expect(view).toMatchObject({ state: "reverting", canGiveUp: true });
+    expect(view.error).toMatch(/connection reset by the database/);
+    // Given up again, it ends.
+    await moves.giveUpMove(id, admin);
+    await until(async () => (await moveOf(id))?.state === "moved");
+    await moves.movesDriven(given.moveId);
+    await until(async () => (await moves.moveView(id, admin))?.givingUp === false);
+    await endedOnTarget(given);
+  }, 60_000);
+
+  it("decides on what the try it waited for left: a folder that try set aside on the target is left there, no hint of one gone (#93)", async () => {
+    const aside = flaky("setAside");
+    aside.state.failing = false;
+    let slow: ReturnType<typeof gate> | null = null;
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b", (host) => {
+      const flakyHost = aside.tamper(host);
+      return {
+        ...flakyHost,
+        transfer: {
+          ...flakyHost.transfer,
+          setAside: async (...args: Parameters<Host["transfer"]["setAside"]>) => {
+            await slow?.pass();
+            return flakyHost.transfer.setAside(...args);
+          },
+        },
+      };
+    });
+    const { id, server } = await serverOn(a);
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const move = await finished(id);
+    expect(move.state).toBe("moved");
+    const moveId = move._id.toString();
+    // Going back is back on node-a, and stops at setting node-b's folder aside.
+    aside.state.failing = true;
+    await moves.revertMove(id, OWNER, { understood: true });
+    await until(async () => {
+      const now = await moveOf(id);
+      return now?.state === "reverting" && !!now.error;
+    });
+    expect((await moveOf(id))!.step).toBe("revertSettingAside");
+
+    // The settling's next try sets it aside, slowly; an admin gives up meanwhile.
+    const at = (slow = gate());
+    aside.state.failing = false;
+    await at.reached;
+    const givingUp = moves.giveUpMove(id, await nodesAdmin());
+    await until(async () => !!(await moveOf(id))?.driver?.startsWith("given-up-"));
+    at.open();
+    await givingUp;
+    await until(async () => (await moveOf(id))?.state === "reverted");
+    await moves.movesDriven(moveId);
+
+    // The try set node-b's folder aside: that is what is left there, counted, with no folder to remove by hand.
+    expect(await exists(leftDir(b, moveId))).toBe(true);
+    expect(await exists(path.join(serversDir(b), `proj-${server.identifier}`))).toBe(false);
+    const ended = (await moveOf(id))!;
+    expect(ended).toMatchObject({ state: "reverted", asideOnTarget: true, errorCode: "MOVE_GIVEN_UP" });
+    expect(ended.givenUp).toBeFalsy();
+    expect(ended.leftBytes).toBeGreaterThan(0);
+    expect(await moves.moveView(id, OWNER)).toMatchObject({ givenUp: null, left: { host: { id: b.nodeId } } });
+    expect(await ServerModel.findById(id).lean()).toMatchObject({ host: a.nodeId });
+  }, 60_000);
+
+  it("holds the source's name for its project when a give-up puts it back on the target, also once the move's own hold ended (#116)", async () => {
+    const given = await stuckGoingBack();
+    const { a, id } = given;
+    // The move's own hold of node-a's name has ended: the give-up's is the only one.
+    const { RouteHoldModel } = await import("@/lib/db/models/route-hold");
+    await RouteHoldModel.updateMany({}, { $set: { until: new Date(Date.now() - 60_000) } });
+
+    await moves.giveUpMove(id, await nodesAdmin());
+    await endedOnTarget(given);
+    await expect(serverRouting.assertRouteNameFree(a.nodeId, "lobby", undefined, "other")).rejects.toMatchObject({
+      statusCode: 409,
+      code: "ROUTE_NAME_HELD",
+    });
+    expect(await serverRouting.isRouteNameFree(a.nodeId, "lobby", undefined, "proj")).toBe(true);
   }, 60_000);
 
   it("leaves a give-up a panel restart cut as it stood, to be given up again (I3)", async () => {
@@ -3370,6 +4051,21 @@ describe("a server reached by name", () => {
     expect(await serverRouting.isRouteNameFree(b.nodeId, "hub", undefined, "proj")).toBe(true);
   }, 60_000);
 
+  it("refuses a move at once for a server whose PROXY kind it cannot tell, not after it is copied (#93, N3)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    const { id } = await serverOn(a);
+    await ServerModel.updateOne(
+      { _id: id },
+      { $set: { serverType: "modrinth", resolvedLoader: "something-else", proxySetUp: "paper", proxyStillOn: ["fabric"] } },
+    );
+    await expect(moves.requestMove(id, b.nodeId, OWNER)).rejects.toMatchObject({
+      statusCode: 409,
+      code: "PROXY_KIND_UNKNOWN",
+    });
+    expect(await moveOf(id)).toBeFalsy();
+  }, 60_000);
+
   it("refuses moving a server with PROXY set up to a node whose runner speaks protocol 2", async () => {
     const a = await nodeRunning("node-a");
     const b = await nodeRunning("node-b");
@@ -3397,6 +4093,44 @@ describe("a server reached by name", () => {
     const server = (await ServerModel.findById(id).lean())!;
     expect(b.fake.containers.get(server.containerId!)?.spec.proxyOff).toBe("paper");
     expect(server.proxySetUp).toBeUndefined();
+  }, 60_000);
+
+  it("refuses moving a server with a PROXY kind still owed to a node whose runner speaks protocol 2 (#93)", async () => {
+    const a = await nodeRunning("node-a");
+    const b = await nodeRunning("node-b");
+    // A deploy after a loader change failed once: Paper's switch may still be on in node-a's folder.
+    const { id } = await serverOn(a, { running: true });
+    await ServerModel.updateOne({ _id: id }, { $set: { proxyStillOn: ["paper"] } });
+
+    const facts = runnerSupport.runnerFactsOf(b.nodeId)!;
+    b.away = true;
+    try {
+      runnerSupport.noteRunner(b.nodeId, { ...facts, protocol: 2 });
+      await expect(moves.requestMove(id, b.nodeId, OWNER)).rejects.toMatchObject({
+        statusCode: 409,
+        code: "ROUTING_NEEDS_UPDATE",
+      });
+    } finally {
+      runnerSupport.noteRunner(b.nodeId, facts);
+      b.away = false;
+    }
+    expect(await moveOf(id)).toBeNull();
+
+    // A runner that can: its first deploy on the target turns the switch off there, and it is known no more.
+    await moves.requestMove(id, b.nodeId, OWNER);
+    const done = await finished(id);
+    expect(done.state).toBe("moved");
+    expect(done.previousProxyStillOn).toEqual(["paper"]);
+    const server = (await ServerModel.findById(id).lean())!;
+    expect(b.fake.containers.get(server.containerId!)?.spec.proxyOff).toBe("paper");
+    expect(server.proxyStillOn).toBeUndefined();
+
+    // Going back owes it again: node-a's folder was not touched.
+    await moves.revertMove(id, OWNER, { understood: true });
+    expect((await finished(id)).state).toBe("reverted");
+    const back = (await ServerModel.findById(id).lean())!;
+    expect(a.fake.containers.get(back.containerId!)?.spec.proxyOff).toBe("paper");
+    expect(back.proxyStillOn).toBeUndefined();
   }, 60_000);
 
   it("owes the source's PROXY switch again after going back, for a later start on its own port (I1)", async () => {

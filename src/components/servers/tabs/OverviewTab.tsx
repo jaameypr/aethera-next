@@ -49,6 +49,7 @@ import type { LiveServerStatus } from "@/lib/hooks/use-server-status";
 import { useLocale } from "@/context/locale-context";
 import { PORT_IN_USE_STATUS } from "@/host/rules/ports";
 import { AUTOPAUSE_HARDENED, AUTOPAUSE_HARDENED_TEXT } from "@/host/rules/hardening";
+import { PROXY_KIND_UNKNOWN, PROXY_KIND_UNKNOWN_TEXT } from "@/host/rules/routing";
 
 const STATUS_STYLES: Record<string, string> = {
   running:
@@ -254,6 +255,8 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
         }
         // Refused for autopause on a hardened host: said in the user's language, with the fix.
         if (body.code === AUTOPAUSE_HARDENED) throw new Error(t("servers.overview.autopauseHardened"));
+        // Refused while several PROXY switches may be on and the one its software reads cannot be told.
+        if (body.code === PROXY_KIND_UNKNOWN) throw new Error(t("servers.overview.proxyKindUnknown"));
         throw new Error(body.error ?? t("servers.overview.actionFailed"));
       }
       toast.success(
@@ -353,7 +356,9 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
       ? t("servers.create.portTaken")
       : storedStatus === AUTOPAUSE_HARDENED_TEXT
         ? t("servers.overview.autopauseHardened")
-        : storedStatus;
+        : storedStatus === PROXY_KIND_UNKNOWN_TEXT
+          ? t("servers.overview.proxyKindUnknown")
+          : storedStatus;
 
   const spinnerOrIcon = (
     Icon: React.ComponentType<{ className?: string }>,

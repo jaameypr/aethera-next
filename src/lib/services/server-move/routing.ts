@@ -6,6 +6,7 @@ import { ServerModel, type IServer } from "@/lib/db/models/server";
 import type { IServerMove } from "@/lib/db/models/server-move";
 import { HttpError, badRequest, notFound } from "@/lib/api/errors";
 import { ROUTER_PORT } from "@/host/rules/routing";
+import { publishedPorts, type PublishedPort } from "@/host/rules/ports";
 import { LOCAL_HOST_ID } from "@/lib/hosts";
 import { placementFor } from "@/lib/nodes/node.service";
 import { assertProjectAdmin } from "@/lib/services/project-access";
@@ -30,9 +31,26 @@ import { hostIdOf, normaliseHost } from "./hosts";
  */
 
 /** A change to a server's record beside its host and folder key (serverToHost). */
-interface RecordChange {
+export interface RecordChange {
   set: Record<string, unknown>;
   unset: Record<string, 1>;
+}
+
+/**
+ * The ports the server publishes once `change` (onTarget, onSource,
+ * againOnTarget) is written to its record as `current` has it: its game port
+ * there unless it is reached by name there, and its RCON port. What the switch
+ * reserves where it goes (serverToHost).
+ */
+export function portsAfter(
+  current: Pick<IServer, "port" | "rconPort" | "route"> | null,
+  change: RecordChange,
+): PublishedPort[] {
+  const port = typeof change.set.port === "number" ? change.set.port : current?.port;
+  if (typeof port !== "number") return [];
+  const named = change.set["route.name"] ?? (change.set.route as { name?: unknown } | undefined)?.name;
+  const routed = "route" in change.unset ? false : typeof named === "string" || !!current?.route?.name;
+  return publishedPorts({ port, rconPort: current?.rconPort, routed });
 }
 
 /**
@@ -65,13 +83,23 @@ export function onTarget(move: IServerMove, current: Pick<IServer, "route"> | nu
  * after a failure): what the move says it had there. Its route there
  * (`previousRoute`) under the source's routeKey, or its port then and no
  * route: a name it took on the target since never goes with it. The PROXY
- * switch the source's folder may have on (`previousProxySetUp`) is owed again,
- * though a deploy on the target turned off the target's and cleared the
- * record's: the next deploy there without it turns it off (a redundant turning
- * off is harmless).
+ * switches the source's folder may have on (`previousProxySetUp`,
+ * `previousProxyStillOn`) are owed again, though a deploy on the target turned
+ * off the target's and cleared the record's: the next deploys there turn them
+ * off (a redundant turning off is harmless). The record's own stay owed too.
  */
-export function onSource(move: IServerMove, current: Pick<IServer, "route" | "proxySetUp"> | null): RecordChange {
-  const proxy = move.previousProxySetUp && !current?.proxySetUp ? { proxySetUp: move.previousProxySetUp } : {};
+export function onSource(
+  move: IServerMove,
+  current: Pick<IServer, "route" | "proxySetUp" | "proxyStillOn"> | null,
+): RecordChange {
+  const setUp = current?.proxySetUp ?? move.previousProxySetUp;
+  const had = current?.proxyStillOn ?? [];
+  const owed = [...(move.previousProxySetUp ? [move.previousProxySetUp] : []), ...(move.previousProxyStillOn ?? [])];
+  const stillOn = [...new Set([...had, ...owed])].filter((kind) => kind !== setUp);
+  const proxy = {
+    ...(move.previousProxySetUp && !current?.proxySetUp ? { proxySetUp: move.previousProxySetUp } : {}),
+    ...(stillOn.some((kind) => !had.includes(kind)) ? { proxyStillOn: stillOn } : {}),
+  };
   if (move.previousRoute) {
     const name = move.previousRoute.name;
     return {
@@ -84,7 +112,9 @@ export function onSource(move: IServerMove, current: Pick<IServer, "route" | "pr
       unset: {},
     };
   }
-  return { set: { ...(move.previousPort ? { port: move.previousPort } : {}), ...proxy }, unset: { route: 1, routeKey: 1 } };
+  // The port asked for going back, when its own was taken there (revertMove).
+  const port = move.backPort ?? move.previousPort;
+  return { set: { ...(port ? { port } : {}), ...proxy }, unset: { route: 1, routeKey: 1 } };
 }
 
 /**
@@ -250,7 +280,9 @@ export async function addressChange(move: IServerMove, went: "there" | "back"): 
     : move.targetPort !== undefined
       ? { port: move.targetPort }
       : after;
-  const [was, will] = await Promise.all([addressOn(move.to, onTarget), addressOn(move.from, before)]);
+  // Back on another port of its own there, when its own was taken (revertMove).
+  const back: Reach = !move.previousRoute && move.backPort !== undefined ? { port: move.backPort } : before;
+  const [was, will] = await Promise.all([addressOn(move.to, onTarget), addressOn(move.from, back)]);
   return { before: was, after: will };
 }
 

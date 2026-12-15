@@ -256,4 +256,33 @@ describe("routingEnv", () => {
     });
     expect(env).toEqual({ A: "1" });
   });
+
+  it("drops the user's own entry of the PROXY mod behind a loader or datapack prefix: it is installed once (#93)", () => {
+    const fabric = server({
+      serverType: "fabric",
+      route: { name: "p", proxy: "fabric", modVersion: "pvePrqOz" },
+    });
+    const users = [
+      "fabric:proxy-protocol-support",
+      "Fabric:mfONdVnp:abcdefgh",
+      "datapack:proxy-protocol-support",
+      "forge:proxy-protocol-support",
+      "paper:proxy-protocol-support",
+      "lithium",
+      "fabric:sodium:1.0",
+      // The image's optional marker, on the slug and on the id.
+      "fabric:proxy-protocol-support?",
+      "mfONdVnp?:beta",
+      "sodium?",
+    ].join(",");
+    const env = proxy.routingEnv(fabric, { MODRINTH_PROJECTS: users });
+    expect(env.MODRINTH_PROJECTS.split(",")).toEqual(["lithium", "fabric:sodium:1.0", "sodium?", `${FABRIC_MOD}:pvePrqOz`]);
+
+    const neoforge = server({
+      serverType: "neoforge",
+      route: { name: "p", proxy: "neoforge", modVersion: "zzzzzzzz" },
+    });
+    const theirs = proxy.routingEnv(neoforge, { MODRINTH_PROJECTS: "neoforge:haproxycompat\nnetherportalfix" });
+    expect(theirs.MODRINTH_PROJECTS.split(",")).toEqual(["netherportalfix", `${NEOFORGE_MOD}:zzzzzzzz`]);
+  });
 });

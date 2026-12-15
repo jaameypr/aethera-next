@@ -15,6 +15,7 @@ import { assertProjectAdmin } from "@/lib/services/project-access";
 import { assertNoAutopauseWhenHardened } from "@/lib/servers/hardening";
 import type { MoveView } from "@/lib/moves/types";
 import { speaksRouting } from "@/lib/routing/routes-sync";
+import { assertProxyKindKnown, proxyKindsOn } from "@/lib/routing/proxy";
 import { assertRouteQuota, assertRouteRoom } from "@/lib/routing/server-routing.service";
 import { moves } from "./state";
 import { MOVE_PENDING, MOVE_SAME_HOST } from "./failures";
@@ -77,9 +78,11 @@ export async function beginMove(
   }
   // A PROXY switch the source may have set in its folder is turned off by the
   // first deploy on the target (proxyOff), which a runner too old for routing refuses.
-  if (server.proxySetUp && !(await speaksRouting(target))) throw routingNeedsUpdate();
+  if (proxyKindsOn(server).length && !(await speaksRouting(target))) throw routingNeedsUpdate();
   // It would be started on the target: not with the image's autopause where the target hardens.
   await assertNoAutopauseWhenHardened(server, target);
+  // Its start on the target would be refused for a PROXY kind it cannot tell: not after everything is copied.
+  assertProxyKindKnown(server);
   if (await openMoveOf(server._id)) {
     throw new HttpError(
       409,
@@ -118,6 +121,7 @@ export async function beginMove(
       previousPort: server.port,
       ...(routed ? { previousRoute: { name: routed } } : {}),
       ...(server.proxySetUp ? { previousProxySetUp: server.proxySetUp } : {}),
+      ...(server.proxyStillOn?.length ? { previousProxyStillOn: server.proxyStillOn } : {}),
       ...(plan.port !== undefined ? { port: plan.port } : {}),
       ...(plan.route ? { route: plan.route } : {}),
       state: "moving",

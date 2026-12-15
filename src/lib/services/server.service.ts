@@ -8,7 +8,7 @@ import {
   hostHardens,
   serverEnablesAutopause,
 } from "@/lib/servers/hardening";
-import { ServerModel, type IServer } from "@/lib/db/models/server";
+import { ServerModel, type IServer, type ProxyKind } from "@/lib/db/models/server";
 import { BlueprintModel } from "@/lib/db/models/blueprint";
 import { ProjectModel } from "@/lib/db/models/project";
 import { BackupModel } from "@/lib/db/models/backup";
@@ -58,7 +58,7 @@ import {
 import { assertHostReachable, isHostReachable } from "@/lib/nodes/server-guards";
 import { leaveNodeListSoon } from "@/lib/nodes/leave-list";
 import { isRemovedNode, placementFor } from "@/lib/nodes/node.service";
-import { prepareRoute } from "@/lib/routing/proxy";
+import { assertProxyKindKnown, prepareRoute, proxyKindsAfterDeploy } from "@/lib/routing/proxy";
 import { hostRouting, lastRoutingState } from "@/lib/routing/routes-sync";
 import { createBackupWithStrategy } from "@/lib/services/backup-strategy.service";
 import { applyPropertiesBeforeStart } from "@/lib/services/server-properties.service";
@@ -586,6 +586,12 @@ export async function updateServer(
   if (patch.rconPort != null && !isPortNumber(patch.rconPort)) {
     throw badRequest("A port must be a whole number between 1 and 65535");
   }
+  // One port is never published twice (as for a name's game port, server-routing).
+  const gameAfter = patch.port ?? server.port;
+  const rconAfter = patch.rconPort !== undefined ? patch.rconPort : server.rconPort;
+  if (touchesPorts && rconAfter != null && rconAfter === gameAfter) {
+    throw badRequest("The game port and the RCON port must differ");
+  }
   const routed = !!server.route?.name;
   const before = publishedPorts({ port: server.port, rconPort: server.rconPort, routed });
   const after = publishedPorts({
@@ -872,10 +878,14 @@ async function claimStop(
 async function deployContainer(server: IServer) {
   // Whatever way the start came: autopause and hardening are never made together (lib/servers/hardening).
   await assertNoAutopauseWhenHardened(server);
+  // Nor a start that cannot tell which PROXY switch, of several on, the game reads (#93).
+  assertProxyKindKnown(server);
   // The host names the container and mounts the server's folder itself.
   const spec = toContainerSpec(deployConfigFromDoc(server, fingerprintDataDir(server)));
 
-  return hostFor(server).containers.deploy(serverRef(server), spec);
+  const result = await hostFor(server).containers.deploy(serverRef(server), spec);
+  // The PROXY kind the host turned off before making it: no longer on once this succeeded.
+  return { ...result, turnedOff: spec.proxyOff };
 }
 
 /**
@@ -920,8 +930,9 @@ async function destroyContainer(server: IServer, containerId: string): Promise<v
  * to route refuses it, the PROXY kind is settled (the container is made from
  * it), and the kind the host is about to set up is written down first. A start
  * that then fails or is cancelled has set it up all the same, and a later
- * deploy without it turns it off (proxyOff). Returns the record as it is now;
- * its `proxySetUp` is still the one before, which this deploy turns off.
+ * deploy without it turns it off (proxyOff). The kind set up before stays
+ * known as one that may still be on (`proxyStillOn`) until a deploy turned it
+ * off: this one, unless it fails first. Returns the record as it is now.
  */
 async function readyRoutedStart(server: IServer): Promise<IServer> {
   if (!server.route) return server;
@@ -931,15 +942,15 @@ async function readyRoutedStart(server: IServer): Promise<IServer> {
   const ready = await prepareRoute(server);
   const kind = ready.route?.proxy;
   if (kind && kind !== "none" && ready.proxySetUp !== kind) {
-    await ServerModel.updateOne({ _id: ready._id }, { $set: { proxySetUp: kind } });
+    const before = ready.proxySetUp;
+    await ServerModel.updateOne(
+      { _id: ready._id },
+      { $set: { proxySetUp: kind }, ...(before ? { $addToSet: { proxyStillOn: before } } : {}) },
+    );
+    ready.proxySetUp = kind;
+    if (before && !ready.proxyStillOn?.includes(before)) ready.proxyStillOn = [...(ready.proxyStillOn ?? []), before];
   }
   return ready;
-}
-
-/** What a successful deploy leaves of the PROXY kind: the kind set up, or none (turned off). */
-function proxySetUpAfterDeploy(server: IServer): { $set: Record<string, unknown>; $unset: Record<string, 1> } {
-  const kind = server.route?.proxy;
-  return kind && kind !== "none" ? { $set: { proxySetUp: kind }, $unset: {} } : { $set: {}, $unset: { proxySetUp: 1 } };
 }
 
 /**
@@ -953,6 +964,7 @@ async function _executeStartServer(
 ): Promise<{ containerId: string }> {
   let containerId = server.containerId;
   let containerStatus = "running";
+  let turnedOff: ProxyKind | undefined;
 
   // The server is down, so its server.properties is the panel's to write:
   // changes that were saved while it ran go in now.
@@ -964,6 +976,7 @@ async function _executeStartServer(
       const result = await deployContainer(server);
       containerId = result.containerId;
       containerStatus = result.status;
+      turnedOff = result.turnedOff;
     }
   } catch (err) {
     if (nodeWentAway(server, err)) {
@@ -991,7 +1004,7 @@ async function _executeStartServer(
     throw err;
   }
 
-  const proxy = proxySetUpAfterDeploy(server);
+  const proxy = proxyKindsAfterDeploy(server, turnedOff);
   const stored = await ServerModel.findOneAndUpdate(
     { _id: serverId, status: "starting" },
     {
@@ -1344,7 +1357,7 @@ async function _executeVersionUpdateAndStart(
     throw err;
   }
 
-  const proxy = proxySetUpAfterDeploy(fresh);
+  const proxy = proxyKindsAfterDeploy(fresh, result.turnedOff);
   const stored = await ServerModel.findOneAndUpdate(
     { _id: serverId, status: "starting" },
     {
