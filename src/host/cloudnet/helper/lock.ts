@@ -50,6 +50,12 @@ export interface LockOptions {
 
 const BOOK_LOCK = "The port book's lock";
 
+/**
+ * Windows, where only the tests run: a file that is being deleted is there
+ * until its last handle is closed, and can neither be opened nor made anew.
+ */
+const beingDeleted = (code: string | undefined) => process.platform === "win32" && code === "EPERM";
+
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -68,6 +74,7 @@ async function stateOf(file: string, staleMs: number, what: string): Promise<"go
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return "gone";
+    if (beingDeleted(code)) return "held";
     throw new Error(`${what} cannot be read (${code ?? "error"})`);
   }
   try {
@@ -122,6 +129,10 @@ export async function takeLock(file: string, o: LockOptions): Promise<() => Prom
       handle = await open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NO_FOLLOW, 0o600);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
+      if (beingDeleted(code) && Date.now() < until) {
+        await new Promise((resolve) => setTimeout(resolve, o.pollMs ?? POLL_MS));
+        continue;
+      }
       if (code !== "EEXIST") throw new Error(`${what} cannot be taken (${code ?? "error"})`);
       const state = await stateOf(file, o.staleMs, what);
       if (state === "stale") {

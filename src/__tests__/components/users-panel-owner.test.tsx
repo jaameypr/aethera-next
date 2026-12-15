@@ -53,7 +53,7 @@ const BOB = {
   roles: [],
   permissions: [],
 };
-const props = { initialUsers: [BOB], roles: [] } as unknown as ComponentProps<typeof AdminUsersPanel>;
+const props = { initialUsers: [BOB], roles: [], imports: { limit: 0, canEditLimit: false, totals: {} } } as unknown as ComponentProps<typeof AdminUsersPanel>;
 
 beforeEach(() => {
   vi.clearAllMocks();
