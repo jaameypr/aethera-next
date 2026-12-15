@@ -1357,6 +1357,7 @@ export const de = {
         ROUTING_NEEDS_UPDATE: "Routing braucht einen neueren Runner auf diesem Host. Aktualisiere zuerst den Runner.",
         SERVER_MOVING: "Der Server wird gerade umgezogen. Versuche es noch einmal, wenn der Umzug fertig ist.",
         SERVER_CHANGED: "Der Server wurde inzwischen geändert. Lade die Seite neu und versuche es noch einmal.",
+        SERVER_STARTING: "Der Server startet gerade mit den Ports, die er hat. Ändere sie, sobald er läuft, oder stoppe ihn zuerst.",
         HOST_UNREACHABLE: "Dieser Host ist gerade nicht erreichbar.",
       },
     },    page: {
@@ -1682,6 +1683,8 @@ export const de = {
         "Dieser Server läuft, startet aber nicht wieder: Ein anderer Server auf seinem Host hat seinen Port reserviert ({ports}). Gib einem der beiden vor seinem nächsten Start einen anderen Port.",
       portReserved:
         "Dieser Server startet nicht: Ein anderer Server auf seinem Host hat einen seiner Ports reserviert. Gib einem der beiden einen anderen Port und starte ihn dann.",
+      rconPortNoneFree:
+        "Dieser Server startet nicht: Ein anderer Server auf seinem Host hat seinen RCON-Port reserviert, und das Panel hat keinen freien Port als Ersatz gefunden. Lösche auf diesem Host einen Server oder ein Modul, das du nicht mehr brauchst, oder beende ein anderes Programm, das seine Ports nutzt, und starte den Server dann noch einmal.",
       proxyKindUnknown:
         "Dieser Server startet nicht: Das Panel kann nicht erkennen, welche Software er nutzt, und in seinem Ordner kann noch mehr als ein PROXY-Schalter früherer Loader an sein. Schalte diese Schalter im Ordner des Servers aus (der PROXY-Eintrag in seiner Paper-, Fabric- oder NeoForge-Konfiguration) oder mach ihn zu einem Server eines Typs, den das Panel kennt (Vanilla, Spigot, Paper, Purpur, Fabric, Quilt, Forge oder NeoForge, kein Pack, dessen Loader es nicht lesen kann), und starte ihn dann.",
       autopauseHardenedRunning:
