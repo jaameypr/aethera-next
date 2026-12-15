@@ -13,8 +13,8 @@
  *   when there is no panel to get it from.
  * - It refuses, with nothing changed: not root, the panel's own machine
  *   (unless the mark's second line says `local`, a node next to the panel),
- *   a folder that is a link, and a user of the name that is not the
- *   install's.
+ *   a folder that is a link or has something mounted in it, and a user of
+ *   the name that is not the install's.
  * - What stays without --purge, CloudNet's folder and the backups, is
  *   root's alone (0700) before its users are deleted: a uid that is free
  *   again must not open it to the next user.
@@ -70,6 +70,14 @@ cn_marked_local() {
 # Whether $1 is a folder an uninstall kept: its note is in it.
 cn_is_kept() {
   [ ! -L "$1" ] && [ -d "$1" ] && [ -f "$1/$CN_KEPT_NOTE" ] && [ ! -L "$1/$CN_KEPT_NOTE" ]
+}
+
+# What is mounted inside the folder $1, on one line. chown, chmod and rm go
+# into a mount, also one of the same disk, whose files are somebody else's.
+# The folder itself may be a disk of its own.
+cn_mounted() {
+  [ -d "$1" ] && [ -r "$PROC_DIR/self/mountinfo" ] || return 0
+  awk -v d="$(readlink -f "$1")/" 'index($5, d) == 1 { printf "%s%s", n++ ? ", " : "", $5 }' "$PROC_DIR/self/mountinfo"
 }
 
 # The folders with CloudNet's data that are here, in cn_data ("a and b").
@@ -154,10 +162,10 @@ cn_ufw_back() {
   cn_theirs=$(printf '%s\\n' "$cn_rules" | grep '^ufw ' | grep -v " comment 'aethera-[a-z0-9-]*'\\$")
   cn_saved=$CN_HELPER_STATE/ufw-before
   # Next to the panel the firewall is the owner's, and a servers node's rules
-  # may be in it: only the rules of the node next to the panel and of its
-  # cluster go.
+  # may be in it: only the rules of the node next to the panel, of its
+  # cluster and of the ports opened on it from the panel go.
   if [ -n "$cn_is_local" ]; then
-    cn_not=$(printf '%s\\n' "$cn_ours" | grep " comment 'aethera-\\(cloudnet\\|wireguard\\|cluster\\)'\\$" | cn_ufw_take)
+    cn_not=$(printf '%s\\n' "$cn_ours" | grep " comment 'aethera-\\(cloudnet\\|wireguard\\|cluster\\|port\\)'\\$" | cn_ufw_take)
     [ -z "$cn_not" ] || cn_ufw_left="ufw did not take these rules away: $cn_not."
     return 0
   fi
@@ -216,7 +224,8 @@ cn_keep() {
   # The top first: from then on nobody but root is in it.
   chown -h root:root "$1" && chmod 0700 "$1" && chown -hR root:root "$1" && chmod -R go-rwx "$1" ||
     cn_not_kept="$cn_not_kept $1"
-  rm -f "$1/$CN_KEPT_NOTE"
+  # A folder of that name too, which CloudNet's user may have made.
+  rm -rf "$1/$CN_KEPT_NOTE"
   (set -C && printf '%s\\n' "The CloudNet node of Aethera on this machine was removed on $(date -u +%Y-%m-%dT%H:%M:%SZ)." \\
     "This folder was kept: $2" "Only root can read it. Delete it when you do not need it any more: rm -rf $1" > "$1/$CN_KEPT_NOTE") 2>/dev/null ||
     cn_not_kept="$cn_not_kept $1/$CN_KEPT_NOTE"
@@ -234,6 +243,11 @@ cn_uninstall() {
   for cn_path in "$CN_ETC" "$CN_STATE" "$CN_HELPER_STATE" "\${CN_HELPER_STATE%/*}" "$CN_DIR" "$CN_BACKUPS"; do
     [ ! -L "$cn_path" ] ||
       fail "$cn_path is a link, which no CloudNet install makes, and the uninstall follows none. Nothing was removed: put the folder itself in its place, or remove the link, then run this again."
+  done
+  for cn_path in "$CN_STATE" "$CN_HELPER_STATE" "$CN_DIR" "$CN_BACKUPS"; do
+    cn_mounts=$(cn_mounted "$cn_path")
+    [ -z "$cn_mounts" ] ||
+      fail "Something is mounted inside a folder of the node: $cn_mounts. Its files would be deleted, or taken from their owner. Nothing was removed: unmount it (umount), then run this again."
   done
 
   cn_data_here

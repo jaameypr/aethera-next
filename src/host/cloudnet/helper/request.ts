@@ -99,6 +99,12 @@ export const HELPER_UPDATE_RUNTIME_MAX_MS = 300_000;
  * the runner before (30 s).
  */
 export const HELPER_STOP_MAX_MS = 90_000;
+/**
+ * The age from which an update's lock is one left behind: no helper is at
+ * work that long, also not one its unit stops at the end of its time and
+ * that goes back to the runner before.
+ */
+export const HELPER_UPDATE_LOCK_STALE_MS = HELPER_UPDATE_RUNTIME_MAX_MS + HELPER_STOP_MAX_MS;
 
 /** The most the helper runs for `r`. */
 export function helperRuntimeMaxMs(r: HelperRequest): number {

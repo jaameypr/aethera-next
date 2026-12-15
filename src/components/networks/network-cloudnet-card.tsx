@@ -39,6 +39,7 @@ export interface CloudnetView {
       error: string | null;
       back: boolean | null;
       missing: string[];
+      unread?: boolean;
     }[];
   } | null;
 }
@@ -252,6 +253,7 @@ function UpdateProgress({ update, canManage }: { update: NonNullable<CloudnetVie
                   {t("networkUpdates.cloudnet.missing", { names: node.missing.join(", ") })}
                 </p>
               )}
+              {node.unread && <p className="break-words text-warning">{t("networkUpdates.cloudnet.unread")}</p>}
             </div>
           </li>
         ))}

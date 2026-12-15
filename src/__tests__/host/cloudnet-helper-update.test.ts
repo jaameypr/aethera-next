@@ -4,11 +4,12 @@ import { spawnSync } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
-import { link, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { link, lstat, mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, symlink, writeFile, utimes } from "node:fs/promises";
 import { manifestText, RELEASE_PUBLIC_KEY_PEM } from "@/host/protocol/release";
 import {
   HELPER_RUNTIME_MAX_MS,
   HELPER_STOP_MAX_MS,
+  HELPER_UPDATE_LOCK_STALE_MS,
   HELPER_UPDATE_RUNTIME_MAX_MS,
   helperRuntimeMaxMs,
   parseHelperAnswer,
@@ -554,6 +555,18 @@ describe("an update whose helper was killed (a power cut)", () => {
     expect(await logged()).toEqual([expect.stringContaining(`${binPath}.old`)]);
   });
 
+  it("is not one that goes back at the end of its time: its lock holds until that is over", async () => {
+    const lock = path.join(resultDir, UPDATE_LOCK_FILE);
+    await release();
+    await writeFile(lock, `${process.pid}\n`);
+    const old = (ms: number) => utimes(lock, new Date(Date.now() - ms), new Date(Date.now() - ms));
+    await old(HELPER_UPDATE_RUNTIME_MAX_MS + HELPER_STOP_MAX_MS - 10_000);
+    await expect(runUpdate(options(machine().system))).rejects.toMatchObject({ code: "UPDATE_REFUSED", message: expect.stringContaining("under way") });
+    await old(HELPER_UPDATE_RUNTIME_MAX_MS + HELPER_STOP_MAX_MS + 10_000);
+    await (await runUpdate(options(machine().system))).finish();
+    expect(await result()).toMatchObject({ ok: true });
+  });
+
   it("is not said of one that had ended, nor without a lock left behind", async () => {
     await writeFile(`${binPath}.old`, "the runner before that");
     expect(await logged()).toEqual([]);
@@ -661,6 +674,8 @@ describe("how long a helper runs", () => {
     for (const r of [{ verb: "restart" }, { verb: "ports" }, { verb: "openPort", port: 25570, proto: "tcp" }] as const) {
       expect(helperRuntimeMaxMs(r), r.verb).toBe(90_000);
     }
+    // Stopped at the end of its time, it still holds the lock while it goes back.
+    expect(HELPER_UPDATE_LOCK_STALE_MS).toBe(HELPER_UPDATE_RUNTIME_MAX_MS + HELPER_STOP_MAX_MS);
     expect(UPDATE_WAIT_MS).toBe(120_000);
     // The read, the restart, the wait and the rollback's restart: a minute and more is left for the copy.
     expect(HELPER_READ_TIMEOUT_MS + UPDATE_RESTART_DELAY_MS + UPDATE_WAIT_MS + 2 * PROGRAM_TIMEOUT_MS + 60_000).toBeLessThanOrEqual(HELPER_UPDATE_RUNTIME_MAX_MS);

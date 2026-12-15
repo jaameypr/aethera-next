@@ -5,7 +5,7 @@ import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { ServerMoveModel, type IServerMove, type MoveCleanup } from "@/lib/db/models/server-move";
 import { onNodeConnected } from "@/lib/nodes/presence";
 import { settleKeys, unmark } from "@/lib/services/port-reservations";
-import { moveTiming, ACTIVE, PRE_SWITCH, HOLDS_MARK, moves } from "./state";
+import { cleanupTurn, moveTiming, ACTIVE, PRE_SWITCH, HOLDS_MARK, moves } from "./state";
 import { MoveError, moveFailure, messageOf, MOVE_FAILED } from "./failures";
 import { hostOf, reachable, hostRevoked, refOf } from "./hosts";
 import { clearMark, AWAITING, leftOn } from "./record";
@@ -23,6 +23,17 @@ import { beingGivenUp } from "./give-up";
 import { settleInterruptedMoveBack } from "./target-backups";
 
 /** After a restart, and when a host is back: every move is brought to a known state. */
+
+/** Does what a move still owes, in its turn and as the move is then: an admin may have given some of it up meanwhile. */
+async function settlePending(moveId: IServerMove["_id"]): Promise<void> {
+  const end = await cleanupTurn(moveId.toString());
+  try {
+    const move = await ServerMoveModel.findOne({ _id: moveId, pending: { $ne: [] }, state: { $nin: ACTIVE } });
+    if (move) await runPending(move);
+  } finally {
+    end?.();
+  }
+}
 
 async function runPending(move: IServerMove): Promise<void> {
   const pending = new Set<MoveCleanup>(move.pending);
@@ -88,7 +99,7 @@ async function runPending(move: IServerMove): Promise<void> {
   // The ports of the host it left go once no container of it may run there (see finishReturn).
   await settleKeys(move.serverId, move._id, pending.has("removeTargetContainer") ? [move.to] : []);
 
-  // Only what was done goes: an admin may have stopped waiting for others meanwhile (giveUpWait).
+  // Only what was done goes: what is still owed stays written.
   const done = move.pending.filter((p) => !pending.has(p));
   await ServerMoveModel.updateOne(
     { _id: move._id },
@@ -176,8 +187,8 @@ async function settleAll(): Promise<boolean> {
   }
   await Promise.all(work);
 
-  for (const move of await ServerMoveModel.find({ pending: { $ne: [] }, state: { $nin: ACTIVE } })) {
-    await runPending(move).catch((err) => console.error(`[move] ${move._id}: a cleanup failed:`, err));
+  for (const move of await ServerMoveModel.find({ pending: { $ne: [] }, state: { $nin: ACTIVE } }).select("_id").lean()) {
+    await settlePending(move._id).catch((err) => console.error(`[move] ${move._id}: a cleanup failed:`, err));
   }
 
   // A copy left on a node that was revoked since: nothing is left to remove,

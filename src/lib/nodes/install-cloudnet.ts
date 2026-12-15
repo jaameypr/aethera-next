@@ -1202,8 +1202,8 @@ cn_undo() {
 # One update of the runner at a time: a file holding this shell's pid, made
 # only where there is none, the same the root helper takes for an update the
 # panel ordered. One whose process is gone was left behind, and so was one
-# older than any update runs (5 minutes, as the helper has it): its number
-# may be another process's by now.
+# older than any update runs (7 minutes; the helper has 6.5): its number may
+# be another process's by now.
 cn_update_lock() {
   cn_stale=
   cn_pid=$(head -c 20 "$CN_HELPER_STATE/update.lock" 2>/dev/null) || cn_pid=
@@ -1211,7 +1211,7 @@ cn_update_lock() {
     "" | *[!0-9]*) ;;
     *) kill -0 "$cn_pid" 2>/dev/null || cn_stale=1 ;;
   esac
-  [ -z "$(find "$CN_HELPER_STATE/update.lock" -prune -type f -mmin +5 2>/dev/null)" ] || cn_stale=1
+  [ -z "$(find "$CN_HELPER_STATE/update.lock" -prune -type f -mmin +7 2>/dev/null)" ] || cn_stale=1
   if [ -n "$cn_stale" ]; then
     rm -f "$CN_HELPER_STATE/update.lock"
     # Killed after it replaced the runner and before it wrote how that ended.

@@ -156,6 +156,8 @@ export interface CloudnetUpdateResult {
   /** Static services that ran before the update: those that run again, and those to start by hand. */
   started: string[];
   missing: string[];
+  /** CloudNet did not say which of them ran, so none is named. */
+  unread?: true;
 }
 
 /** `cloudnet.updateState`: CloudNet's version by root's record on the node, an update at work, and the last one. */
@@ -168,7 +170,7 @@ export interface CloudnetUpdateState {
 export const UPDATE_ID = /^[a-z0-9]{8,40}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
 const STEPS = ["download", "stop", "start", "back"] as const;
-export const UPDATE_REASON_MAX = 300;
+export const UPDATE_REASON_MAX = 500;
 /** Static services named in a result, and how long a name is at most. */
 export const UPDATE_SERVICES_MAX = 200;
 export const SERVICE_NAME_MAX = 100;
@@ -193,12 +195,13 @@ export function parseCloudnetUpdateOrder(value: unknown): CloudnetUpdateOrder {
 const names = (value: unknown) => list(value, UPDATE_SERVICES_MAX, "services").map((one) => text(one, SERVICE_NAME_MAX, "a service's name"));
 
 export function parseCloudnetUpdateResult(value: unknown): CloudnetUpdateResult {
-  const o = object(value, ["id", "from", "version", "ok", "at", "started", "missing"], ["reason", "back"]);
+  const o = object(value, ["id", "from", "version", "ok", "at", "started", "missing"], ["reason", "back", "unread"]);
   if (!isUpdateId(o.id)) fail("Not an update's id");
   if (typeof o.ok !== "boolean") fail("Not an update's end");
   if (typeof o.at !== "string" || o.at.length > 40 || Number.isNaN(Date.parse(o.at))) fail("Not a time");
   if (o.back !== undefined && typeof o.back !== "boolean") fail("Not an update's end");
   if (o.ok === (o.reason !== undefined)) fail("Not an update's end");
+  if (o.unread !== undefined && o.unread !== true) fail("Not an update's end");
   return {
     id: o.id,
     from: version(o.from),
@@ -209,6 +212,7 @@ export function parseCloudnetUpdateResult(value: unknown): CloudnetUpdateResult 
     ...(o.back !== undefined ? { back: o.back } : {}),
     started: names(o.started),
     missing: names(o.missing),
+    ...(o.unread ? { unread: true as const } : {}),
   };
 }
 

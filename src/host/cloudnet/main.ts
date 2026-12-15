@@ -1,4 +1,4 @@
-import { lstat, rm } from "node:fs/promises";
+import { lstat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
@@ -23,7 +23,7 @@ import { createDisk } from "./disk";
 import { runFilesHelper } from "./files/main";
 import { createCloudnetHandlers } from "./handlers";
 import { askHelper, type HelperCall } from "./helper-client";
-import { raiseStopTime, swapBack, swapIn } from "./helper/cloudnet-files";
+import { makeReady, raiseStopTime, swapBack, swapIn } from "./helper/cloudnet-files";
 import { runCloudnetUpdate } from "./helper/cloudnet-update";
 import { readWork, stageCloudnetUpdate } from "./helper/cloudnet-work";
 import { ClusterKeeper } from "./helper/cluster";
@@ -173,7 +173,10 @@ async function cloudnetFiles(args: string[]): Promise<void> {
   if (what === "stop-time" && args.length === 2) {
     console.log((await raiseStopTime(dir)) ? "changed" : "unchanged");
   } else if (what === "back" && args.length === 3) {
-    await swapBack({ dir, id });
+    console.log(JSON.stringify((await swapBack({ dir, id })).slice(0, 20)));
+  } else if (what === "ready" && args.length === 5) {
+    const { no, leftOut } = await makeReady({ dir, id, staged, files: JSON.parse(files) as PlacedFile[] });
+    console.log(JSON.stringify({ no, leftOut: leftOut.slice(0, 20) }));
   } else if (what === "swap" && args.length === 5) {
     await swapIn({ dir, id, staged, files: JSON.parse(files) as PlacedFile[] });
   } else {
@@ -454,6 +457,7 @@ export async function main(args: string[]): Promise<number> {
   if (command === "update-cloudnet" && version.length <= 1) {
     const end = await updateCloudnetByHand(version[0] ?? CLOUDNET_CURRENT.version, version.length < rest.length);
     if (end.missing.length) console.log(`[aethera] Start these static services yourself: ${end.missing.join(", ")}`);
+    if (end.unread) console.log("[aethera] CloudNet did not say which static services ran before: look whether yours run.");
     if (end.ok) console.log(`[aethera] CloudNet is ${end.version} now.`);
     else console.error(`[aethera] CloudNet was not updated: ${end.reason}`);
     return end.ok ? 0 : 1;

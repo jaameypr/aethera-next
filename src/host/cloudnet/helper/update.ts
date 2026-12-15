@@ -11,7 +11,7 @@ import { compareVersions } from "../../protocol/semver";
 import { readSmall } from "../config";
 import { takeLock } from "./lock";
 import {
-  HELPER_UPDATE_RUNTIME_MAX_MS,
+  HELPER_UPDATE_LOCK_STALE_MS,
   UPDATE_BINARY_MAX_BYTES,
   UPDATE_FILES,
   UPDATE_MANIFEST_MAX_BYTES,
@@ -287,7 +287,7 @@ export async function runUpdate(o: {
   let leftBehind = false;
   const release = await takeLock(path.join(o.resultDir, UPDATE_LOCK_FILE), {
     waitMs: 0,
-    staleMs: HELPER_UPDATE_RUNTIME_MAX_MS,
+    staleMs: HELPER_UPDATE_LOCK_STALE_MS,
     what: "The update's lock",
     busy: () => new HostError("UPDATE_REFUSED", "An update of this runner is under way"),
     onLeftBehind: () => (leftBehind = true),
