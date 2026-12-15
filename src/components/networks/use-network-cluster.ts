@@ -40,7 +40,8 @@ export function useNetworkCluster(networkKey: string, onJobEnd: () => void) {
     }
   }, [networkKey]);
 
-  const running = view?.job?.state === "running";
+  // Also while a node is being told to shut a revoked one out: that takes a moment.
+  const running = view?.job?.state === "running" || view?.stillIn.some((one) => one.online) === true;
   useEffect(() => {
     alive.current = true;
     void reload();

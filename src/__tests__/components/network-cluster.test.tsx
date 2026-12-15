@@ -63,7 +63,7 @@ beforeEach(() => {
   canManage = true;
   calls = [];
   answers = {};
-  cluster = { nodes: [place(A, "vm-a"), place(B, "vm-b")], job: null, reach: [], loose: [], clustered: true, canStandalone: false, uninstall: "curl x | sudo sh -s -- --role cloudnet --uninstall" };
+  cluster = { nodes: [place(A, "vm-a"), place(B, "vm-b")], job: null, reach: [], stillIn: [], split: null, leftover: [], loose: [], clustered: true, canStandalone: false, uninstall: "curl x | sudo sh -s -- --role cloudnet --uninstall" };
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const key = `${init?.method ?? "GET"} ${String(input)}`;
     calls.push({ key, body: init?.body ? JSON.parse(String(init.body)) : undefined });
@@ -100,7 +100,7 @@ describe("a network's cluster in the Nodes tab", () => {
     expect((await row("vm-a")).getByText("First node")).toBeTruthy();
     expect((await row("vm-a")).getByText("10.64.5.1 in the cluster")).toBeTruthy();
     expect((await row("vm-b")).getByText("Not connected to the others")).toBeTruthy();
-    expect(screen.getByText(/still have the old addresses: vm-b/)).toBeTruthy();
+    expect(screen.getByText(/still have old addresses or CloudNet's old list of nodes: vm-b/)).toBeTruthy();
     expect(screen.getByText(/cluster push templates/)).toBeTruthy();
     cleanup();
 
@@ -277,10 +277,39 @@ describe("a network's cluster in the Nodes tab", () => {
     await waitFor(() => expect(sent(`POST ${API}/cluster`)).toEqual([{ action: "standalone", restart: true }]));
   });
 
-  it("says that a revoked node is still let in by the others", async () => {
-    cluster.nodes = [place(A, "vm-a"), place(B, "vm-b", { revoked: true })];
+  it("says who may still let a revoked node in, and that the others do not", async () => {
+    cluster.nodes = [place(A, "vm-a"), place(B, "vm-b", { link: "apart", revoked: true })];
+    cluster.stillIn = [
+      { node: "vm-c", online: false, revoked: "vm-b" },
+      { node: "<b>d</b>", online: true, revoked: "vm-b" },
+    ];
     await show();
-    expect(await screen.findByText(/other nodes still let them in: vm-b/)).toBeTruthy();
+    expect(await screen.findByText("vm-c was away and may still let vm-b in. It is told as soon as it is back.")).toBeTruthy();
+    expect(screen.getByText(/^<b>d<\/b> has not confirmed yet that it lets vm-b in no more/)).toBeTruthy();
+    expect(screen.getByText(/These nodes were revoked: vm-b\. The network's other nodes let them in no more/)).toBeTruthy();
+  });
+
+  it("says that the cluster came apart, and has the button at the side that restarts", async () => {
+    cluster.nodes = [place(A, "vm-a", { link: "apart" }), place(B, "vm-b", { link: "apart", canConnect: true })];
+    cluster.split = { keep: ["vm-a"], restart: ["vm-b"] };
+    await show();
+    expect(await screen.findByText(/vm-a and vm-b both run, but without each other.*Connect vm-b again: its CloudNet restarts/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Connect vm-a" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Connect vm-b" }));
+    const dialog = within(await screen.findByRole("dialog"));
+    expect(dialog.getByText(/CloudNet restarts on vm-b, and every service on it stops/)).toBeTruthy();
+    expect(dialog.getByText(/changed on vm-b while it was apart are replaced/)).toBeTruthy();
+    expect(sent(`POST ${API}/nodes/${B}/connect`)).toEqual([]);
+    fireEvent.click(dialog.getByRole("button", { name: "Connect and restart" }));
+    await waitFor(() => expect(sent(`POST ${API}/nodes/${B}/connect`)).toEqual([{ restart: true }]));
+  });
+
+  it("names the tasks that came back with a node, as text, and how to delete one", async () => {
+    cluster.leftover = [{ node: "vm-b", tasks: ["Old", "<b>x</b>"] }];
+    await show();
+    expect(await screen.findByText(/These tasks are on vm-b only: Old, <b>x<\/b>\./)).toBeTruthy();
+    expect(screen.getByText("tasks delete OldTask")).toBeTruthy();
+    expect(screen.getByText(/Tasks you deleted while a node was away can come back with it/)).toBeTruthy();
   });
 
   it("names the static tasks that are tied to no node, and how to tie one", async () => {
@@ -306,7 +335,10 @@ describe("a network's cluster in the Nodes tab", () => {
 
   it("speaks German, with every step and no key left over", async () => {
     language.now = "de";
-    cluster.nodes = [place(A, "vm-a", { link: "joining" }), place(B, "vm-b", { link: "unknown", outdated: true })];
+    cluster.nodes = [place(A, "vm-a", { link: "joining" }), place(B, "vm-b", { link: "unknown", outdated: true, revoked: true })];
+    cluster.stillIn = [{ node: "vm-a", online: true, revoked: "vm-b" }, { node: "vm-c", online: false, revoked: "vm-b" }];
+    cluster.split = { keep: ["vm-a"], restart: ["vm-b"] };
+    cluster.leftover = [{ node: "vm-b", tasks: ["Old"] }];
     for (const [kind, step] of [["connect", "whole"], ["apply", "members"], ["remove", "record"], ["standalone", "tunnel"]] as const) {
       for (const state of ["running", "failed"] as const) {
         cluster.job = job({ kind, step, state, error: state === "failed" ? "CLUSTER_NOT_WHOLE" : null });

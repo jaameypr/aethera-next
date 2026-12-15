@@ -474,7 +474,7 @@ describe("the helper", () => {
   });
 
   it("changes no cluster and stops no CloudNet into an update of it", async () => {
-    const cluster = { status: vi.fn(), wireguard: vi.fn(), config: vi.fn(async () => "restarting" as const), stop: vi.fn(async () => {}) };
+    const cluster = { status: vi.fn(), wireguard: vi.fn(), keep: vi.fn(), config: vi.fn(async () => "restarting" as const), stop: vi.fn(async () => {}) };
     const requests = [
       { verb: "clusterConfig", clusterId: "3f0e8f1c-9c1e-4a7e-8d37-6f1f0a2b9c10", self: "Node-1", nodes: [], restart: true },
       { verb: "clusterLocal" },
@@ -490,6 +490,9 @@ describe("the helper", () => {
     for (const answer of await answers(true)) expect(answer).toMatchObject({ ok: false, code: "UPDATE_REFUSED" });
     expect(cluster.config).not.toHaveBeenCalled();
     expect(cluster.stop).not.toHaveBeenCalled();
+    // A revoked node is shut out all the same: that touches nothing of CloudNet, and does not wait.
+    await ask(`${JSON.stringify({ verb: "wireguardKeep", peers: [] })}\n`, { cluster, cloudnetUpdating: async () => true });
+    expect(cluster.keep).toHaveBeenCalledWith([]);
     for (const answer of await answers(false)) expect(answer).toMatchObject({ ok: true });
   });
 

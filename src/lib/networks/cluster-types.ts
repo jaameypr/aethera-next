@@ -47,7 +47,7 @@ export type ClusterCode = (typeof CLUSTER_CODES)[number];
 
 /**
  * alone: it is in no cluster. joining: on its way in, its CloudNet is still
- * its own. connected, apart: in the cluster, and the others see it or not.
+ * its own. connected, apart: in the cluster, and the others hear from it or not.
  * draining: it takes no new services, and is on its way out. unknown: no
  * node of the cluster could be asked.
  */
@@ -66,7 +66,7 @@ export interface ClusterNodeView {
   link: NodeLink;
   /** It was away when the cluster changed, and still has what was before. */
   outdated: boolean;
-  /** Its key was taken away. While it is in the cluster, the others still let it in. */
+  /** Its key was taken away, and the others shut it out (ClusterView.stillIn). Its record stays until it is removed. */
   revoked: boolean;
   /** The one the others are connected to: its tasks and groups are the network's. */
   first: boolean;
@@ -105,6 +105,16 @@ export interface ClusterView {
   nodes: ClusterNodeView[];
   job: ClusterJobView | null;
   reach: ServiceReach[];
+  /** A node that could not shut a revoked one out yet: because it is away (`online` false), or it did not do it when asked. */
+  stillIn: { node: string; online: boolean; revoked: string }[];
+  /**
+   * The cluster came apart: `keep` runs on as it is, and each of `restart`
+   * has to be connected again, which restarts it. Until then each side has
+   * services of its own.
+   */
+  split: { keep: string[]; restart: string[] } | null;
+  /** Tasks that are on one node only: it was away when they were deleted on the others. */
+  leftover: { node: string; tasks: string[] }[];
   /** Static tasks of a cluster that are tied to no node: one may start where its files are not. */
   loose: string[];
   /** More than one node is in the cluster. */

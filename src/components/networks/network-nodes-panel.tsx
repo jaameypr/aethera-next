@@ -178,6 +178,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
       // What runs on the machine is still there: the next step is its uninstall.
       if (revoking.state === "active") setUninstallOf(revoking);
       closeRevoke();
+      void cluster.reload();
       await load(true);
     } catch {
       setRevokeError(t("networks.nodes.errors.revoke"));
@@ -487,6 +488,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                 </DialogTitle>
                 <DialogDescription>{t("networks.nodes.revokeDesc")}</DialogDescription>
               </DialogHeader>
+              {revoking && several && <p className="text-sm text-muted-foreground">{t("networkCluster.stillIn.note")}</p>}
               {revoking && (
                 <CloudnetResidue node={revoking} portsUrl={`/api/networks/${networkKey}/nodes/${revoking.id}/ports`} />
               )}

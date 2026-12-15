@@ -151,6 +151,12 @@ export const PROJECT_LOG_ACTIONS = [
   "NETWORK_CLUSTER_APPLIED",
   "NETWORK_NODE_REMOVED",
   "NETWORK_NODE_STANDALONE",
+  /**
+   * A node (nodeId, nodeName) has a revoked one (`revokedId`, `revokedName`)
+   * of its network as a WireGuard peer no more; `result: "failed"` (`away`,
+   * `reason`): it may still have. By who revoked that one.
+   */
+  "NETWORK_NODE_SHUT_OUT",
 ] as const;
 
 export { NODES_LOG_KEY } from "@/lib/constants/nodes";
