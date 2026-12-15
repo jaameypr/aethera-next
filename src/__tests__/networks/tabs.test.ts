@@ -10,13 +10,13 @@ describe("the network tabs", () => {
     expect(visibleTabs(networkPermissionsOf("viewer"))).toEqual(["services", "nodes", "members"]);
   });
 
-  it("shows a manager the Templates as well: the others are not built yet", () => {
-    expect(visibleTabs(networkPermissionsOf("manager"))).toEqual(["services", "templates", "nodes", "members"]);
+  it("shows a manager the Templates and Backups as well", () => {
+    expect(visibleTabs(networkPermissionsOf("manager"))).toEqual(["services", "templates", "backups", "nodes", "members"]);
   });
 
   it("shows an admin and the owner the Console and Settings as well", () => {
-    expect(visibleTabs(networkPermissionsOf("admin"))).toEqual(["services", "console", "templates", "nodes", "members", "settings"]);
-    expect(visibleTabs(networkPermissionsOf("owner"))).toEqual(["services", "console", "templates", "nodes", "members", "settings"]);
+    expect(visibleTabs(networkPermissionsOf("admin"))).toEqual(["services", "console", "templates", "backups", "nodes", "members", "settings"]);
+    expect(visibleTabs(networkPermissionsOf("owner"))).toEqual(["services", "console", "templates", "backups", "nodes", "members", "settings"]);
   });
 
   it("lists the eight tabs in order, the console ready", () => {
@@ -25,7 +25,7 @@ describe("the network tabs", () => {
     ]);
     expect(NETWORK_TABS.find((t) => t.id === "console")).toMatchObject({ permission: "network.node-console", ready: true });
     expect(NETWORK_TABS.find((t) => t.id === "templates")).toMatchObject({ permission: "network.templates", ready: true });
-    expect(NETWORK_TABS.filter((t) => t.ready).map((t) => t.id)).toEqual(["services", "console", "templates", "nodes", "members", "settings"]);
+    expect(NETWORK_TABS.filter((t) => t.ready).map((t) => t.id)).toEqual(["services", "console", "templates", "backups", "nodes", "members", "settings"]);
   });
 
   it("shows nothing to who holds no permission", () => {

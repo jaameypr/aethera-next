@@ -839,7 +839,7 @@ function SearchResultRow({
           {canDownload && (
             <ContextMenuItem onClick={() => onDownload(node.path, node.isDirectory)}>
               <Download />
-              {node.isDirectory ? t("servers.files.downloadZip") : t("servers.files.download")}
+              {node.isDirectory ? (can.downloadFolderAs ?? t("servers.files.downloadZip")) : t("servers.files.download")}
             </ContextMenuItem>
           )}
           {canDownload && canRemove && <ContextMenuSeparator />}
@@ -1042,7 +1042,7 @@ function TreeNode({
             <>
               <ContextMenuItem onClick={() => onDownload(node.path, true)}>
                 <Download />
-                {t("servers.files.downloadZip")}
+                {can.downloadFolderAs ?? t("servers.files.downloadZip")}
               </ContextMenuItem>
               <ContextMenuSeparator />
             </>
