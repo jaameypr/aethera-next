@@ -189,7 +189,7 @@ describe("a node, by its id in upper-case hex", () => {
   it("is not removed while a server is on it", async () => {
     await serverOnNode();
     const { GET, POST } = await import("@/app/api/nodes/[id]/remove/route");
-    expect(await (await call(GET, { id: upper(NODE) }, { method: "GET" })).json()).toEqual({ servers: 1, backups: 0 });
+    expect(await (await call(GET, { id: upper(NODE) }, { method: "GET" })).json()).toEqual({ servers: 1, backups: 0, restoreCopies: [] });
 
     const res = await call(POST, { id: upper(NODE) }, { body: {} });
     expect(res.status).toBe(409);
@@ -215,7 +215,7 @@ describe("a node, by its id in upper-case hex", () => {
   it("is revoked and removed by the services as its record names it", async () => {
     const { token } = sessions.openSession(NODE, "a-key", "nonce");
     await serverOnNode();
-    expect(await nodes.leftOnNode(upper(NODE))).toEqual({ servers: 1, backups: 0 });
+    expect(await nodes.leftOnNode(upper(NODE))).toEqual({ servers: 1, backups: 0, restoreCopies: [] });
     await expect(nodes.removeNode(upper(NODE), ADMIN, { leaveData: false })).rejects.toMatchObject({ code: "NODE_NOT_EMPTY" });
 
     await nodes.revokeNode(upper(NODE), ADMIN);
