@@ -35,8 +35,10 @@ export interface INetworkUpdateNode {
   /** The id of the node's order, by which its end is told from another update's; and when it was given. */
   orderId?: string;
   orderedAt?: Date;
-  /** What it does now, as the node said it last. */
-  step?: "download" | "stop" | "start" | "back";
+  /** What it does now, as the node said it last; "backup": it waits for one there, or was left out for it (skipped). */
+  step?: "backup" | "download" | "stop" | "start" | "back";
+  /** Since when a backup is in its way. */
+  busySince?: Date;
   /** Why it failed, and whether CloudNet runs there again as the version before. */
   error?: string;
   back?: boolean;
@@ -136,7 +138,8 @@ const UpdateNodeSchema = new Schema<INetworkUpdateNode>(
     state: { type: String, enum: ["waiting", "running", "done", "failed", "skipped"], required: true },
     orderId: { type: String },
     orderedAt: { type: Date },
-    step: { type: String, enum: ["download", "stop", "start", "back"] },
+    step: { type: String, enum: ["backup", "download", "stop", "start", "back"] },
+    busySince: { type: Date },
     error: { type: String, maxlength: 500 },
     back: { type: Boolean },
     missing: { type: [String], default: undefined },

@@ -34,6 +34,10 @@ import { changeWithEntry, logNetworkAction } from "./network-log";
  * node goes back to the one before by itself; then the rest of the nodes is
  * left as it is, and the update has failed.
  *
+ * A node that makes or restores a backup of a service refuses it meanwhile:
+ * it is waited for and asked again, and left out when that takes too long.
+ * The others are updated all the same, and the update names the one left out.
+ *
  * The update is on the network's record from its start: a panel that stops
  * meanwhile goes on following it when it is back. A node's update is told
  * from another one by the id of its order, made here. What a node says of it
@@ -45,6 +49,10 @@ export const CLOUDNET_UPDATE_MAX_MS = 105 * 60_000;
 const POLL_MS = 5_000;
 /** How long a node may know nothing of its update: the order may still be on its way, the runner may start. */
 const UNKNOWN_MAX_MS = 60_000;
+/** How long a backup on a node is waited for, and how often the node is asked; the dialog says it too. */
+const BUSY_MAX_MS = 30 * 60_000;
+const BUSY_POLL_MS = 30_000;
+const LEFT_OUT = "A backup was still being made or restored there, so its CloudNet was left as it was: update it once that is done";
 /** How long the end of an update is shown on the page. */
 const END_SHOWN_MS = 3 * 24 * 60 * 60_000;
 const ERROR_MAX = 500;
@@ -158,6 +166,16 @@ export async function networkCloudnetView(networkId: string, canManage: boolean)
   };
 }
 
+/** Whether the node is being updated now: not one that still waits for its turn, or for a backup there. */
+export async function cloudnetUpdatesNode(networkId: string, nodeId: string): Promise<boolean> {
+  await connectDB();
+  return !!(await NetworkModel.exists({
+    _id: objectIdOf(networkId),
+    "cloudnetUpdate.state": "running",
+    "cloudnetUpdate.nodes": { $elemMatch: { nodeId, state: "running", step: { $ne: "backup" } } },
+  }));
+}
+
 /** Whether an update of the network's CloudNet is under way. */
 export async function cloudnetUpdateRuns(networkId: string): Promise<boolean> {
   await connectDB();
@@ -238,9 +256,11 @@ interface Pace {
   pollMs?: number;
   unknownMaxMs?: number;
   maxMs?: number;
+  busyPollMs?: number;
+  busyMaxMs?: number;
 }
 
-/** Carries out, or goes on with, the update on the network's record: node by node, until one fails or all are done. */
+/** Carries out, or goes on with, the update on the network's record: node by node, until one fails or each had its turn. */
 export async function carryOutCloudnetUpdate(networkId: string, pace: Pace = {}): Promise<void> {
   const id = canonicalId(networkId);
   if (!id) return;
@@ -277,6 +297,11 @@ export async function carryOutCloudnetUpdate(networkId: string, pace: Pace = {})
     };
 
     const at = update.nodes.findIndex((n) => n.state === "running" || n.state === "waiting");
+    const leftOut = update.nodes.filter((n) => n.state === "skipped").map((n) => n.name);
+    if (at < 0 && leftOut.length) {
+      await end("failed", { nodeName: leftOut.join(", "), error: LEFT_OUT });
+      return;
+    }
     if (at < 0) {
       const missing = update.nodes.flatMap((n) => n.missing ?? []);
       await end("updated", { nodes: update.nodes.map((n) => n.name).join(", "), ...(missing.length ? { missing: missing.join(", ").slice(0, ERROR_MAX) } : {}) });
@@ -284,6 +309,10 @@ export async function carryOutCloudnetUpdate(networkId: string, pace: Pace = {})
     }
     const field = (name: string) => `cloudnetUpdate.nodes.${at}.${name}`;
     const result = await updateNode(update, update.nodes[at], (fields) => set(Object.fromEntries(Object.entries(fields).map(([k, v]) => [field(k), v]))), pace);
+    if ("busy" in result) {
+      await set({ [field("state")]: "skipped", [field("step")]: "backup" });
+      continue;
+    }
     const missing = result.missing.map((name) => sanitizeConsoleLine(name));
     if (result.ok) {
       await set({ [field("state")]: "done", [field("missing")]: missing });
@@ -304,8 +333,12 @@ export async function carryOutCloudnetUpdate(networkId: string, pace: Pace = {})
   }
 }
 
-type NodeEnd = { ok: true; missing: string[] } | { ok: false; error: string; back?: boolean; missing: string[] };
+type NodeEnd = { ok: true; missing: string[] } | { ok: false; error: string; back?: boolean; missing: string[] } | { busy: true };
 const failed = (error: string, more: { back?: boolean; missing?: string[] } = {}): NodeEnd => ({ ok: false, error, missing: more.missing ?? [], ...(more.back !== undefined ? { back: more.back } : {}) });
+
+const isActive = async (nodeId: string) => !!(await NodeModel.exists({ _id: nodeId, state: "active" }));
+const REVOKED = "The node was revoked during the update";
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** One node: the order, unless it was given already, and then its word until the update ended there. */
 async function updateNode(
@@ -315,35 +348,46 @@ async function updateNode(
   pace: Pace,
 ): Promise<NodeEnd> {
   let { orderId, step } = node;
-  const orderedAt = node.orderedAt ? new Date(node.orderedAt).getTime() : Date.now();
-  if (node.state === "waiting" || !orderId) {
+  let orderedAt = node.orderedAt ? new Date(node.orderedAt).getTime() : Date.now();
+  let busySince = node.busySince ? new Date(node.busySince).getTime() : null;
+  for (let given = node.state !== "waiting" && !!orderId; !given; ) {
     const release = cloudnetRelease(update.to);
     // A panel that was replaced meanwhile may have another list.
     if (!release) return failed(`This panel does not support CloudNet ${update.to} any more`);
     orderId = randomBytes(12).toString("hex");
+    orderedAt = Date.now();
     // On record first: a panel that stops now asks the node for exactly this one later.
     await note({ state: "running", orderId, orderedAt: new Date(orderedAt) });
     try {
       const args = { id: orderId, version: release.version, digest: releaseDigest(release) };
       await sendOrder(node.nodeId, "cloudnet.updateCloudnet", args, orderTimeoutMs("cloudnet.updateCloudnet", args));
+      given = true;
     } catch (err) {
-      if (!(err instanceof OrderError) || !OUTCOME_OPEN.has(err.code)) {
+      given = err instanceof OrderError && OUTCOME_OPEN.has(err.code);
+      if (!given && !(err instanceof OrderError && err.code === "BACKUP_BUSY")) {
         const why = err instanceof OrderError ? (err.detail ?? err.message) : err instanceof Error ? err.message : String(err);
         return failed(`The node did not take the update: ${why}`, { back: true });
       }
     }
+    if (given) break;
+    busySince ??= Date.now();
+    if (Date.now() - busySince > (pace.busyMaxMs ?? BUSY_MAX_MS)) return { busy: true };
+    // Nothing began there. It is in line again, so a panel that stops now gives it a new order later.
+    step = "backup";
+    await note({ state: "waiting", step, busySince: new Date(busySince) });
+    await pause(pace.busyPollMs ?? BUSY_POLL_MS);
+    if (!(await isActive(node.nodeId))) return failed(REVOKED);
   }
 
   let knownAt = Date.now();
   const until = orderedAt + (pace.maxMs ?? CLOUDNET_UPDATE_MAX_MS);
   for (;;) {
-    const active = await NodeModel.exists({ _id: node.nodeId, state: "active" });
-    if (!active) return failed("The node was revoked during the update");
+    if (!(await isActive(node.nodeId))) return failed(REVOKED);
     const state = await sendOrder(node.nodeId, "cloudnet.updateState", {}).then(
       (answer) => answer as CloudnetUpdateState,
       () => null,
     );
-    if (state?.last?.id === orderId) {
+    if (state?.last && state.last.id === orderId) {
       const { last } = state;
       return last.ok ? { ok: true, missing: last.missing } : failed(last.reason ?? "The node did not say why", last);
     }
@@ -358,7 +402,7 @@ async function updateNode(
       return failed("The node knows nothing of this update (its runner was restarted before it began)", { back: true });
     }
     if (Date.now() > until) return failed("The node did not say in time how the update ended: look on the node (journalctl -u aethera-cloudnet-update)");
-    await new Promise((resolve) => setTimeout(resolve, pace.pollMs ?? POLL_MS));
+    await pause(pace.pollMs ?? POLL_MS);
   }
 }
 

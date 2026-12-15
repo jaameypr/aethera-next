@@ -20,6 +20,7 @@ import { UserModel } from "@/lib/db/models/user";
 import { assertCloudnetReachable, cloudnetDiskOrder } from "@/lib/nodes/cloudnet.service";
 import { isOnline } from "@/lib/nodes/presence";
 import { assertTransferRoom, receiveForOrder, type TransferPurpose } from "@/lib/nodes/transfer";
+import { cloudnetUpdatesNode } from "./cloudnet-update";
 import { canonicalId, objectIdOf } from "./ids";
 import { BACKUP_DAYS_MAX, BACKUP_KEEP_MAX, type BackupProblem, type BackupRow, type BackupRule, type BackupsAnswer } from "./network-backup-types";
 import { assertStillHolding, whileHolding, type NetworkAccess } from "./network-access";
@@ -277,8 +278,9 @@ function toRow(d: BackupDoc, node: NodeFacts, users: Map<string, string>): Backu
 // Making one
 // ---------------------------------------------------------------------------
 
-/** Refuses a job the node would refuse: one of this service runs, or as many as it takes. */
+/** Refuses a job the node would refuse: its CloudNet is updated, one of this service runs, or as many as it takes. */
 async function assertNodeFree(networkId: string, nodeId: string, service: string): Promise<void> {
+  if (await cloudnetUpdatesNode(networkId, nodeId)) throw new HttpError(409, "CloudNet is being updated on this node", "NODE_UPDATING");
   const { running } = await learn(networkId, nodeId);
   if (running.some((r) => r.service === service)) throw busy("A backup of this service is being made or restored");
   if (running.length >= BACKUP_JOBS_MAX) throw busy("This node makes or restores as many backups as it takes at once");
