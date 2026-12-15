@@ -180,7 +180,7 @@ async function assertMayCreateProject(userId: string): Promise<number | null> {
 }
 
 const projectLimit = (limit: number) =>
-  new AccessRefusalError(403, `Project limit reached (${limit})`, "PROJECT_LIMIT", limit);
+  new AccessRefusalError(403, `Project limit reached (${limit})`, "PROJECT_LIMIT", { limit });
 
 export async function createProject(data: {
   name: string;

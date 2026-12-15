@@ -103,6 +103,14 @@ const ABSENT: Checked = versionOf({});
 const MAX_ENTRIES = 1000;
 const MAX_NAME_LENGTH = 256;
 
+/** An entry as a refusal names it: its name (cut, without its control characters), or its place in the list. */
+function labelOf(entry: unknown, index: number): string {
+  const name = (entry as { name?: unknown } | null | undefined)?.name;
+  if (typeof name !== "string" || !name.trim()) return `#${index + 1}`;
+  const start = [...name.slice(0, 80)].slice(0, 40).join("").replace(/\p{Cc}/gu, "\uFFFD");
+  return name.length > start.length ? `${start}…` : start;
+}
+
 /**
  * Permission entries as a client sent them: a list (of at most MAX_ENTRIES)
  * of entries with a name (one's own too, but no control characters, and not
@@ -122,8 +130,17 @@ function parseEntries(entries: unknown): PermissionEntry[] {
       (value == null || typeof value === "string" || typeof value === "number")
     );
   };
-  if (!Array.isArray(entries) || !entries.every(valid)) throw badRequest("Invalid permissions");
-  if (entries.length > MAX_ENTRIES) throw badRequest(`Too many permissions: at most ${MAX_ENTRIES}`);
+  if (!Array.isArray(entries)) throw new AccessRefusalError(400, "Invalid permissions", "INVALID_PERMISSIONS");
+  if (entries.length > MAX_ENTRIES) {
+    throw new AccessRefusalError(400, `Too many permissions: at most ${MAX_ENTRIES}`, "TOO_MANY_PERMISSIONS", {
+      limit: MAX_ENTRIES,
+    });
+  }
+  const invalid = entries.findIndex((e) => !valid(e));
+  if (invalid !== -1) {
+    const entry = labelOf(entries[invalid], invalid);
+    throw new AccessRefusalError(400, `Invalid permission: ${entry}`, "INVALID_PERMISSION", { entry });
+  }
   return entries as PermissionEntry[];
 }
 

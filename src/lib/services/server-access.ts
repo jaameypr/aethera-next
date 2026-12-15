@@ -88,7 +88,7 @@ export async function assertMayChangeServerAccess(
   if (newEntry) {
     const account = await UserModel.findById(target).select("enabled").lean();
     // A disabled account is not told apart from none.
-    if (!account || account.enabled === false) throw notFound("User not found");
+    if (!account || account.enabled === false) throw new AccessRefusalError(404, "User not found", "NO_SUCH_ACCOUNT");
   }
 
   const entryAsSeen = (id: string, entry: { permissions: string[] } | undefined) => {

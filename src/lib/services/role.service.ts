@@ -1,5 +1,6 @@
 import "server-only";
 
+import { AccessRefusalError } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { assertNotChanged, COUNTED, stillAs, type RecordVersion } from "@/lib/db/record-version";
 import { RoleModel, type IRole } from "@/lib/db/models/role";
@@ -67,8 +68,10 @@ export async function deleteRole(id: string, expected?: RecordVersion): Promise<
     roles: role.name,
   });
   if (usersWithRole > 0) {
-    throw new Error(
+    throw new AccessRefusalError(
+      409,
       `Cannot delete role "${role.name}" — it is assigned to ${usersWithRole} user(s)`,
+      "ROLE_IN_USE",
     );
   }
 

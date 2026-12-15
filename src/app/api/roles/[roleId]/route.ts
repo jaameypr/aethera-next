@@ -49,12 +49,6 @@ export const DELETE = withPermission("admin.roles", async (_req: NextRequest, { 
     await deleteRole(params.roleId, checked);
     return Response.json({ success: true });
   } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message.includes("Cannot delete role")
-    ) {
-      return Response.json({ error: error.message }, { status: 409 });
-    }
     return errorResponse(error);
   }
 });

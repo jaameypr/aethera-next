@@ -706,6 +706,29 @@ describe("permissions as a client sends them", () => {
     await expectRefused(() => admin.createRoleAction({ name: "odd", permissions }));
   });
 
+  it("names the entry that is none, and the most there may be", async () => {
+    await as(SUPER);
+    const refusal = (permissions: unknown) => admin.updateUserAction(PLAIN, { permissions: permissions as never });
+    expect(await refusal([allow("project.read"), allow("admin.users\n")])).toEqual({
+      refusal: "INVALID_PERMISSION",
+      entry: "admin.users\uFFFD",
+    });
+    const long = await refusal([allow("a".repeat(300))]);
+    expect(long).toEqual({ refusal: "INVALID_PERMISSION", entry: `${"a".repeat(40)}…` });
+    // No name to say: its place in the list.
+    expect(await refusal([allow("project.read"), { name: 5, allow: true }])).toEqual({ refusal: "INVALID_PERMISSION", entry: "#2" });
+    expect(await refusal([null])).toEqual({ refusal: "INVALID_PERMISSION", entry: "#1" });
+    expect(await refusal("project.read")).toEqual({ refusal: "INVALID_PERMISSIONS" });
+    expect(await refusal(Array.from({ length: 1001 }, (_, i) => allow(`own.${i}`)))).toEqual({
+      refusal: "TOO_MANY_PERMISSIONS",
+      limit: 1000,
+    });
+
+    const answer = await patch(SUPER, "roles", roleIds.user, { permissions: [{ name: "project.read", allow: "yes" }] });
+    expect(answer.status).toBe(400);
+    expect(await answer.json()).toMatchObject({ code: "INVALID_PERMISSION", entry: "project.read" });
+  });
+
   it("refuses who may create 2 projects lifting their own limit by one that is bytes", async () => {
     await as(LIMIT_MANAGER);
     await expectRefused(() =>
