@@ -14,6 +14,7 @@ import { createLocalFirewall, type LocalFirewall } from "../firewall";
 export type { LocalHostDeps };
 export { createPanelStore, type PanelStoreDeps } from "./panel-store";
 export { listDataFolders, type DataFolder } from "./data-folders";
+export { engineId, volumeLabel } from "./machine";
 
 /** The id of the host that is the machine this program runs on. */
 export const LOCAL_HOST_ID = "local";
