@@ -22,7 +22,7 @@ import { runnerImage } from "./setup";
  *
  * A CloudNet runner has no image: the protocol rules are the same, and it is
  * current when its version is the panel's, otherwise it has an update
- * waiting (the CloudNet runner updates itself from PR D on).
+ * waiting, to the version the panel pins (node-update.service.ts).
  */
 
 export type RunnerSupport = "current" | "update" | "too-old" | "too-new";

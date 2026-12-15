@@ -23,6 +23,9 @@ import type { HelperSystem } from "./system";
  * port rules are checked here against the config root wrote, and only the
  * ports in its own book are ever closed. Its stdout carries the answer
  * alone; its log goes to stderr (the journal).
+ *
+ * An `update` restarts the runner that asked for it, so its answer goes out
+ * first and the rest of the work after (update.ts).
  */
 
 /** How long the helper waits for the request line. */
@@ -89,7 +92,14 @@ function failure(err: unknown): HelperAnswer {
 
 function describe(r: HelperRequest | null): string {
   if (!r) return "A request";
+  if (r.verb === "update") return `${r.verb} ${r.version}`;
   return r.verb === "openPort" || r.verb === "closePort" ? `${r.verb} ${r.port}/${r.proto}` : r.verb;
+}
+
+/** What a request came to: its answer, and the work left once that is out. */
+interface Done {
+  answer: HelperAnswer;
+  finish?: () => Promise<void>;
 }
 
 export async function runHelper(o: {
@@ -104,6 +114,10 @@ export async function runHelper(o: {
   /** For tests: how long a change waits for the book's lock. */
   lockWaitMs?: number;
   system: HelperSystem;
+  /** Replaces the runner with the build in its update folder (update.ts, runUpdate); without it, `update` is refused. */
+  update?: (version: string) => Promise<{ answer: HelperAnswer & { ok: true }; finish: () => Promise<void> }>;
+  /** Told the request once it is read: how long the helper may run depends on it. */
+  onRequest?: (r: HelperRequest) => void;
   log: (line: string) => void;
 }): Promise<void> {
   // The runner may hang up at any time (its own timeout ran out): that ends
@@ -112,7 +126,7 @@ export async function runHelper(o: {
   o.input.on("error", hungUp);
   o.output.on("error", hungUp);
   let request: HelperRequest | null = null;
-  let answer: HelperAnswer;
+  let done: Done;
   let refusal: string | null;
   try {
     refusal = await o.admit();
@@ -121,33 +135,36 @@ export async function runHelper(o: {
   }
   if (refusal !== null) {
     // Not read: whatever the peer sent stays unread.
-    answer = { ok: false, code: "REFUSED", message: refusal.slice(0, ANSWER_MESSAGE_MAX) };
+    done = { answer: { ok: false, code: "REFUSED", message: refusal.slice(0, ANSWER_MESSAGE_MAX) } };
   } else {
     try {
       request = parseHelperRequest(await readLine(o.input, HELPER_LINE_MAX, HELPER_READ_TIMEOUT_MS));
-      answer = await carryOut(request, o);
+      o.onRequest?.(request);
+      done = await carryOut(request, o);
     } catch (err) {
-      answer = failure(err);
+      done = { answer: failure(err) };
     }
   }
+  const { answer, finish } = done;
   o.log(`${describe(request)}: ${answer.ok ? "done" : `${answer.code}: ${answer.message}`}`);
   await new Promise<void>((resolve) => {
     o.output.once("error", () => resolve());
     o.output.end(`${JSON.stringify(answer)}\n`, () => resolve());
   });
+  await finish?.();
 }
 
 async function carryOut(
   r: HelperRequest,
-  o: { config: () => Promise<CloudnetConfig>; book: string; lockWaitMs?: number; system: HelperSystem },
-): Promise<HelperAnswer> {
+  o: Pick<Parameters<typeof runHelper>[0], "config" | "book" | "lockWaitMs" | "system" | "update">,
+): Promise<Done> {
   switch (r.verb) {
     case "restart":
       await o.system.restartCloudnet();
-      return { ok: true, state: "restarting" };
+      return { answer: { ok: true, state: "restarting" } };
     case "ports": {
       const [c, book] = await Promise.all([o.config(), PortBook.load(o.book)]);
-      return { ok: true, ports: portList(c, book.opened) };
+      return { answer: { ok: true, ports: portList(c, book.opened) } };
     }
     case "openPort":
     case "closePort": {
@@ -158,7 +175,10 @@ async function carryOut(
         (book) => (r.verb === "openPort" ? book.open(spec, c, o.system) : book.close(spec, c, o.system)),
         { waitMs: o.lockWaitMs },
       );
-      return { ok: true, ports };
+      return { answer: { ok: true, ports } };
     }
+    case "update":
+      if (!o.update) throw new Error("This helper updates no runner");
+      return o.update(r.version);
   }
 }

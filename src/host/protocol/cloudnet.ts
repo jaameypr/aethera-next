@@ -356,6 +356,13 @@ export function parseRestartAnswer(value: unknown): { state: "restarting" } {
   return { state: "restarting" };
 }
 
+/** What `cloudnet.update` answers: the new runner is in place, and the helper restarts it (its end: `node.version`). */
+export function parseUpdatingAnswer(value: unknown): { state: "updating" } {
+  const o = object(value, ["state"]);
+  if (o.state !== "updating") fail("Not an update state");
+  return { state: "updating" };
+}
+
 export interface PortSpec {
   port: number;
   proto: "tcp" | "udp";

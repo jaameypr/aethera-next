@@ -444,7 +444,15 @@ export function NodesPanel({
       if (!res.ok) throw new Error(String(res.status));
       const body = (await res.json()) as { started: string[]; skipped: { nodeId: string; reason: string }[] };
       // Each node left out, by name, with why.
-      const SKIP_REASONS = ["NODE_BUSY", "NODE_UNREACHABLE", "UPDATE_BY_HAND", "UPDATE_RUNNING", "RUNNER_TOO_NEW"];
+      const SKIP_REASONS = [
+        "NODE_BUSY",
+        "NODE_UNREACHABLE",
+        "UPDATE_BY_HAND",
+        "UPDATE_RUNNING",
+        "RUNNER_TOO_NEW",
+        "NO_RUNNER_IMAGE",
+        "NO_CLOUDNET_RUNNER",
+      ];
       const list = body.skipped
         .map(({ nodeId, reason }) => {
           const name = nodes.find((n) => n.id === nodeId)?.name ?? nodeId;
@@ -510,7 +518,7 @@ export function NodesPanel({
   };
 
   const problem = setup.ready ? null : SETUP_TEXT[setup.reason];
-  // Servers nodes, for what only they have (runner images, servers to move).
+  // Servers nodes, for what only they have (servers to move).
   const serversNodes = nodes.filter((n) => !isCloudnet(n));
 
   return (
@@ -520,7 +528,7 @@ export function NodesPanel({
         description={t("admin.nodes.subtitle")}
         actions={
           <div className="flex items-center gap-2">
-            {serversNodes.some(canUpdateFromHere) && (
+            {nodes.some(canUpdateFromHere) && (
               <Button variant="outline" size="sm" onClick={() => void updateAll()} disabled={updatingAll}>
                 {updatingAll ? (
                   <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -665,9 +673,7 @@ export function NodesPanel({
                 )}
                 <RunnerNote node={node} t={t} />
               </div>
-              {!isCloudnet(node) && (
-                <RunnerUpdateButton node={node} updateCommand={updateCommand} onStarted={() => void load(true)} />
-              )}
+              <RunnerUpdateButton node={node} updateCommand={updateCommand} onStarted={() => void load(true)} />
               {node.state === "active" && isCloudnet(node) && (
                 <>
                   <Button

@@ -445,11 +445,28 @@ const CN_NODE = {
   network: { id: "65f0000000000000000000d1", name: "Main", key: "main" },
   cloudnetVersion: "4.0.0-RC17",
   runnerSupport: "update" as const,
-  updatesItself: false,
+  updatesItself: true,
   connected: true,
 };
 
 describe("a CloudNet node in the list", () => {
+  it("has the update of its runner, ordered from here, alone and with all the others", async () => {
+    routes["GET /api/nodes"] = () => ({ status: 200, body: { local: LOCAL, nodes: [CN_NODE], setup: { ready: true } } });
+    routes[`POST /api/nodes/${CN_NODE.id}/update`] = () => ({ status: 202, body: { state: "updating" } });
+    routes["POST /api/nodes/update"] = () => ({
+      status: 202,
+      body: { started: [], skipped: [{ nodeId: CN_NODE.id, reason: "NO_CLOUDNET_RUNNER" }] },
+    });
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[CN_NODE]} setup={{ ready: true }} updateCommand="curl … --update" />);
+    expect(screen.getByText("Update available")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Update lobby" }));
+    await waitFor(() => expect(calls).toContain(`POST /api/nodes/${CN_NODE.id}/update`));
+    // Ordered, not shown as a command to run on the node.
+    expect(screen.queryByRole("dialog")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Update all runners" }));
+    await waitFor(() => expect(calls).toContain("POST /api/nodes/update"));
+  });
+
   it("shows its role, its CloudNet version and network, Ports… and the restart, and none of a servers node's actions", () => {
     render(
       <NodesPanel
@@ -466,7 +483,7 @@ describe("a CloudNet node in the list", () => {
     expect(within(cn).getByText(/Network Main/)).toBeTruthy();
     expect(within(cn).getByRole("button", { name: "Ports… lobby" })).toBeTruthy();
     expect(within(cn).getByRole("button", { name: "Restart CloudNet lobby" })).toBeTruthy();
-    expect(within(cn).queryByRole("button", { name: /^Update/ })).toBeNull();
+    expect(within(cn).getByRole("button", { name: "Update lobby" })).toBeTruthy();
     expect(within(cn).queryByRole("button", { name: /Settings/ })).toBeNull();
     expect(within(cn).queryByRole("button", { name: /Empty/ })).toBeNull();
     // Revoke and remove stay.

@@ -1,4 +1,5 @@
 import { createPublicKey, verify } from "node:crypto";
+import { fail, object } from "./check";
 import { isVersion } from "./messages";
 
 /**
@@ -19,7 +20,7 @@ import { isVersion } from "./messages";
  * are the pinned ones.
  *
  * Pure: the panel builds the install with it, and the runner (its update)
- * checks a manifest with it.
+ * and its root helper check a manifest with it.
  */
 
 /**
@@ -38,6 +39,13 @@ export const RELEASE_BASE = "https://github.com/jaameypr/aethera-next/releases/d
 
 export type ReleaseArch = "amd64" | "arm64";
 
+/** Node's name of an architecture (process.arch), as a release names it. Throws on any other: no release has an executable for it. */
+export function releaseArch(arch: string): ReleaseArch {
+  if (arch === "x64") return "amd64";
+  if (arch === "arm64") return "arm64";
+  throw new Error(`No CloudNet runner is built for ${arch}`);
+}
+
 /** The executable of an architecture, as a release names it. */
 export function cloudnetAsset(arch: ReleaseArch): string {
   return `aethera-runner-cloudnet-linux-${arch}`;
@@ -55,7 +63,7 @@ export interface ReleaseManifest {
 const KIND = "aethera-runner-cloudnet 1";
 const SHA256 = /^[0-9a-f]{64}$/;
 /** An Ed25519 signature is always this long. */
-const SIGNATURE_BYTES = 64;
+export const SIGNATURE_BYTES = 64;
 
 function checked(version: unknown, sha256: { amd64?: unknown; arm64?: unknown }): ReleaseManifest {
   if (!isVersion(version)) throw new Error("The manifest names no runner version");
@@ -88,6 +96,15 @@ export function parseManifest(text: string): ReleaseManifest {
   const m = checked(version, { amd64, arm64 });
   if (manifestText(m.version, m.sha256) !== text) throw new Error("Not a manifest as a release writes it");
   return m;
+}
+
+/** The arguments of the order `cloudnet.update`: the version and both SHA-256s the panel pins, and nothing else. */
+export function parseReleasePin(value: unknown): ReleaseManifest {
+  const o = object(value, ["version", "sha256"]);
+  const s = object(o.sha256, ["amd64", "arm64"]);
+  if (!isVersion(o.version)) fail("Not a version");
+  for (const hash of [s.amd64, s.arm64]) if (typeof hash !== "string" || !SHA256.test(hash)) fail("Not a SHA-256");
+  return { version: o.version, sha256: { amd64: s.amd64 as string, arm64: s.arm64 as string } };
 }
 
 /**

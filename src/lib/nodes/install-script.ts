@@ -51,6 +51,7 @@ const TEMPLATE = `#!/bin/sh
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --firewall
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --firewall-off
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --token <token> --role cloudnet [--accept-eula] [--proxy-port <port>]
+#   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --role cloudnet --update
 #
 # Options:
 #   --token <token>     the install token (required)
@@ -92,7 +93,10 @@ const TEMPLATE = `#!/bin/sh
 #                       the machine (Debian 12+ or Ubuntu 22.04+, no Docker),
 #                       and ufw with only SSH and the proxy's port open. It
 #                       takes --token, --accept-eula, --proxy-port and
-#                       --ca-cert, and no other option
+#                       --ca-cert, and no other option. With --update alone,
+#                       on a CloudNet node: replace its runner with this
+#                       panel's; the one before comes back when the new one
+#                       does not reach the panel within a minute
 #   --accept-eula       with --role cloudnet: accept the Minecraft EULA
 #                       (https://aka.ms/MinecraftEULA) without being asked
 #   --proxy-port <port> with --role cloudnet: the proxy's port, open over tcp

@@ -101,6 +101,7 @@ const CONFLICT_CODES = new Set<string>([
   "HELPER_UNREACHABLE",
   "CLOUDNET_UNREACHABLE",
   "REST_AUTH_FAILED",
+  "UPDATE_REFUSED",
 ]);
 
 /** What a client is told about an error: a status, a text, and maybe a code. */
