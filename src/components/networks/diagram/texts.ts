@@ -52,9 +52,9 @@ export function taskText(task: TaskView, t: TFunction): string {
   return task.minServices === null ? kind : `${kind} · ${t(`${K}.min`, { count: task.minServices })}`;
 }
 
-/** What a node's runner connection is like. */
+/** Whether a node is there: its runner, and its CloudNet beside it. */
 export function connectionText(node: NetworkNodeState, { t, locale }: Words): string {
-  if (node.connected) return t(`${K}.connected`);
+  if (node.connected) return t(node.cloudnetAlive === false ? `${K}.cloudnetAway` : `${K}.connected`);
   return node.disconnectedSince === null
     ? t(`${K}.disconnected`)
     : t(`${K}.disconnectedSince`, { time: whenText(node.disconnectedSince, locale) });

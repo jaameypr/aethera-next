@@ -9,6 +9,7 @@ import {
   TASK_CELLS,
   TASKS_IN_ONE_ROW,
   cellsOf,
+  isAway,
   isOld,
   machineCells,
   machineColumns,
@@ -29,6 +30,7 @@ import {
   type Cells,
   type MachineView,
   type Places,
+  type ShownService,
   type TaskView,
 } from "./model";
 import {
@@ -77,18 +79,19 @@ const gridHeight = (rows: number) => rows * CELL.height + (rows - 1) * GAP;
 const middle = (box: { x: number; width: number }) => box.x + box.width / 2;
 
 function serviceBox(
-  service: NetworkServiceState,
+  service: ShownService,
   state: NetworkState,
   words: Words,
   at: Point,
   size: { width: number; height: number } = CELL,
 ): PictureBox {
   const { t } = words;
-  const old = isOld(service, state);
+  // One that CloudNet let go of is only still known of, too.
+  const old = isOld(service, state) || service.letGo === true;
   const phase = phaseText(service, state, t);
   const fill = service.phase === "stopped" ? null : fillText(service);
   const machine = state.nodes.find((n) => n.id === service.nodeId);
-  const away = machine && !machine.connected ? connectionText(machine, words) : null;
+  const away = machine && isAway(machine) ? connectionText(machine, words) : null;
   return {
     ...at,
     ...size,
@@ -486,7 +489,7 @@ export function physicalPicture(state: NetworkState, places: Places, words: Word
       const servers = cellsOf(machine.servers, places.get(serversOn(machine.id)), cells);
       const frameY = y + MACHINE_HEAD + proxyRoom;
       const frameHeight = gridHeight(rowsOf(servers.used, columns)) + 2 * PAD;
-      const old = state.stale || machine.node?.connected === false;
+      const old = state.stale || (machine.node !== null && isAway(machine.node));
       const box = machineBox(machine, words, old, { x: starts[column], y }, width, MACHINE_HEAD + proxyRoom + frameHeight + PAD);
       const frame: PictureBox = {
         id: `frame:${machine.id}`,
@@ -616,7 +619,7 @@ export function physicalPicture(state: NetworkState, places: Places, words: Word
           to: there.box.id,
           path: `M${from.x},${from.y} L${to.x},${to.y}`,
           width: 2,
-          look: here.machine.node!.connected && there.machine.node!.connected ? "cluster" : "away",
+          look: isAway(here.machine.node!) || isAway(there.machine.node!) ? "away" : "cluster",
           text: { value: t(`${K}.cluster`), x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 - 12 },
         });
       }
@@ -650,7 +653,7 @@ function machineBox(
     title: machine.name,
     lines,
     marks,
-    tone: node?.connected ? "running" : "away",
+    tone: node && !isAway(node) ? "running" : "away",
     old,
     opens: machineSubject(machine.id),
     label: [machine.name, ...marks, ...lines].join(", "),

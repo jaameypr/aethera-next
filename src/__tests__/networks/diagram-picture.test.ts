@@ -4,7 +4,7 @@ import { logicalPicture, physicalPicture } from "@/components/networks/diagram/n
 import { elbow, lineWidth, type Picture, type Rect } from "@/components/networks/diagram/picture";
 import { buildT, getTranslations } from "@/lib/i18n/index";
 import type { NetworkState } from "@/lib/networks/state-types";
-import { NODE_1, NODE_2, fullNetwork, largeNetwork, network, node, players, service, task } from "./diagram-fixture";
+import { NODE_1, NODE_2, fullNetwork, largeNetwork, letGo, network, node, oneSilent, players, service, task } from "./diagram-fixture";
 
 // Where the boxes of both diagrams lie, and what their lines say. The places
 // come from what the network is made of: a player who joins moves nothing.
@@ -44,6 +44,7 @@ const STATES: Record<string, NetworkState> = {
   "as large as a state can be": fullNetwork(),
   "without a proxy": network({ tasks: [task("Lobby")], services: [service("Lobby-1")] }),
   "with nothing in it": network({ tasks: [], services: [], players: [] }),
+  "with a static service CloudNet let go of": letGo(),
   "with services on an unknown node": network({ services: [service("Lobby-1", { nodeId: null, cloudnetNode: "Node-9" })] }),
 };
 
@@ -98,6 +99,21 @@ describe.each(Object.entries(VIEWS))("the %s view", (_, view) => {
     const picture = view(away);
     expect(box(picture, "service:BedWars-1")).toMatchObject({ old: true, label: expect.stringContaining("Disconnected since 01/02/2026") });
     expect(box(picture, "service:Lobby-1").old).toBe(false);
+  });
+
+  it("greys out what is on a node whose CloudNet does not answer, though its runner is connected", () => {
+    const picture = view(oneSilent());
+    expect(box(picture, "service:BedWars-1")).toMatchObject({
+      old: true,
+      label: expect.stringContaining("Connected, but its CloudNet is down or cut off"),
+    });
+    expect(box(picture, "service:Lobby-1").old).toBe(false);
+  });
+
+  it("greys out a static service that CloudNet let go of", () => {
+    const picture = view(letGo());
+    expect(box(picture, "service:Survival-2")).toMatchObject({ old: true, tone: "stopped", lines: ["Stopped"] });
+    expect(box(picture, "service:Survival-1").old).toBe(false);
   });
 
   it("greys out everything while nobody answers", () => {
@@ -271,6 +287,12 @@ describe("the view of the nodes", () => {
     expect(line(physical(away), id).look).toBe("away");
     const alone = network({ nodes: [node(NODE_1, "vm-1")] });
     expect(physical(alone).lines.some((l) => l.id.startsWith("cluster:"))).toBe(false);
+  });
+
+  it("does not show a node as running whose CloudNet does not answer, nor its link to the others", () => {
+    const picture = physical(oneSilent());
+    expect(box(picture, `machine:${NODE_2}`)).toMatchObject({ old: true, tone: "away" });
+    expect(picture.lines.filter((l) => l.id.startsWith("cluster:")).map((l) => l.look)).toEqual(["away"]);
   });
 
   it("marks a node on the panel's own machine, and one that is drained", () => {

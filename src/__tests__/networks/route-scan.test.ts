@@ -166,7 +166,7 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/add-network-member-dialog.tsx": ["permissions"],
   "src/components/networks/first-steps-when-empty.tsx": ["network-state"],
   "src/components/networks/diagram/details.tsx": ["state-types", "tabs"],
-  "src/components/networks/diagram/model.ts": ["state-types"],
+  "src/components/networks/diagram/model.ts": ["state-facts", "state-types"],
   "src/components/networks/diagram/network-canvas.tsx": ["state-types"],
   "src/components/networks/diagram/network-diagram.tsx": ["state-types", "tabs"],
   "src/components/networks/diagram/network-list.tsx": ["state-types"],

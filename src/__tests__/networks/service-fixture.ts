@@ -49,6 +49,7 @@ const node = (id: string, connected = true): NetworkNodeState => ({
   cloudnetNode: "Node-1",
   connected,
   disconnectedSince: null,
+  cloudnetAlive: true,
   local: false,
   draining: false,
   cloudnetVersion: "4.0.0-RC17",

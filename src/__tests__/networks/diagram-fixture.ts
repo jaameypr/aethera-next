@@ -19,6 +19,7 @@ export function node(id: string, name: string, over: Partial<NetworkNodeState> =
     cloudnetNode: name,
     connected: true,
     disconnectedSince: null,
+    cloudnetAlive: true,
     local: false,
     draining: false,
     cloudnetVersion: "4.0.0-RC17",
@@ -67,6 +68,21 @@ export function players(count: number, proxy: string, server: string | null): Ne
   }));
 }
 
+/** One node's CloudNet is down, and the others of its cluster list its services no more. */
+export function oneSilent(): NetworkState {
+  const state = network({ nodes: [node(NODE_1, "vm-1"), node(NODE_2, "vm-2", { cloudnetAlive: false })] });
+  return { ...state, services: state.services.map((s) => (s.nodeId === NODE_2 ? { ...s, old: true as const } : s)) };
+}
+
+/** CloudNet let go of one static service when it stopped; nobody knows any more where the other one was. */
+export const letGo = () =>
+  network({
+    remembered: [
+      { name: "Survival-2", task: "Survival", nodeId: NODE_1 },
+      { name: "Creative-1", task: "Creative", nodeId: null },
+    ],
+  });
+
 export function network(over: Partial<NetworkState> = {}): NetworkState {
   return {
     readAt: Date.UTC(2026, 11, 15, 12, 30),
@@ -89,6 +105,7 @@ export function network(over: Partial<NetworkState> = {}): NetworkState {
     ],
     remembered: [],
     players: [...players(12, "Proxy-1", "Lobby-1"), ...players(9, "Proxy-1", "Survival-1")],
+    playersCut: false,
     ...over,
   };
 }

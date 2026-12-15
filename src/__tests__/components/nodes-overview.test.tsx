@@ -31,7 +31,7 @@ const NODES = [
   row("vm-1", { role: "cloudnet", network: HUB }),
   row("own", { role: "cloudnet", network: HUB }),
 ];
-const NETWORKS = [{ ...HUB, players: 3, nodes: [{ id: "own", local: true, services: 1 }] }];
+const NETWORKS = [{ ...HUB, players: 3, old: false, nodes: [{ id: "own", cloudnetAlive: true, local: true, services: 1, old: false }] }];
 
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });

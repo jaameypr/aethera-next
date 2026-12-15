@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import mongoose from "mongoose";
 import type { NetworkState } from "@/lib/networks/state-types";
-import { PLAYER_IP, saidPlayer, saidService, saidTask, SECRET, serviceId } from "./cloudnet-samples";
+import { PLAYER_IP, saidNode, saidPlayer, saidService, saidTask, SECRET, serviceId } from "./cloudnet-samples";
 import { FakeCluster, json, until } from "./fake-cluster";
 import { activeCloudnetNode, networkFixture, setUpNetworkDb, type NetworkFixture } from "./fixture";
 
@@ -297,6 +297,151 @@ describe("a network that does not answer", () => {
     expect(state.services[0].nodeId).toBe(b);
   });
 
+  describe("with a node whose CloudNet is gone from its cluster", () => {
+    let b: string;
+    const later = async (ms = 5_000) => {
+      vi.setSystemTime(Date.now() + ms);
+      return states.getNetworkState(f.id);
+    };
+    const shown = (state: NetworkState) => state.services.map((s) => [s.name, s.nodeId, s.old === true]);
+    const alive = (state: NetworkState) => state.nodes.map((node) => node.cloudnetAlive);
+
+    beforeEach(async () => {
+      fakeTimers();
+      b = await second();
+      cluster.now.services = [
+        saidService("Lobby"),
+        saidService("BedWars", { node: "Node-2" }),
+        saidService("Survival", { node: "Node-2", isStatic: true }),
+      ];
+      cluster.now.tasks = [saidTask("Lobby"), saidTask("BedWars"), saidTask("Survival", { staticServices: true })];
+      const before = await states.getNetworkState(f.id);
+      expect(shown(before)).toEqual([["BedWars-1", b, false], ["Lobby-1", a, false], ["Survival-1", b, false]]);
+      expect(alive(before)).toEqual([true, true]);
+    });
+
+    it.each(["its machine", "its CloudNet only"])("keeps its services as they were last known, as old: %s", async (what) => {
+      cluster.now.dead.add(b);
+      if (what === "its machine") cluster.now.online.delete(b);
+      const state = await later();
+      expect(state).toMatchObject({ stale: false, problem: null });
+      expect(shown(state)).toEqual([["BedWars-1", b, true], ["Lobby-1", a, false], ["Survival-1", b, true]]);
+      expect(state.services[0]).toMatchObject({ phase: "running", players: 2 });
+      expect(alive(state)).toEqual([true, false]);
+      // For as long as it is away, and the others' services come and go meanwhile.
+      cluster.now.services = [saidService("Lobby", { number: 2 })];
+      for (const ms of [5_000, 30_000, 60_000]) expect(shown(await later(ms))).toEqual([["BedWars-1", b, true], ["Lobby-2", a, false], ["Survival-1", b, true]]);
+      expect((await later()).remembered).toEqual([]);
+    });
+
+    it("lets go of them once the node is back; a static one that was there is remembered", async () => {
+      cluster.now.dead.add(b);
+      await later();
+      cluster.now.dead.delete(b);
+      cluster.now.services = [saidService("Lobby")];
+      const state = await later(10_000);
+      expect(alive(state)).toEqual([true, true]);
+      expect(shown(state)).toEqual([["Lobby-1", a, false]]);
+      expect(state.remembered).toEqual([{ name: "Survival-1", task: "Survival", nodeId: b }]);
+    });
+
+    it("lets go of them once the node is removed", async () => {
+      cluster.now.dead.add(b);
+      await later();
+      await NodeModel.updateOne({ _id: b }, { $set: { state: "revoked" } });
+      expect(shown(await later())).toEqual([["Lobby-1", a, false]]);
+    });
+
+    it("lets go of them once the cluster does not know the node any more, though it is a node of the network", async () => {
+      cluster.now.dead.add(b);
+      await later();
+      // It left the cluster, and runs on alone.
+      cluster.now.dead.delete(b);
+      cluster.now.services = [saidService("Lobby")];
+      cluster.now.instead.set("/api/v3/cluster", () => json({ nodes: [saidNode("Node-1", { self: true })] }));
+      const state = await later(10_000);
+      expect(shown(state)).toEqual([["Lobby-1", a, false]]);
+      expect(alive(state)).toEqual([true, null]);
+    });
+
+    it("lets go of those of a removed node also while no other one answers", async () => {
+      cluster.now.dead.add(b);
+      await later();
+      cluster.now.down.add(a);
+      await NodeModel.updateOne({ _id: b }, { $set: { state: "revoked" } });
+      const state = await later();
+      expect(state.stale).toBe(true);
+      expect(shown(state)).toEqual([["Lobby-1", a, false]]);
+    });
+
+    it("has one where it was started meanwhile, on another node", async () => {
+      cluster.now.dead.add(b);
+      await later();
+      cluster.now.services = [saidService("Lobby"), saidService("Survival", { isStatic: true })];
+      expect(shown(await later())).toEqual([["BedWars-1", b, true], ["Lobby-1", a, false], ["Survival-1", a, false]]);
+    });
+
+    it("lets go of one that ends while its node is there", async () => {
+      cluster.now.services = [saidService("Lobby"), saidService("Survival", { node: "Node-2", isStatic: true })];
+      expect(shown(await later())).toEqual([["Lobby-1", a, false], ["Survival-1", b, false]]);
+      // Also the last one of its node.
+      cluster.now.services = [saidService("Lobby")];
+      expect(shown(await later())).toEqual([["Lobby-1", a, false]]);
+    });
+
+    it("keeps them while nobody can say whether the node is there", async () => {
+      cluster.now.dead.add(b);
+      cluster.now.instead.set("/api/v3/cluster", () => json({ title: "Boom" }, 500));
+      const state = await later();
+      expect(shown(state)).toEqual([["BedWars-1", b, true], ["Lobby-1", a, false], ["Survival-1", b, true]]);
+      expect(alive(state)).toEqual([true, null]);
+    });
+
+    it("does not say what such a service does now: nobody knows", async () => {
+      cluster.now.dead.add(b);
+      await later();
+      await expect(states.serviceOf(f.id, "Survival-1")).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    });
+
+    it("finds out a node that is cut off without a word, which the others go on calling connected", async () => {
+      cluster.now.cut.set(b, Date.now());
+      const found: (boolean | null)[] = [];
+      for (let i = 0; i < 4; i++) found.push((await later(10_000)).nodes[1].cloudnetAlive);
+      expect(found.slice(2)).toEqual([false, false]);
+      // Its services are listed, and nobody hears from them: the panel's own asks go to the node that is heard from.
+      expect(await states.serviceOf(f.id, "Survival-1")).toMatchObject({ nodeId: a });
+      cluster.now.cut.delete(b);
+      expect(alive(await later(10_000))).toEqual([true, true]);
+    });
+
+    it("does not take a node for silent by two looks one right after the other", async () => {
+      await later(10_000);
+      // Its services are gone at once, so it is looked at again: too soon for it to have written anew.
+      cluster.now.cut.set(b, Date.now());
+      cluster.now.services = [saidService("Lobby")];
+      expect(alive(await later(4_000))).toEqual([true, true]);
+    });
+
+    it("never keeps more services than an answer has, whatever names come and go", async () => {
+      cluster.now.dead.add(b);
+      await later();
+      cluster.now.dead.delete(b);
+      for (const from of [1, 1001, 2001]) {
+        cluster.now.cut.set(b, 1);
+        cluster.now.services = Array.from({ length: 900 }, (_, i) => saidService("BedWars", { number: from + i, node: "Node-2" }));
+        expect((await later(10_000)).services.length).toBeLessThanOrEqual(1000);
+      }
+    });
+  });
+
+  it("says of the one node of a network that its CloudNet does not answer, though its runner is connected", async () => {
+    expect((await states.getNetworkState(f.id)).nodes).toMatchObject([{ connected: true, cloudnetAlive: true }]);
+    cluster.now.down.add(a);
+    fakeTimers();
+    vi.setSystemTime(Date.now() + 60_000);
+    expect(await states.getNetworkState(f.id)).toMatchObject({ stale: true, problem: "CLOUDNET_UNREACHABLE", nodes: [{ connected: true, cloudnetAlive: false }] });
+  });
+
   it("keeps what was known of a part that fails, and names the problem", async () => {
     await states.getNetworkState(f.id);
     cluster.now.instead.set("/api/v3/task", () => json({ title: "Boom" }, 500));
@@ -356,14 +501,18 @@ describe("the players", () => {
   it("are read up to a number, and the fuller the network, the less often", async () => {
     fakeTimers();
     cluster.now.players = crowd(700);
-    expect((await states.getNetworkState(f.id)).players).toHaveLength(500);
+    const first = await states.getNetworkState(f.id);
+    expect(first.players).toHaveLength(500);
+    expect(first.playersCut).toBe(true);
     expect(pages()).toHaveLength(20);
     vi.setSystemTime(Date.now() + 10_000);
     cluster.now.players = crowd(3);
     expect((await states.getNetworkState(f.id)).players).toHaveLength(500);
     expect(pages()).toHaveLength(20);
     vi.setSystemTime(Date.now() + 10_000);
-    expect((await states.getNetworkState(f.id)).players).toHaveLength(3);
+    const last = await states.getNetworkState(f.id);
+    expect(last.players).toHaveLength(3);
+    expect(last.playersCut).toBe(false);
   });
 });
 
@@ -401,6 +550,30 @@ describe("watchNetworkState", () => {
     expect([reads(), cluster.now.busiest]).toEqual([1, 1]);
     answer();
     await until(() => last.states.length === 1, "the state");
+  });
+
+  it("tells what the panel changed at once, by a read that began after it", async () => {
+    fakeTimers();
+    const one = watch();
+    await until(() => one.states.length === 1, "the first state");
+    let answer: (() => void) | undefined;
+    const before = [saidService("Lobby")];
+    cluster.now.instead.set("/api/v3/service", () => new Promise((resolve) => (answer = () => resolve(json({ services: before })))));
+    states.networkChanged(f.id);
+    await vi.advanceTimersByTimeAsync(0);
+    await until(() => answer !== undefined, "the read");
+    // One more change while that read goes on: its answer is from before.
+    cluster.now.instead.delete("/api/v3/service");
+    cluster.now.services = [saidService("Lobby"), saidService("Lobby", { number: 2 })];
+    states.networkChanged(f.id);
+    answer!();
+    const now = await states.getNetworkState(f.id);
+    expect(now.services.map((s) => s.name)).toEqual(["Lobby-1", "Lobby-2"]);
+    expect(one.states.at(-1)).toBe(now);
+    expect(reads()).toBe(3);
+    // And nothing for a network nobody looked at.
+    states.networkChanged("65f0000000000000000000ff");
+    expect(globalThis.aetheraNetworkStates?.size).toBe(1);
   });
 
   it("asks seldom once nobody watches, and keeps the last known state fresh enough to show", async () => {

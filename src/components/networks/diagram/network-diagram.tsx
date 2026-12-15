@@ -16,7 +16,7 @@ import { networkTabHref, type NetworkTabId } from "@/lib/networks/tabs";
 import { cn } from "@/lib/utils";
 import { NetworkFirstSteps } from "../network-first-steps";
 import { Details, subjectTitle, type DetailsContext } from "./details";
-import { LINES_OF_MANY, MACHINES_IN_DETAIL, machinesOf, playersOnline, subjectOf, type Places } from "./model";
+import { isEmpty, LINES_OF_MANY, MACHINES_IN_DETAIL, machinesOf, playersOnline, subjectOf, type Places } from "./model";
 import { Dot, NetworkList } from "./network-list";
 import { connectionText, problemText, whenText } from "./texts";
 import { useNetworkState, type Ended } from "./use-network-state";
@@ -82,7 +82,7 @@ export function NetworkDiagram({
   const live = connected && ended === null && !state.stale;
   const context: DetailsContext = { networkKey, state, tabs, canReadLog, onOpen: setOpen };
   const nothingRead = state.readAt === null;
-  const empty = !nothingRead && state.tasks.length === 0 && state.services.length === 0;
+  const empty = isEmpty(state);
 
   return (
     <Tabs value={view} onValueChange={(next) => setView(next as NetworkView)} className="space-y-4">
@@ -194,7 +194,8 @@ function Notes({ state, connected }: { state: NetworkState; connected: boolean }
   } else if (state.problem) {
     notes.push({ id: "part", warn: true, text: `${t(`${K}.partUnread`)} ${problemText(state.problem, t)}` });
   }
-  const away = state.nodes.filter((node) => !node.connected);
+  // A CloudNet that does not answer is what makes the state stale, where no other one does.
+  const away = state.nodes.filter((node) => !node.connected || (!state.stale && node.cloudnetAlive === false));
   if (away.length > 0) {
     notes.push({
       id: "away",

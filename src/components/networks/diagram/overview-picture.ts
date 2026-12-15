@@ -1,7 +1,7 @@
 import { Graph, layout, type EdgeLabel, type GraphLabel, type NodeLabel, type OrderConstraint } from "@dagrejs/dagre";
 import type { Overview, OverviewMachine } from "./overview";
-import { curveRight, type LineLook, type Picture, type PictureBox, type Tone } from "./picture";
-import { localLine, machineLine, networkLine } from "./overview-texts";
+import { curveRight, type LineLook, type Picture, type PictureBox } from "./picture";
+import { CONNECTION_TONES, localLine, machineLine, networkLine } from "./overview-texts";
 import type { Words } from "./texts";
 
 /**
@@ -15,13 +15,6 @@ const K = "networkDiagram.overview";
 const PANEL = { width: 170, height: 60 };
 const NETWORK = { width: 210, height: 60 };
 const MACHINE = { width: 250, height: 60 };
-
-const TONES: Record<OverviewMachine["connection"], Tone> = {
-  connected: "running",
-  unserved: "inRound",
-  away: "away",
-  waiting: "starting",
-};
 
 type Part = Omit<PictureBox, "x" | "y">;
 type Link = { from: string; to: string; look: LineLook; ranks: 1 | 2 };
@@ -42,7 +35,7 @@ export function overviewPicture(overview: Overview, words: Words): Picture {
     ...MACHINE,
     title: machine.name,
     lines: [machineLine(machine, words)],
-    tone: TONES[machine.connection],
+    tone: CONNECTION_TONES[machine.connection],
     old: machine.connection === "away",
     marks: machine.forced ? [t("networkDiagram.local")] : [],
   });

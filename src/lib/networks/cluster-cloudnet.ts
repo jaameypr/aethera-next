@@ -78,20 +78,31 @@ export async function clusterSeenBy(nodeId: string): Promise<SeenNode[]> {
   });
 }
 
+/** When each node last wrote something of itself, as one look at the cluster says it: by its CloudNet id. */
+export type LastWords = ReadonlyMap<string, number | null>;
+
+export const lastWordsOf = (seen: readonly SeenNode[]): LastWords => new Map(seen.map((one) => [one.cloudnetId, one.snapshotAt]));
+
+/**
+ * Those of `now` that wrote nothing since `before`. Where the line between
+ * two is cut without a word, both go on calling the other READY for minutes.
+ * Each node sends the others a new snapshot of itself every second, so one
+ * that stays the same between two looks is an old one. Only that it moves
+ * counts, as the clocks of two machines may differ. How much time there has
+ * to be between the looks: LIVE.
+ */
+export function silentSince(before: LastWords, now: readonly SeenNode[]): SeenNode[] {
+  return now.filter((one) => one.ready && !one.self && one.snapshotAt !== null && one.snapshotAt === before.get(one.cloudnetId));
+}
+
 /** How long each look at the others' last words waits, and how many there are after the first. An object, so a test can make it short. */
 export const LIVE = { waitMs: 1_000, looks: 8 };
 
-/**
- * The same, but `ready` only for a node that is heard from: where the line
- * between two is cut without a word, both go on calling the other READY for
- * minutes. Each node sends the others a new snapshot of itself every second,
- * so one that stays the same between two looks is an old one. Only that it
- * moves counts, as the clocks of two machines may differ.
- */
+/** The same, but `ready` only for a node that is heard from (silentSince). */
 export async function clusterLiveAt(nodeId: string): Promise<SeenNode[]> {
   let now = await clusterSeenBy(nodeId);
-  const first = new Map(now.map((one) => [one.cloudnetId, one.snapshotAt]));
-  const silent = () => now.filter((one) => one.ready && !one.self && one.snapshotAt !== null && one.snapshotAt === first.get(one.cloudnetId));
+  const first = lastWordsOf(now);
+  const silent = () => silentSince(first, now);
   for (let look = 0; look < LIVE.looks && silent().length > 0; look++) {
     await new Promise((resolve) => setTimeout(resolve, LIVE.waitMs));
     now = await clusterSeenBy(nodeId);

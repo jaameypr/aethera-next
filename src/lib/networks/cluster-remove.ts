@@ -59,6 +59,10 @@ function servicesOn(state: NetworkState, node: ClusterNode): LeavingService[] {
     .map((s) => ({ name: s.name, static: s.static, stopped: s.phase === "stopped" }));
 }
 
+/** Nothing runs on the node any more, as CloudNet lists it now: what is only still known of one that has ended itself (`old`) is not waited for. */
+const isEmptied = (state: NetworkState, node: ClusterNode) =>
+  servicesOn({ ...state, services: state.services.filter((s) => !s.old) }, node).every((s) => s.stopped);
+
 const isKnown = (state: NetworkState) => !state.stale && state.problem === null && state.readAt !== null;
 
 function nodeIn(nodes: ClusterNode[], nodeId: string): ClusterNode {
@@ -151,7 +155,7 @@ async function drained(networkId: string, nodes: ClusterNode[], node: ClusterNod
     }
     const state = await getNetworkState(networkId);
     // Only a list read since then says that nothing is left.
-    if (isKnown(state) && state.readAt! >= since && servicesOn(state, node).every((s) => s.stopped)) return true;
+    if (isKnown(state) && state.readAt! >= since && isEmptied(state, node)) return true;
     await pause();
   }
 }

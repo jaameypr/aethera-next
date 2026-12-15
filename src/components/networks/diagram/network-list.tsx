@@ -5,7 +5,7 @@ import { useLocale } from "@/context/locale-context";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
 import type { NetworkState } from "@/lib/networks/state-types";
-import { isOld, machineSubject, machinesOf, nodeOf, playersByWay, playersOnline, serviceSubject, taskSubject, tasksOf, type TaskView } from "./model";
+import { isAway, isOld, machineSubject, machinesOf, nodeOf, playersByWay, playersOnline, serviceSubject, taskSubject, tasksOf, type TaskView } from "./model";
 import type { Tone } from "./picture";
 import { connectionText, countText, fillText, loadText, phaseText, servicesText, taskText, toneOf, type Words } from "./texts";
 
@@ -92,11 +92,11 @@ export function NetworkList({ state, onOpen }: { state: NetworkState; onOpen: (i
         <ul className={ROWS}>
           {machines.map((machine) => {
             const { node } = machine;
-            const away = node?.connected === false;
+            const away = node !== null && isAway(node);
             const load = node ? loadText(node, words) : null;
             return (
               <li key={machine.id} className={ROW}>
-                <Dot tone={node?.connected ? "running" : "away"} />
+                <Dot tone={node && !away ? "running" : "away"} />
                 <Name id={machineSubject(machine.id)} onOpen={onOpen}>
                   {machine.name}
                 </Name>
@@ -158,15 +158,15 @@ function taskRows(task: TaskView, through: string[], state: NetworkState, words:
             const node = nodeOf(service, state);
             const fill = fillText(service);
             return (
-              <li key={service.name} className={cn(ROW, isOld(service, state) && "text-muted-foreground")}>
-                <Dot tone={node?.connected === false ? "away" : toneOf(service)} />
+              <li key={service.name} className={cn(ROW, (service.letGo || isOld(service, state)) && "text-muted-foreground")}>
+                <Dot tone={service.old || (node && isAway(node)) ? "away" : toneOf(service)} />
                 <Name id={serviceSubject(service.name)} onOpen={onOpen}>
                   {service.name}
                 </Name>
                 <span className="text-muted-foreground">{phaseText(service, state, t)}</span>
                 {fill && <span className="tabular-nums">{t(`${K}.playersFill`, { fill })}</span>}
                 <span className="text-muted-foreground sm:ml-auto">
-                  {node === null ? service.cloudnetNode : node.connected ? node.name : `${node.name}, ${connectionText(node, words)}`}
+                  {node === null ? service.cloudnetNode : isAway(node) ? `${node.name}, ${connectionText(node, words)}` : node.name}
                 </span>
               </li>
             );

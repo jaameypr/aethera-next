@@ -8,6 +8,7 @@ import { stateFor } from "./network-state-view";
 import { nextNumber, numberOf } from "./service-names";
 import { listServiceRecords, serviceRecord, unlistedOf, type NetworkServiceRecord } from "./service-memory";
 import { stoppingOf } from "./service-stops";
+import { isAway, isOld } from "./state-facts";
 import type { ServiceAnswer, ServiceView, ServicesAnswer, StateFacts } from "./service-types";
 import type { NetworkServiceState, NetworkState, NetworkTaskState } from "./state-types";
 
@@ -64,6 +65,7 @@ function listed(s: NetworkServiceState, { networkId, state, nodes, tasks }: Look
     kind: s.kind,
     static: s.static,
     listed: true,
+    old: isOld(s, state),
     uniqueId: s.uniqueId,
     phase: s.phase,
     node: (s.nodeId !== null && nodes.get(s.nodeId)) || null,
@@ -102,6 +104,7 @@ function remembered(r: NetworkServiceRecord, { state, nodes, tasks }: Look, next
     kind: task?.kind ?? null,
     static: true,
     listed: false,
+    old: state.stale || state.nodes.some((node) => node.id === r.nodeId && isAway(node)),
     uniqueId: null,
     phase: state.readAt === null ? null : "stopped",
     node: (r.nodeId !== null && nodes.get(r.nodeId)) || null,

@@ -349,9 +349,13 @@ describe.skipIf(!ENABLED)("two nodes of one network, and one of another", () => 
       ok(exec(B.name, `iptables ${how} INPUT -i aethera0 -j DROP && iptables ${how} OUTPUT -o aethera0 -j DROP`), "iptables");
     const ready = async () =>
       Promise.all([A, B].map(async (m) => (await seen.clusterSeenBy(ids[m.name])).filter((one) => one.ready && !one.self).length));
+    // What the overview says of the one that the other does not hear from.
+    const heard = async () => (await states.getNetworkState(net.id)).nodes.every((n) => n.cloudnetAlive === true);
+    await until("the state hears from both", heard, MINUTE);
     cut("-I");
     const since = Date.now();
     await until("the tab says apart", async () => (await shown()).nodes.every((n) => n.link === "apart"), MINUTE);
+    await until("the state says so of one", async () => !(await heard()), MINUTE);
     console.log(`--- apart after ${(Date.now() - since) / 1000} s, while CloudNet's own READY of the other is ${await ready()}`);
     // Two minutes, and until each CloudNet has noticed: before that they would go on as if nothing had been.
     await until("two minutes", () => Date.now() - since > 2 * MINUTE, 3 * MINUTE);
@@ -375,6 +379,7 @@ describe.skipIf(!ENABLED)("two nodes of one network, and one of another", () => 
     expect(startedAt(restarts.name)).not.toBe(before[1]);
     expect(await shown()).toMatchObject({ split: null });
     expect((await shown()).nodes.map((n) => n.link)).toEqual(["connected", "connected"]);
+    await until("the state hears from both again", heard, MINUTE);
     // One head, and both name it.
     const heads = await Promise.all([A, B].map(async (m) => (await seen.clusterSeenBy(ids[m.name])).filter((one) => one.head).map((one) => one.cloudnetId)));
     expect(heads).toEqual(Array(2).fill([await client.cloudnetIdentity(ids[stays.name])]));

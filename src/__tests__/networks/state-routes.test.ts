@@ -258,9 +258,10 @@ describe("getNetworksOverview", () => {
       id: f.id,
       key: f.key,
       name: "Lobby net",
-      // As the proxy counts them.
-      players: 2,
-      nodes: [{ id: node, name: "vm-a", connected: true, disconnectedSince: null, local: false, services: 2 }],
+      // As many as the network's own pages say.
+      players: 1,
+      old: false,
+      nodes: [{ id: node, name: "vm-a", connected: true, disconnectedSince: null, cloudnetAlive: true, local: false, services: 2, old: false }],
     });
     expect(of(other.id)).toMatchObject({
       players: null,
@@ -269,6 +270,23 @@ describe("getNetworksOverview", () => {
     for (const hidden of ["Steve", "Lobby-1", "Proxy", "45123", ...HIDDEN]) expect(JSON.stringify(overview)).not.toContain(hidden);
     // It asks no node.
     expect(cluster.now.asked.length).toBe(asked);
+  });
+
+  it("says which of its numbers are only the last that were known", async () => {
+    await states.getNetworkState(f.id);
+    const first = async () => (await states.getNetworksOverview())[0];
+    // The runner went since the state was read.
+    cluster.now.online.delete(node);
+    expect(await first()).toMatchObject({ old: false, nodes: [{ connected: false, services: 2, old: true }] });
+    globalThis.aetheraNetworkStates!.get(f.id)!.readAt = 0;
+    await states.getNetworkState(f.id);
+    expect(await first()).toMatchObject({ old: true, players: 1, nodes: [{ connected: false, services: 2, old: true }] });
+    // The runner is back, its CloudNet is not.
+    cluster.now.online.add(node);
+    cluster.now.down.add(node);
+    globalThis.aetheraNetworkStates!.get(f.id)!.readAt = 0;
+    await states.getNetworkState(f.id);
+    expect(await first()).toMatchObject({ old: true, nodes: [{ connected: true, cloudnetAlive: false, services: 2, old: true }] });
   });
 
   it("leaves out a revoked node", async () => {

@@ -437,6 +437,19 @@ describe("removing a node", () => {
     expect(c.wireguard!.address.endsWith(".3")).toBe(true);
   });
 
+  it("does not wait for what is only still known of it, once its CloudNet has ended itself", async () => {
+    const [, b] = await cluster("vm-a", "vm-b");
+    b.services = [{ task: "Lobby" }];
+    const job = await leave(b, true, async () => {
+      await draining();
+      world.now.emptied(b);
+      // The state is read again, over the one that had its service.
+      globalThis.aetheraNetworkStates!.get(f.id)!.readAt = 0;
+      expect((await states.getNetworkState(f.id)).services).toMatchObject([{ name: "Lobby-1", old: true }]);
+    });
+    expect(job).toMatchObject({ state: "done", errorNodes: [] });
+  }, 10_000);
+
   it("stops waiting when a person says so", async () => {
     const [, b] = await cluster("vm-a", "vm-b");
     b.services = [{ task: "Lobby" }];

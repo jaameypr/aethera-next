@@ -137,7 +137,6 @@ export function ServiceFrame({
   }
 
   const Icon = service.kind === "proxy" ? Waypoints : Server;
-  const nodeAway = service.node !== null && !service.node.connected;
   return (
     <ServiceContext.Provider value={context}>
       <div className="space-y-5">
@@ -150,7 +149,7 @@ export function ServiceFrame({
             <div className="min-w-0 space-y-1">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="min-w-0 break-all text-xl font-semibold tracking-tight">{service.name}</h2>
-                <PhaseBadge service={service} stale={stale} />
+                <PhaseBadge service={service} stale={stale || service.old} />
                 <Badge variant="outline">{t(service.static ? "networkServices.static" : "networkServices.rotating")}</Badge>
               </div>
               <ServiceFacts service={service} />
@@ -159,16 +158,16 @@ export function ServiceFrame({
           </div>
           {permissions.includes("network.services") && (
             <div className="space-y-2 lg:max-w-sm lg:shrink-0">
-              <ServiceActions networkKey={networkKey} service={service} disabled={stale || nodeAway} onChanged={refresh} />
+              <ServiceActions networkKey={networkKey} service={service} disabled={stale || service.old} onChanged={refresh} />
               <ServiceActionsNote service={service} />
             </div>
           )}
         </div>
 
         <StateNotice stale={data.stale} problem={data.problem} failed={failed} />
-        {nodeAway && !stale && (
+        {service.old && !stale && service.node && (
           <p role="status" className="text-sm text-warning">
-            {t("networkServices.nodeAway", { node: service.node?.name ?? "" })}
+            {t(service.node.connected ? "networkServices.nodeSilent" : "networkServices.nodeAway", { node: service.node.name })}
           </p>
         )}
         {!service.listed && data.readAt !== null && (

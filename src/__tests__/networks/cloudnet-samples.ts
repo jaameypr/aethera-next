@@ -119,14 +119,15 @@ export function saidTask(name: string, over: Obj = {}): Obj {
   };
 }
 
-export function saidNode(uniqueId: string, o: { self?: boolean; drain?: boolean; away?: boolean } = {}): Obj {
+/** `at`: when it wrote its snapshot, which a running one does every second. `away`: as the others say it of one whose process has ended. */
+export function saidNode(uniqueId: string, o: { self?: boolean; drain?: boolean; away?: boolean; at?: number } = {}): Obj {
   const node = { uniqueId, listeners: [{ host: "10.99.0.1", port: 1410 }], properties: { key: SECRET } };
   return {
     node,
-    state: o.away ? "DISCONNECTED" : "READY",
+    state: o.away ? "UNAVAILABLE" : "READY",
     head: o.self ?? false,
     local: o.self ?? false,
-    nodeInfoSnapshot: o.away ? null : { drain: o.drain ?? false, node, currentServicesCount: 3, modules: [], properties: {} },
+    nodeInfoSnapshot: o.away ? null : { creationTime: o.at ?? Date.now(), drain: o.drain ?? false, node, currentServicesCount: 3, modules: [], properties: {} },
   };
 }
 
