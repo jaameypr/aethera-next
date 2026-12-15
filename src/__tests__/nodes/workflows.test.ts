@@ -453,6 +453,26 @@ describe("a release of the CloudNet runner", () => {
     }
   });
 
+  it("keeps the fetched executables out of both images: their folder is not in the build context", () => {
+    // `COPY . .` would take them, and Next's trace of the project folder would
+    // put them (about 300 MB) into the panel's image.
+    const fetched = steps(read(".github/workflows/release.yml"))
+      .filter((s) => s.includes("uses: actions/download-artifact"))
+      .map((s) => /\n\s+path: (\S+)(?=\n|$)/.exec(s)?.[1] ?? "(the project folder)");
+    expect(fetched).toContain("dist/release");
+    for (const at of fetched) expect(at).toMatch(/^dist\//);
+    const ignored = read(".dockerignore").split("\n");
+    expect(ignored).toContain("dist");
+    expect(ignored.filter((line) => line.startsWith("!") && line.includes("dist"))).toEqual([]);
+    // Neither image takes anything of it from the context: what they need of
+    // dist, their own build stage makes.
+    for (const file of ["Dockerfile", "Dockerfile.runner"]) {
+      const copies = read(file).split("\n").filter((line) => /^(COPY|ADD) /.test(line) && !line.includes("--from="));
+      expect(copies.length, file).toBeGreaterThan(0);
+      for (const line of copies) expect(line, file).not.toMatch(/\bdist\b/);
+    }
+  });
+
   it("pins the panel image: it takes the pin as a build argument and keeps it in its environment", () => {
     const dockerfile = read("Dockerfile");
     const final = dockerfile.slice(dockerfile.lastIndexOf("\nFROM "));
