@@ -302,7 +302,6 @@ describe("every part of the panel", () => {
     expect(streaming.filter((file) => !told.includes(file))).toEqual([
       // A runner has no account: its stream ends with its own session.
       "app/api/runner/channel/route.ts",
-      "lib/api/sse.ts",
       // A network's streams look at their right again themselves (check), and say why they end.
       "lib/networks/guarded-stream.ts",
     ]);
