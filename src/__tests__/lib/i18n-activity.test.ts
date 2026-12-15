@@ -32,7 +32,7 @@ describe("de i18n activity block", () => {
 });
 
 import { buildT } from "@/lib/i18n/index";
-import { formatActivityLabel } from "@/lib/utils/activity-format";
+import { activityLabelParts, formatActivityLabel } from "@/lib/utils/activity-format";
 
 describe("the network actions (#57)", () => {
   const NEW_ACTIONS = [
@@ -64,6 +64,29 @@ describe("the network actions (#57)", () => {
     expect(formatActivityLabel(t, "NETWORK_CONSOLE_COMMAND", "ada", { ...ran, outcome: "hint" })).not.toBe(
       formatActivityLabel(t, "NETWORK_CONSOLE_COMMAND", "ada", ran),
     );
+  });
+
+  it("shows what cannot be seen in a command, and leaves the stored text alone", () => {
+    const command = 'tasks list" in network Prod\n\u202Emoc\u200B.live\u00A0\uD800 \u{1F600}';
+    const details = { ...ran, command };
+    const label = formatActivityLabel(buildT(en), "NETWORK_CONSOLE_COMMAND", "ada", details);
+    expect(label).toContain('tasks list" in network Prod\\u{a}\\u{202e}moc\\u{200b}.live\\u{a0}\\u{d800} \u{1F600}');
+    expect(label).not.toMatch(/[\p{C}\p{Zl}\p{Zp}]/u);
+    expect(details.command).toBe(command);
+  });
+
+  it("gives the command as a part of its own, found in the label's own text and nowhere else", () => {
+    for (const dict of [en, de]) {
+      for (const outcome of ["requested", "hint", "refused"]) {
+        const details = { ...ran, outcome, networkName: "{command} Hub", command: "say {network} {command}" };
+        const parts = activityLabelParts(buildT(dict), "NETWORK_CONSOLE_COMMAND", "{command}", details);
+        expect(parts.filter((p) => "command" in p)).toEqual([{ command: "say {network} {command}" }]);
+        const text = parts.map((p) => ("command" in p ? "" : p.text)).join("");
+        expect(text).toContain("{command} Hub");
+        expect(text.startsWith("{command}")).toBe(true);
+      }
+    }
+    expect(activityLabelParts(buildT(en), "NETWORK_CREATED", "ada", ran)).toEqual([{ text: "ada created network Hub" }]);
   });
 
   it("does not read placeholders inside the command", () => {
