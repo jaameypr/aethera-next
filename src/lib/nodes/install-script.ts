@@ -54,6 +54,11 @@ const TEMPLATE = `#!/bin/sh
 #   --server-hardening  the default; with --update: turn it on for a runner
 #                       installed without it (refused while a server's
 #                       container has ENABLE_AUTOPAUSE)
+#   --pids-limit <n>    how many processes and threads a hardened server's
+#                       container may have, 256 to 4194304 (default 4096; see
+#                       AETHERA_SERVER_PIDS_LIMIT). A value outside that range
+#                       is not used and the default stays, with a warning.
+#                       Kept across --update
 #   --routing-subnet <range>
 #                       the IPv4 range, /16 to /22, that the networks of servers
 #                       reached by hostname are cut from (default 10.213.0.0/16);
@@ -105,12 +110,14 @@ ASSUME_YES=
 ALLOWED_IMAGES=
 SERVER_HARDENING=
 ROUTING_SUBNET=
+PIDS_LIMIT=
 MODE=install
 PURGE=
 INSTALL_OPTION=
 FIREWALL=
 SSH_PORTS=
 
+warn() { printf '[aethera] %s\\n' "$*" >&2; }
 say() { printf '[aethera] %s\\n' "$*"; }
 fail() {
   printf '[aethera] %s\\n' "$*" >&2
@@ -358,6 +365,7 @@ while [ $# -gt 0 ]; do
       case "$1" in --server-hardening) SERVER_HARDENING=on ;; *) SERVER_HARDENING=off ;; esac
       shift
       ;;
+    --pids-limit) need_value "$@"; PIDS_LIMIT=$2; INSTALL_OPTION=$1; shift 2 ;;
     --routing-subnet) need_value "$@"; ROUTING_SUBNET=$2; INSTALL_OPTION=$1; shift 2 ;;
     --yes | -y) ASSUME_YES=1; shift ;;
     --update) [ "$MODE" = install ] || fail "Give one of --update, --uninstall and --firewall-off"; MODE=update; shift ;;
@@ -431,6 +439,17 @@ esac
 if [ -n "$ALLOWED_IMAGES" ]; then
   printf '%s' "$ALLOWED_IMAGES" | grep -Eq '^[a-z0-9][a-z0-9._:/-]*(,[a-z0-9][a-z0-9._:/-]*)*$' ||
     fail "--allowed-images takes image repositories separated by commas, such as ghcr.io/me/mc: $ALLOWED_IMAGES"
+fi
+
+# Checked as the runner reads AETHERA_SERVER_PIDS_LIMIT: a whole number from
+# 256 to 4194304; anything else is not used (the default stays), and said.
+if [ -n "$PIDS_LIMIT" ]; then
+  if printf '%s' "$PIDS_LIMIT" | grep -Eq '^[0-9]{1,7}$' && [ "$PIDS_LIMIT" -ge 256 ] && [ "$PIDS_LIMIT" -le 4194304 ]; then
+    :
+  else
+    warn "--pids-limit $PIDS_LIMIT is not a whole number from 256 to 4194304: the default, 4096, is used."
+    PIDS_LIMIT=
+  fi
 fi
 
 if [ -n "$ROUTING_SUBNET" ]; then
@@ -534,6 +553,9 @@ if [ "$SERVER_HARDENING" = off ]; then
   set -- "$@" -e AETHERA_SERVER_HARDENING=false
 else
   set -- "$@" -e AETHERA_SERVER_HARDENING=true
+fi
+if [ -n "$PIDS_LIMIT" ]; then
+  set -- "$@" -e "AETHERA_SERVER_PIDS_LIMIT=$PIDS_LIMIT"
 fi
 if [ -n "$ROUTING_SUBNET" ]; then
   set -- "$@" -e "AETHERA_ROUTING_SUBNET=$ROUTING_SUBNET"
