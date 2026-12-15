@@ -574,7 +574,10 @@ describe("createProjectAction", () => {
     await expectRefused(() => create(LIMITED, "second"), { refusal: "PROJECT_LIMIT", limit: 1 });
   });
 
-  it("keeps to the limit when another create counted the projects at the same time", async () => {
+  it.each([
+    ["before it", -1000],
+    ["after it, but saved first", 1000],
+  ])("keeps to the limit when another create counted the projects at the same time, dated %s", async (_when, offset) => {
     // The other create counted none too, and saved its project first.
     const restore = meanwhile(ProjectModel, "create", () =>
       ProjectModel.collection.insertOne({
@@ -582,7 +585,7 @@ describe("createProjectAction", () => {
         key: "parallel",
         owner: new mongoose.Types.ObjectId(LIMITED),
         members: [],
-        createdAt: new Date(Date.now() - 1000),
+        createdAt: new Date(Date.now() + offset),
         updatedAt: new Date(),
       }),
     );

@@ -451,6 +451,35 @@ describe("the grants of what someone created are no rank", () => {
   });
 });
 
+describe("what the admin pages offer", () => {
+  const offer = async (actor: string) => {
+    const { adminOffer } = await import("@/lib/services/grant-limits");
+    const { selfId, users, givableRoles, roles } = await adminOffer(actor);
+    const named = Object.fromEntries(Object.entries(roleIds).map(([name, id]) => [id, name]));
+    return { selfId, users: new Set(users), givableRoles: givableRoles.sort(), roles: roles.map((id) => named[id]).sort() };
+  };
+
+  it("is, to an administrator, who and what they hold no less than", async () => {
+    const { selfId, users, givableRoles, roles } = await offer(ADMINISTRATOR);
+
+    expect(selfId).toBe(ADMINISTRATOR);
+    expect(users).toEqual(
+      new Set([ADMINISTRATOR, USER_MANAGER, ROLE_MANAGER, PLAIN, CAPPED, LIMIT_MANAGER, LIMITED_USER, STARRED, CREATOR_USER]),
+    );
+    expect(givableRoles).toEqual(["administrator", "no-system", "shared", "user"]);
+    // "shared" is theirs to give, not to change: a superadmin holds it.
+    expect(roles).toEqual(["administrator", "no-system", "user"]);
+  });
+
+  it("is everyone and every role to a superadmin", async () => {
+    const { users, givableRoles, roles } = await offer(SUPER);
+
+    expect(users.size).toBe(await UserModel.countDocuments());
+    expect(givableRoles).toEqual(Object.keys(roleIds).sort());
+    expect(roles).toEqual(Object.keys(roleIds).sort());
+  });
+});
+
 describe("a change goes through only to what was checked", () => {
   it("refuses disabling someone made superadmin between the check and the write", async () => {
     await as(ADMINISTRATOR);

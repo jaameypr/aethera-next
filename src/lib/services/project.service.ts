@@ -213,18 +213,13 @@ export async function createProject(data: {
     members: [],
   });
 
-  // Creates at once all counted the projects before any of them: of the
-  // owner's projects, the first `limit` stay, a later one goes again.
-  if (limit !== null) {
-    const first = await ProjectModel.find({ owner: data.owner })
-      .sort({ createdAt: 1, _id: 1 })
-      .limit(limit)
-      .select("_id")
-      .lean();
-    if (!first.some((p) => String(p._id) === String(project._id))) {
-      await ProjectModel.deleteOne({ _id: project._id });
-      throw projectLimit(limit);
-    }
+  // Creates at once all counted the projects before any of them: counted
+  // again with this one saved, the last of them finds one too many, whatever
+  // their order. It goes again (two that see each other both do: never one
+  // too many, and trying again works).
+  if (limit !== null && (await ProjectModel.countDocuments({ owner: data.owner })) > limit) {
+    await ProjectModel.deleteOne({ _id: project._id });
+    throw projectLimit(limit);
   }
 
   // --- Auto-Permissions für den Ersteller ---

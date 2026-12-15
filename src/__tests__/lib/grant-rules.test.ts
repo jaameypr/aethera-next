@@ -62,6 +62,13 @@ describe("a wildcard", () => {
     expect(gainsNotHeld(narrowed, NOTHING, own(allow("project.*")))).not.toHaveLength(0);
   });
 
+  it("is not held by who is limited themselves in something under it", () => {
+    const limited = own(allow("project.*"), allow("project.create", 2));
+    expect(gainsNotHeld(limited, NOTHING, own(allow("project.*"))).map((g) => g.name)).toEqual(["project.create"]);
+    expect(gainsNotHeld(limited, NOTHING, own(allow("project.*"), allow("project.create", 2)))).toHaveLength(0);
+    expect(gainsNotHeld(own(allow("*"), allow("project.create", 2)), NOTHING, own(allow("*")))).not.toHaveLength(0);
+  });
+
   it("is not held by who has \"*\" denied", () => {
     const starred = own(allow("admin.users"), allow("project.*"), deny("*"));
     expect(gainsNotHeld(starred, NOTHING, own(allow("project.*")))).not.toHaveLength(0);

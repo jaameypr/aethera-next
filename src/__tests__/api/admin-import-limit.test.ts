@@ -43,6 +43,10 @@ vi.mock("@/lib/db/models/user", () => ({
   },
 }));
 vi.mock("@/lib/db/models/role", () => ({ RoleModel: { find: () => ({ lean: async () => [] }) } }));
+// What the panel offers is grant-limits' to work out (see admin-grant-limits.test).
+vi.mock("@/lib/services/grant-limits", () => ({
+  adminOffer: async () => ({ selfId: SESSION.userId, users: [], givableRoles: [], roles: [] }),
+}));
 vi.mock("@/components/admin/users-panel", () => ({ AdminUsersPanel: () => null }));
 
 beforeEach(() => {

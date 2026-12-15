@@ -26,7 +26,7 @@ vi.mock("@/lib/db/models/user", () => ({
   UserModel: { findById: () => ({ select: () => ({ lean: async () => null }) }) },
 }));
 vi.mock("@/lib/db/models/role", () => ({ RoleModel: { find: () => ({ lean: async () => [] }) } }));
-// What the panels offer is grant-limits' to work out (tested with it).
+// What the panels offer is grant-limits' to work out (see admin-grant-limits.test).
 vi.mock("@/lib/services/grant-limits", () => ({
   adminOffer: async () => ({ selfId: "u1", users: [], givableRoles: [], roles: [] }),
 }));

@@ -88,10 +88,14 @@ export interface Gain {
   limit: number | null;
 }
 
-/** What `after` allows that `before` did not, or with a looser limit. A denial taken away is a gain. */
-export function gainsOf(before: Held, after: Held): Gain[] {
+/**
+ * What `after` allows that `before` did not, or with a looser limit. A denial
+ * taken away is a gain. `asker`'s names are asked about too: what a wildcard
+ * gives under a name the asker has an entry for (a limit of theirs, say).
+ */
+export function gainsOf(before: Held, after: Held, asker: Held = NOTHING): Gain[] {
   const gains: Gain[] = [];
-  for (const probe of probes(before, after)) {
+  for (const probe of probes(before, after, asker)) {
     const now = decide(after, probe.name);
     if (!now?.allow) continue;
     const was = decide(before, probe.name);
@@ -122,7 +126,7 @@ export function holdsGain(actor: Held, gain: Gain): boolean {
 
 /** The gains of a change that `actor` does not hold in full (none: they may make it). */
 export function gainsNotHeld(actor: Held, before: Held, after: Held): Gain[] {
-  return gainsOf(before, after).filter((g) => !holdsGain(actor, g));
+  return gainsOf(before, after, actor).filter((g) => !holdsGain(actor, g));
 }
 
 /**
