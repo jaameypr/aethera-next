@@ -41,6 +41,7 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   SERVER_VERSION_UPDATED: { Icon: ArrowUpCircle, className: "text-info" },
   SERVER_STARTED_BY_NODE: { Icon: Play, className: "text-brand" },
   SERVER_HALTED_BY_NODE: { Icon: AlertTriangle, className: "text-destructive" },
+  SERVER_RESTART_DROPPED: { Icon: RotateCw, className: "text-warning" },
   SERVER_MOVED: { Icon: ArrowRightLeft, className: "text-info" },
   SERVER_MOVE_SOURCE_DELETED: { Icon: Trash2, className: "text-muted-foreground" },
   SERVER_MOVE_MARKED_AGAIN: { Icon: ArrowRightLeft, className: "text-warning" },

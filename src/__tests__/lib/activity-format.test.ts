@@ -249,3 +249,23 @@ describe("formatActivityLabel for a CloudNet change whose outcome is not known",
     );
   });
 });
+
+describe("formatActivityLabel for a planned restart that was dropped", () => {
+  const tde = buildT(de);
+  const at = "2026-12-15T10:00:00.000Z";
+  it("says why: its time passed during maintenance, or while the panel was not running", () => {
+    const details = { serverId: "s1", serverName: "mc-1", at };
+    expect(formatActivityLabel(t, "SERVER_RESTART_DROPPED", "alice", { ...details, reason: "maintenance" })).toBe(
+      "The restart of server mc-1 that alice planned was dropped: its time passed while the panel was in maintenance",
+    );
+    expect(formatActivityLabel(t, "SERVER_RESTART_DROPPED", "alice", { ...details, reason: "panelStopped" })).toBe(
+      "The restart of server mc-1 that alice planned was dropped: its time passed while the panel was not running",
+    );
+    expect(formatActivityLabel(tde, "SERVER_RESTART_DROPPED", "alice", { ...details, reason: "maintenance" })).toBe(
+      "Der von alice geplante Neustart von Server mc-1 wurde verworfen: Seine Zeit ist verstrichen, während das Panel in Wartung war",
+    );
+    expect(formatActivityLabel(tde, "SERVER_RESTART_DROPPED", "alice", { ...details, reason: "panelStopped" })).toBe(
+      "Der von alice geplante Neustart von Server mc-1 wurde verworfen: Seine Zeit ist verstrichen, während das Panel nicht lief",
+    );
+  });
+});

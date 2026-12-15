@@ -2247,6 +2247,11 @@ export const en = {
       SERVER_VERSION_UPDATED: "{actor} updated server {server} from {from} to {to}",
       SERVER_STARTED_BY_NODE: "Node {node} started server {server} after it booted",
       SERVER_HALTED_BY_NODE: "Node {node} stopped server {server}: it crashed {count} times in a row",
+      SERVER_RESTART_DROPPED: "The restart of server {server} that {actor} planned was dropped",
+      SERVER_RESTART_DROPPED_MAINTENANCE:
+        "The restart of server {server} that {actor} planned was dropped: its time passed while the panel was in maintenance",
+      SERVER_RESTART_DROPPED_PANEL_STOPPED:
+        "The restart of server {server} that {actor} planned was dropped: its time passed while the panel was not running",
       BACKUP_CREATED: "{actor} created a backup of {server}",
       BACKUP_RESTORED: "{actor} restored a backup of {server}",
       BACKUP_DELETED: "{actor} deleted a backup of {server}",
@@ -2368,6 +2373,7 @@ export const en = {
         SERVER_VERSION_UPDATED: "Version updated",
         SERVER_STARTED_BY_NODE: "Started by a node",
         SERVER_HALTED_BY_NODE: "Stopped by a node",
+        SERVER_RESTART_DROPPED: "Planned restart dropped",
         BACKUP_CREATED: "Backup created",
         BACKUP_RESTORED: "Backup restored",
         BACKUP_DELETED: "Backup deleted",

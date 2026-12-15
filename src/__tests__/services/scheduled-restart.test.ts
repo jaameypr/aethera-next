@@ -99,6 +99,14 @@ async function seedServer(
 const storedPlan = async (serverId: string) =>
   (await ServerModel.findById(serverId).lean())?.scheduledRestart;
 
+/** What the project's activity says of the server's planned restarts that were dropped. */
+async function droppedInLog(serverId: string) {
+  const { ProjectLogModel } = await import("@/lib/db/models/project-log");
+  return (await ProjectLogModel.find({ action: "SERVER_RESTART_DROPPED", "details.serverId": serverId }).lean()).map(
+    (entry) => ({ projectKey: entry.projectKey, actor: String(entry.actor), details: entry.details }),
+  );
+}
+
 /** Takes the actor off the server: they may do nothing on it any more. */
 const removeActor = (serverId: string) =>
   ServerModel.updateOne({ _id: serverId }, { $set: { access: [] } });
@@ -543,6 +551,21 @@ describe("after the panel itself was restarted", () => {
     expect(mockRestart).not.toHaveBeenCalled();
     expect(await storedPlan(serverId)).toBeUndefined();
   });
+
+  it("says in the project's activity, in the planner's name, that the plan was dropped and why", async () => {
+    const at = new Date(Date.now() - 60 * MINUTE);
+    const serverId = await seedServer("running", { at });
+
+    await svc.armScheduledRestarts();
+
+    expect(await droppedInLog(serverId)).toEqual([
+      {
+        projectKey: "proj",
+        actor: ACTOR,
+        details: { serverId, serverName: "MC", at: at.toISOString(), reason: "panelStopped" },
+      },
+    ]);
+  });
 });
 
 describe("a plan whose time comes while the panel is in maintenance", () => {
@@ -642,6 +665,37 @@ describe("a plan whose time comes while the panel is in maintenance", () => {
     expect(mockSend).toHaveBeenCalledWith(serverId, "say The planned restart was cancelled.");
     expect(lookAgain).toHaveLength(0);
     info.mockRestore();
+  });
+
+  it("is said in the project's activity when it is dropped, in the planner's name, so an admin sees it", async () => {
+    const at = new Date(Date.now() - 6 * MINUTE);
+    const serverId = await seedServer("running", { at, announce: true });
+    await maintenance.setMaintenance({ reason: "move", by: null });
+    await svc.runScheduledRestart(serverId, at);
+    expect(await droppedInLog(serverId)).toEqual([]);
+
+    await maintenance.setMaintenance(null);
+    await nextLook();
+
+    expect(await droppedInLog(serverId)).toEqual([
+      {
+        projectKey: "proj",
+        actor: ACTOR,
+        details: { serverId, serverName: "MC", at: at.toISOString(), reason: "maintenance" },
+      },
+    ]);
+  });
+
+  it("is said in the activity once, not again by a later look", async () => {
+    const at = new Date(Date.now() - 6 * MINUTE);
+    const serverId = await seedServer("running", { at });
+    await maintenance.setMaintenance({ reason: "move", by: null });
+    await svc.runScheduledRestart(serverId, at);
+    await maintenance.setMaintenance(null);
+    await nextLook();
+    await svc.runScheduledRestart(serverId, at);
+
+    expect(await droppedInLog(serverId)).toHaveLength(1);
   });
 
   it("waits too while the panel cannot tell whether it is in maintenance", async () => {

@@ -10,6 +10,8 @@ export const PROJECT_LOG_ACTIONS = [
   "SERVER_STARTED_BY_NODE",
   /** A node stopped a server that kept crashing, without the panel. */
   "SERVER_HALTED_BY_NODE",
+  /** A planned restart whose time passed during maintenance or while the panel was not running (`reason`). */
+  "SERVER_RESTART_DROPPED",
   "BACKUP_CREATED",
   "BACKUP_RESTORED",
   "BACKUP_DELETED",
