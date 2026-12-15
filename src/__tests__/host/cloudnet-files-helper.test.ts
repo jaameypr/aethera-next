@@ -1,9 +1,10 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { link, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import net from "node:net";
 import path from "node:path";
 import { FilesClient } from "@/host/cloudnet/files/client";
+import { FOLDER_LIST_MAX } from "@/host/protocol/cloudnet-files";
 import { filesStand, gathered, pieces, type FilesStand } from "./cloudnet-files-stand";
 
 // The files helper of a CloudNet node: it does all work on the files of a
@@ -198,6 +199,47 @@ describe("who asks", () => {
   it("is told when the node has no such helper yet", async () => {
     const none = new FilesClient({ socketPath: process.platform === "win32" ? "\\\\.\\pipe\\aethera-none" : "/nonexistent/s" });
     await expect(none.list(S, [])).rejects.toMatchObject(refused("FILES_HELPER_MISSING"));
+  });
+});
+
+describe("the helper's answer", () => {
+  /** A helper a plugin has taken over: it answers every request with `line`. */
+  async function answering<T>(line: string, ask: (client: FilesClient) => Promise<T>): Promise<T> {
+    const name = `aethera-taken-${randomBytes(6).toString("hex")}`;
+    const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\${name}` : path.join(stand.root, "t");
+    const server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => socket.write(`${line}\n`));
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    try {
+      return await ask(new FilesClient({ socketPath }));
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+  const listed = (entries: string) => `{"ok":true,"entries":${entries},"truncated":false}`;
+
+  it("takes the largest list there is, its names as long as they go", async () => {
+    const name = (i: number) => `${String(i).padStart(4, "0")}${'"'.repeat(251)}`;
+    const entries = Array.from({ length: FOLDER_LIST_MAX }, (_, i) => ({ name: name(i), kind: "file", size: Number.MAX_SAFE_INTEGER, modifiedAt: 1_700_000_000_000 }));
+    const { entries: got } = await answering(listed(JSON.stringify(entries)), (c) => c.list(S, []));
+    expect(got).toHaveLength(FOLDER_LIST_MAX);
+  });
+
+  // Small on the wire, and many times that once it is parsed.
+  it.each([
+    ["lists in lists", `${"[".repeat(1_000_000)}${"]".repeat(1_000_000)}`],
+    ["empty lists", `[${"[],".repeat(800_000)}[]]`],
+    ["empty objects", `[${"{},".repeat(800_000)}{}]`],
+  ])("is not parsed when it is made of %s", async (_what, entries) => {
+    const parse = vi.spyOn(JSON, "parse");
+    try {
+      await expect(answering(listed(entries), (c) => c.list(S, []))).rejects.toMatchObject(refused("HELPER_UNREACHABLE"));
+      expect(parse.mock.calls.filter(([text]) => text.length > 100_000)).toEqual([]);
+    } finally {
+      parse.mockRestore();
+    }
   });
 });
 

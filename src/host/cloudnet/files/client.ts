@@ -1,8 +1,9 @@
 import net from "node:net";
 import { HostError, type HostErrorCode } from "../../errors";
 import { parseFolderList, type FolderList } from "../../protocol/cloudnet-files";
+import { fitsShape } from "../../protocol/json-shape";
 import { BodyFailed, ConnectionBroken, Incoming, sendBody, write } from "./frames";
-import { FILES_ANSWER_MAX, filesRequestLine, READ_TEXT_MAX, type FilesRequest } from "./request";
+import { FILES_ANSWER_MAX, FILES_ANSWER_SHAPE, filesRequestLine, READ_TEXT_MAX, type FilesRequest } from "./request";
 import type { Measured } from "./operations";
 import type { TarLimits } from "./tar";
 
@@ -133,7 +134,8 @@ export class FilesClient {
   private async answer(c: Connection, waitMs: number): Promise<Record<string, unknown>> {
     let value: unknown;
     try {
-      value = JSON.parse(await c.incoming.line(FILES_ANSWER_MAX, waitMs));
+      const line = await c.incoming.line(FILES_ANSWER_MAX, waitMs);
+      value = fitsShape(line, FILES_ANSWER_SHAPE) ? JSON.parse(line) : null;
     } catch (err) {
       throw unreachable(err instanceof ConnectionBroken ? err.message : "its answer is none");
     }

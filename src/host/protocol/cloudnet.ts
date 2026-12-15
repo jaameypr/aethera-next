@@ -343,8 +343,8 @@ export function templateFileProblem(path: unknown): string | null {
 export const TEMPLATE_UPLOAD_MAX_BYTES = 1024 * 1024 * 1024;
 /** A file of a template, or a template as a zip: the most that is fetched. */
 export const TEMPLATE_DOWNLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024;
-/** The list of all files of a template, as CloudNet's JSON: about 70 000 of them. */
-export const TEMPLATE_LIST_MAX_BYTES = 16 * 1024 * 1024;
+/** The list of all files of a template, as CloudNet's JSON: what the largest the panel shows takes (FILE_TREE_MAX_ENTRIES). */
+export const TEMPLATE_LIST_MAX_BYTES = 10 * 1024 * 1024;
 
 const TEMPLATE = "\\/api\\/v3\\/template\\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}\\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}\\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}";
 /** The endpoint `rest` of any template, and nothing below it. */
@@ -422,7 +422,8 @@ const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
  * hold more than the panel's pages need:
  * passwords in environment variables and Java options, players' addresses.
  * module-rest has no narrower ones, so the runner takes that out before they
- * leave the node (leftOutOf).
+ * leave the node (leftOutOf), and what plugins say that the panel does not
+ * read (KEPT_PROPERTIES).
  *
  * What a template holds is code the node runs: changing it is
  * network.templates. Its files themselves go as bytes, by orders of their
@@ -507,7 +508,15 @@ const LEFT_OUT: ReadonlyArray<readonly [RelayMethod, RegExp, ReadonlySet<string>
     new Set(["address", "listener", "xBoxId", "lastNetworkPlayerProxyInfo", "onlineProperties"]),
   ],
 ];
-/** Bytes of CloudNet's answer the runner reads before it takes fields out; what is left is RELAY_BODY_MAX at most. */
+/**
+ * In these answers, all that goes on of an object named `properties`: what a
+ * plugin has its service or a player say, in any size and shape. These are
+ * the names the panel reads, and they go on as single values only.
+ */
+export const KEPT_PROPERTIES: ReadonlySet<string> = new Set([
+  "isJavaProxy", "isPeProxy", "Online", "State", "Motd", "Extra", "Online-Count", "Max-Players",
+]);
+/** Bytes of CloudNet's answer the runner goes through to take fields out; what is left is RELAY_BODY_MAX at most. */
 export const RELAY_WHOLE_MAX = 16 * 1_048_576;
 
 /** The fields the runner takes out of the answer to this call; null: it goes as it is. */

@@ -1,6 +1,8 @@
 import { HostError } from "../errors";
+import { JsonCut, TooLarge } from "./json-cut";
 import { followLines, type Following } from "./live-log";
 import {
+  KEPT_PROPERTIES,
   leftOutOf,
   RELAY_BODY_MAX,
   RELAY_METHODS,
@@ -34,7 +36,11 @@ import {
  *   path at CloudNet's own address.
  * - An answer of more than RELAY_BODY_MAX bytes is not read: TOO_LARGE. One
  *   with fields the panel is not given (leftOutOf) is read up to
- *   RELAY_WHOLE_MAX, and goes on without them if that is small enough.
+ *   RELAY_WHOLE_MAX, and goes on without them if that is small enough: they
+ *   are dropped while it comes in (json-cut.ts), as a plugin decides how much
+ *   of it there is, and never held.
+ * - One answer's body is read at a time, so that many calls at once do not
+ *   each hold one.
  * - Bytes instead of JSON (the files of templates) go through `bytes`, for
  *   bulk.ts alone: the paths it makes itself, the same token and address,
  *   and limits of its own.
@@ -62,8 +68,6 @@ export interface RestCredentials {
   password: string;
 }
 
-class TooLarge extends Error {}
-
 export function unreachable(err: unknown): HostError {
   const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
   const cause = (err as { cause?: { code?: unknown } } | null)?.cause?.code;
@@ -79,46 +83,48 @@ function authFailed(message: string): HostError {
   return new HostError("REST_AUTH_FAILED", message);
 }
 
-/** The body of `res`, read up to `max` bytes; TooLarge past that. */
-async function readAtMost(res: Response, max: number): Promise<string> {
+/** Hands the body of `res` to `take` as it comes, up to `max` bytes; TooLarge past that. */
+async function eachPiece(res: Response, max: number, take: (piece: Uint8Array) => void): Promise<void> {
   const length = Number(res.headers.get("content-length"));
   if (Number.isFinite(length) && length > max) {
     await res.body?.cancel().catch(() => {});
     throw new TooLarge();
   }
-  if (!res.body) return "";
+  if (!res.body) return;
   const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
   let total = 0;
   for (;;) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) return;
     total += value.byteLength;
-    if (total > max) {
+    try {
+      if (total > max) throw new TooLarge();
+      take(value);
+    } catch (err) {
       await reader.cancel().catch(() => {});
-      throw new TooLarge();
+      throw err;
     }
-    chunks.push(value);
   }
+}
+
+/** The body of `res`, read up to `max` bytes; TooLarge past that. */
+async function readAtMost(res: Response, max: number): Promise<string> {
+  const chunks: Uint8Array[] = [];
+  await eachPiece(res, max, (piece) => chunks.push(piece));
   return Buffer.concat(chunks).toString("utf-8");
 }
 
-/** The JSON `body` without the fields `names`, at any depth; nothing of a body that is not JSON, as it cannot be looked through. */
-function without(body: string, names: ReadonlySet<string>): string {
-  try {
-    return JSON.stringify(JSON.parse(body, (name, value: unknown) => (names.has(name) ? undefined : value)));
-  } catch {
-    return "";
-  }
-}
-
-/** The answer's body as the panel is given it; TooLarge past RELAY_BODY_MAX. */
+/**
+ * The answer's body as the panel is given it; TooLarge past RELAY_BODY_MAX.
+ * Nothing of a body that is not JSON, where something is to be left out: it
+ * cannot be looked through.
+ */
 async function bodyOf(res: Response, call: RestCall): Promise<string> {
   const names = leftOutOf(call.method, call.path);
   if (!names) return readAtMost(res, RELAY_BODY_MAX);
-  const body = without(await readAtMost(res, RELAY_WHOLE_MAX), names);
-  if (Buffer.byteLength(body) > RELAY_BODY_MAX) throw new TooLarge();
-  return body;
+  const cut = new JsonCut({ without: names, properties: KEPT_PROPERTIES, max: RELAY_BODY_MAX });
+  await eachPiece(res, RELAY_WHOLE_MAX, (piece) => cut.take(piece));
+  return cut.end();
 }
 
 function contentTypeOf(res: Response): string | null {
@@ -137,6 +143,8 @@ export class RestRelay {
   private readonly allowed: RelayCheckOptions;
   private token: { value: string; until: number } | null = null;
   private asking: Promise<string> | null = null;
+  /** Settled once the body that is read now is. */
+  private reading: Promise<void> = Promise.resolve();
 
   constructor(o: {
     /** CloudNet's REST API: http://127.0.0.1:<port>, nothing else. */
@@ -178,12 +186,25 @@ export class RestRelay {
     }
     const res = await this.authorized(this.urlOf(c.path, c.query), c.method, body, AbortSignal.timeout(this.callMaxMs), this.timeoutMs);
     try {
-      return { status: res.status, contentType: contentTypeOf(res), body: await bodyOf(res, c) };
+      return { status: res.status, contentType: contentTypeOf(res), body: await this.inTurn(() => bodyOf(res, c)) };
     } catch (err) {
       if (err instanceof TooLarge) {
         throw new HostError("TOO_LARGE", `CloudNet's answer is larger than the relay takes (${RELAY_BODY_MAX} bytes)`);
       }
       throw unreachable(err);
+    }
+  }
+
+  /** `read` once no other body is read. One that comes too late fails by its own call's deadline. */
+  private async inTurn<T>(read: () => Promise<T>): Promise<T> {
+    const before = this.reading;
+    let done = () => {};
+    this.reading = new Promise((resolve) => (done = resolve));
+    await before;
+    try {
+      return await read();
+    } finally {
+      done();
     }
   }
 

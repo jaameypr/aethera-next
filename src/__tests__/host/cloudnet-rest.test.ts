@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { HostError } from "@/host/errors";
@@ -296,6 +296,55 @@ describe("a relayed call", () => {
       res.end('environmentVariables: "s3cret"');
     };
     expect((await relay().call(services)).body).toBe("");
+  });
+
+  it("goes through what a plugin says of its service, however much and deep, and keeps the rest of the answer", async () => {
+    // Parsed whole, it is more than the memory the runner's unit has.
+    const deep = `${"[".repeat(6_000_000)}${"]".repeat(6_000_000)}`;
+    answer = (_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(`{"services":[{"properties":{"mine":${deep},"Online":true},"lifeCycle":"RUNNING"}]}`);
+    };
+    const { body } = await relay().call({ method: "GET", path: "/api/v3/service", query: {} });
+    expect(body).toBe('{"services":[{"properties":{"Online":true},"lifeCycle":"RUNNING"}]}');
+  });
+
+  it("reads one answer at a time, and the next also after one that broke off", async () => {
+    let open = 0;
+    let most = 0;
+    const bodies: ReadableStreamDefaultController<Uint8Array>[] = [];
+    const fetcher = (async (url: string | URL | Request) => {
+      if (String(url).endsWith("/auth")) return new Response(JSON.stringify({ accessToken: { token: "tok", expiresIn: EXPIRES_IN } }));
+      let begun = false;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            if (begun) return;
+            begun = true;
+            most = Math.max(most, ++open);
+            bodies.push(controller);
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return new Response(body, { status: 200 });
+    }) as typeof fetch;
+    const r = new RestRelay({ baseUrl: base, credentials: async () => ({ user: USER, password: PASSWORD }), fetch: fetcher });
+    const path = ["/api/v3/node", "/api/v3/service", "/api/v3/node"];
+    const calls = path.map((one) => r.call({ method: "GET", path: one, query: {} }).then((a) => a.body, (err: HostError) => err.code));
+    for (let i = 0; i < 3; i++) {
+      await vi.waitFor(() => expect(bodies).toHaveLength(i + 1));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(bodies).toHaveLength(i + 1);
+      open--;
+      if (i === 0) bodies[i].error(new Error("gone"));
+      else {
+        bodies[i].enqueue(Buffer.from(`{"n":${i}}`));
+        bodies[i].close();
+      }
+    }
+    expect(await Promise.all(calls)).toEqual(["CLOUDNET_UNREACHABLE", '{"n":1}', '{"n":2}']);
+    expect(most).toBe(1);
   });
 
   it("gives TOO_LARGE for a body of 1 MiB or more, and sends nothing of it", async () => {
