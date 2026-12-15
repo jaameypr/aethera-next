@@ -1,0 +1,377 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { MongoMemoryServer } from "mongodb-memory-server";
+import mongoose from "mongoose";
+import { MANIFEST_NAME, SIGNATURE_NAME, cloudnetAsset, manifestText } from "@/host/protocol/release";
+import type { ClusterView } from "@/lib/networks/cluster-types";
+import {
+  CA_FILE,
+  DEBIAN_IMAGE,
+  NODE1,
+  PANEL_PORT,
+  UBUNTU_IMAGE,
+  cloudnetRunnerBinary,
+  exec,
+  execAsync,
+  machine,
+  removeMachine,
+  up,
+  version,
+  type Harness,
+  type Run,
+} from "./harness/harness";
+import { TestPanel, installScriptWith, runnerRoutes, serveFiles } from "./harness/test-panel";
+import { nodeMaker } from "./maker";
+
+// Two nodes of one network as one CloudNet cluster over a real WireGuard, a
+// node of another network beside them, and everything that is asked of that
+// (#63): services on both and each reachable from the other, nothing more
+// reachable from outside than with one node, nothing of one network from the
+// other, and a network that works once the second node has left.
+//
+// One service is a real Paper server, as a server listens only at its node's
+// address and a proxy at all of them. The others are Velocity processes, also
+// where a server would stand: they need a tenth of the memory. No player
+// joins: that a proxy reaches a server is a connection from its machine.
+//
+// Opt in: three systemd machines with the real CloudNet, Java and ufw, and a
+// kernel with WireGuard. Likely an hour, and 6 GB of memory.
+//
+//   NODES_TEST_CLOUDNET=1 npx vitest run src/__tests__/nodes/cloudnet-cluster.docker.test.ts
+
+const ENABLED = process.env.NODES_TEST_CLOUDNET === "1";
+const A = { name: "nodes-test-cl-a", image: DEBIAN_IMAGE, ip: "172.31.250.41" };
+const B = { name: "nodes-test-cl-b", image: UBUNTU_IMAGE, ip: "172.31.250.42" };
+const X = { name: "nodes-test-cl-x", image: DEBIAN_IMAGE, ip: "172.31.250.43" };
+const RELEASE_PATH = "/test/cloudnet/";
+const MINUTE = 60_000;
+/** The first port of CloudNet's servers, and the one the task of this test starts at. */
+const SERVICE_PORT = 44955;
+/** The Paper server's, and a version that runs on the install's Java. */
+const PAPER_PORT = 45955;
+const PAPER = "1.21.8";
+
+let harness: Harness;
+let mongo: MongoMemoryServer;
+let panel: TestPanel;
+let release: string;
+let nodes: typeof import("@/lib/nodes/node.service");
+let setup: typeof import("@/lib/nodes/setup");
+let cloudnet: typeof import("@/lib/nodes/cloudnet.service");
+let client: typeof import("@/lib/networks/cloudnet-client");
+let connect: typeof import("@/lib/networks/cluster-connect");
+let remove: typeof import("@/lib/networks/cluster-remove");
+let jobs: typeof import("@/lib/networks/cluster-job");
+let view: typeof import("@/lib/networks/cluster-view");
+let states: typeof import("@/lib/networks/network-state");
+let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
+let NetworkModel: typeof import("@/lib/db/models/network").NetworkModel;
+const admin = new mongoose.Types.ObjectId().toString();
+
+/** The network with A and B, and the other one with X. */
+let net: { id: string; key: string };
+let other: { id: string; key: string };
+const ids: Record<string, string> = {};
+
+function ok(run: Run, what: string): string {
+  if (run.status !== 0) throw new Error(`${what} failed (${run.status}): ${run.out}`);
+  return run.out;
+}
+
+async function until(what: string, check: () => Promise<boolean> | boolean, timeoutMs: number): Promise<void> {
+  const end = Date.now() + timeoutMs;
+  while (!(await check())) {
+    if (Date.now() > end) throw new Error(`${what}: not within ${timeoutMs / 1000} s`);
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+/** nmap's state of each port asked about, from node1, a machine of no network. */
+async function scan(kind: "-sT" | "-sU", ip: string, ports: string, extra = ""): Promise<Map<number, string>> {
+  const out = ok(await execAsync(NODE1.name, `nmap -Pn -n -T4 --max-retries 1 ${extra} ${kind} -p${ports} ${ip} -oG -`, { timeoutMs: 900_000 }), "nmap");
+  const states = new Map<number, string>();
+  for (const [, port, state] of out.matchAll(/(\d+)\/([a-z|]+)\/(?:tcp|udp)\//g)) states.set(Number(port), state);
+  const ignored = /Ignored State: ([a-z|]+) \(\d+\)/.exec(out)?.[1] ?? "";
+  if (ports !== "-") for (const port of ports.split(",").map(Number)) if (!states.has(port)) states.set(port, ignored);
+  return states;
+}
+
+/** Whether a TCP connection from a machine to an address gets through within three seconds. */
+async function gets(from: string, ip: string, port: number): Promise<boolean> {
+  return (await execAsync(from, `timeout 3 bash -c 'exec 3<>/dev/tcp/${ip}/${port}'`, { timeoutMs: 30_000 })).status === 0;
+}
+
+const startedAt = (name: string) => ok(exec(name, "systemctl show -p ActiveEnterTimestampMonotonic --value cloudnet"), "systemctl show").trim();
+const address = async (name: string) => (await NodeModel.findById(ids[name]).lean())?.cluster?.address ?? "";
+const shown = async (): Promise<ClusterView> => {
+  globalThis.aetheraClustersSeen?.clear();
+  return view.clusterView(net.id, { manage: true });
+};
+/** A console line on a node, with what CloudNet answered in the test's output. */
+async function typed(name: string, command: string): Promise<void> {
+  console.log(`--- ${name} > ${command}\n${(await client.cloudnetCommand(ids[name], command)).join("\n")}`);
+}
+/** Waits for the network's change to end, and says what it came to. */
+async function ended(id = net.id) {
+  await jobs.jobDone(id);
+  const job = (await NetworkModel.findById(id).lean())!.cluster!.job!;
+  console.log(`--- ${job.kind} ${job.nodeName}: ${job.state} at ${job.step} ${job.error ?? ""} ${job.errorNodes.join(", ")}`);
+  return job;
+}
+
+describe.skipIf(!ENABLED)("two nodes of one network, and one of another", () => {
+  beforeAll(async () => {
+    harness = up();
+    ok(exec(NODE1.name, "apk add --no-cache nmap >/dev/null", { timeoutMs: 300_000 }), "apk add nmap");
+    const keys = generateKeyPairSync("ed25519");
+    const releaseKeyPem = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
+    release = mkdtempSync(path.join(os.tmpdir(), "aethera-cl-release-"));
+    const dir = path.join(release, "v");
+    mkdirSync(dir);
+    const at = path.join(dir, cloudnetAsset("amd64"));
+    copyFileSync(cloudnetRunnerBinary(version(), { releaseKeyPem }), at);
+    const sha256 = { amd64: createHash("sha256").update(readFileSync(at)).digest("hex"), arm64: "0".repeat(64) };
+    const manifest = manifestText(version(), sha256);
+    writeFileSync(path.join(dir, MANIFEST_NAME), manifest);
+    writeFileSync(path.join(dir, SIGNATURE_NAME), sign(null, Buffer.from(manifest), keys.privateKey));
+
+    await mongoose.disconnect();
+    global.mongooseConnection = { conn: null, promise: null };
+    mongo = await MongoMemoryServer.create();
+    process.env.MONGODB_URI = mongo.getUri();
+    process.env.JWT_SECRET = "test-jwt-secret-that-is-long-enough-for-hmac-256";
+    process.env.APP_PUBLIC_URL = harness.panelUrl;
+    process.env.AETHERA_RUNNER_IMAGE = harness.runnerImage;
+    process.env.AETHERA_CLOUDNET_RUNNER = `${version()} ${sha256.amd64} ${sha256.arm64}`;
+    await (await import("@/lib/db/connection")).connectDB();
+    nodes = await import("@/lib/nodes/node.service");
+    setup = await import("@/lib/nodes/setup");
+    cloudnet = await import("@/lib/nodes/cloudnet.service");
+    client = await import("@/lib/networks/cloudnet-client");
+    connect = await import("@/lib/networks/cluster-connect");
+    remove = await import("@/lib/networks/cluster-remove");
+    jobs = await import("@/lib/networks/cluster-job");
+    view = await import("@/lib/networks/cluster-view");
+    states = await import("@/lib/networks/network-state");
+    ({ NodeModel } = await import("@/lib/db/models/node"));
+    ({ NetworkModel } = await import("@/lib/db/models/network"));
+    panel = new TestPanel({
+      host: harness.listenHost,
+      port: PANEL_PORT,
+      cert: harness.cert,
+      key: harness.key,
+      routes: [
+        ...installScriptWith({ version: version(), sha256, base: `${harness.panelUrl}${RELEASE_PATH.replace(/\/$/, "")}`, releaseKeyPem }),
+        ...serveFiles(RELEASE_PATH, dir),
+        ...(await runnerRoutes()),
+      ],
+    });
+    await panel.start();
+    const { createNetwork } = await import("@/lib/networks/network.service");
+    net = await createNetwork("Cluster", "cluster", admin);
+    other = await createNetwork("Other", "other", admin);
+  }, 30 * MINUTE);
+
+  afterAll(async () => {
+    await panel?.stop();
+    (await import("@/lib/nodes/presence")).forgetAll();
+    await mongoose.disconnect();
+    await mongo?.stop();
+    if (release) rmSync(release, { recursive: true, force: true });
+    for (const m of [A, B, X]) removeMachine(m.name);
+  }, 5 * MINUTE);
+
+  beforeEach(({ onTestFailed }) => {
+    onTestFailed(() => {
+      for (const m of [A, B]) {
+        const said = exec(
+          m.name,
+          "journalctl -a --no-pager -o short-precise -u aethera-runner -u aethera-wireguard -u cloudnet -u 'aethera-cloudnet-helper@*' -n 50 2>&1; ip -4 addr; ip route; wg show aethera0 | grep -v 'private key'; ufw status verbose",
+        );
+        console.log(`--- ${m.name}\n${said.out}`);
+      }
+    });
+  });
+
+  /** A fresh machine, installed with the panel's command into the network. */
+  async function install(m: typeof A, networkId: string): Promise<void> {
+    machine(m.name, m.image, m.ip, { systemd: true, packages: ["openssh-server", "iproute2", "procps"] });
+    ok(exec(m.name, "for unit in ssh.socket ssh.service; do if systemctl is-enabled --quiet $unit; then systemctl start $unit; fi; done"), "start SSH");
+    const added = await nodes.addNode(m.name.slice(-4), await nodeMaker(admin), { role: "cloudnet", network: { id: networkId } });
+    ids[m.name] = added.nodeId;
+    const command = `${setup.cloudnetInstallCommand(harness.panelUrl, added.token, 25565)} --ca-cert ${CA_FILE} --accept-eula`;
+    ok(await execAsync(m.name, command, { timeoutMs: 20 * MINUTE }), `install ${m.name}`);
+    await until(`${m.name} online`, async () => (await nodes.listNodes()).find((n) => n.id === added.nodeId)?.online === true, 2 * MINUTE);
+    // The harness's network hides the machines' addresses from the panel: set, as an admin behind a NAT would.
+    await view.setNodeEndpoint(networkId, added.nodeId, admin, { host: m.ip });
+  }
+
+  it("1: three machines install, two into one network", async () => {
+    await install(A, net.id);
+    await install(X, other.id);
+    await install(B, net.id);
+    expect((await shown()).nodes.map((n) => n.link)).toEqual(["alone", "alone"]);
+    // Alone, as before: no interface, no rule, nothing but 127.0.0.1.
+    for (const m of [A, B, X]) {
+      expect(exec(m.name, "ip link show aethera0").status).not.toBe(0);
+      expect(ok(exec(m.name, "ufw status"), "ufw")).not.toMatch(/aethera-(wireguard|cluster)/);
+      expect(ok(exec(m.name, "ss -Hltn | grep ':1410 '"), "ss")).toMatch(/127\.0\.0\.1\]?:1410/);
+    }
+  }, 60 * MINUTE);
+
+  it("2: the second one is connected, and nothing is open to the outside meanwhile", async () => {
+    const before = startedAt(A.name);
+    await typed(A.name, "tasks create Keep VELOCITY");
+    for (const line of ["maxHeapMemory 96", "staticServices true"]) await typed(A.name, `tasks task Keep set ${line}`);
+    let open: number[] = [];
+    let watching = true;
+    const watch = (async () => {
+      while (watching) {
+        const found = await scan("-sT", A.ip, "1410,2812,44955");
+        open = [...open, ...[...found].filter(([, state]) => state === "open").map(([port]) => port)];
+      }
+    })();
+    await connect.connectNode(net.id, ids[B.name], admin);
+    const job = await ended();
+    watching = false;
+    await watch;
+    expect(job).toMatchObject({ state: "done", error: null });
+    expect(open).toEqual([]);
+    expect(startedAt(A.name)).not.toBe(before);
+    expect((await shown()).nodes.map((n) => n.link)).toEqual(["connected", "connected"]);
+    // A static task stays where its files are, and both CloudNets know it.
+    expect((await shown()).loose).toEqual([]);
+    for (const m of [A, B]) {
+      const task = JSON.parse(ok(exec(m.name, "cat /opt/cloudnet/local/tasks/Keep.json"), "cat")) as { associatedNodes: string[] };
+      expect(task.associatedNodes).toEqual([await client.cloudnetIdentity(ids[A.name])]);
+    }
+
+    for (const m of [A, B]) {
+      const own = await address(m.name);
+      const listening = ok(exec(m.name, "ss -Hltn"), "ss").split("\n");
+      const at = (port: number) => listening.filter((line) => new RegExp(`:${port}\\s`).test(line)).join("\n");
+      expect(at(1410)).toContain(`${own}]:1410`);
+      expect(at(1410)).not.toMatch(/0\.0\.0\.0|\*:1410\s+\S+$|\[::\]:1410/);
+      expect(at(2812)).toMatch(/127\.0\.0\.1/);
+      // Only root reads the key, and only the helper's folder has it.
+      expect(ok(exec(m.name, "find / -xdev -name 'private.key' -path '*aethera*' -printf '%m %u\\n'"), "find")).toMatch(/^600 root$/m);
+    }
+  }, 30 * MINUTE);
+
+  it("3: services run on both, and each node reaches the other's", async () => {
+    await typed(A.name, "tasks create Echo VELOCITY");
+    for (const line of ["maxHeapMemory 128", `startPort ${SERVICE_PORT}`]) await typed(A.name, `tasks task Echo set ${line}`);
+    await typed(A.name, "version installtemplate local:Echo/default velocity latest");
+    // What the Nodes tab says of templates: they are not copied by themselves.
+    expect(exec(B.name, "test -e /opt/cloudnet/local/templates/Echo/default/velocity.jar").status).not.toBe(0);
+    await typed(A.name, "cluster push templates local:Echo/default");
+    await until("the template on the second node", () => exec(B.name, "ls /opt/cloudnet/local/templates/Echo/default/*.jar").status === 0, 2 * MINUTE);
+    const names = await Promise.all([A, B].map((m) => client.cloudnetIdentity(ids[m.name])));
+    for (const name of names) await typed(A.name, `create by Echo 1 --start --node ${name}`);
+    const running = async () => {
+      states.forgetNetworkStates();
+      const { services } = await states.getNetworkState(net.id);
+      return services.filter((s) => s.task === "Echo" && s.phase !== "stopped" && s.phase !== "starting");
+    };
+    await until("a service on each node", async () => new Set((await running()).map((s) => s.nodeId)).size === 2, 5 * MINUTE);
+
+    const [a, b] = [await address(A.name), await address(B.name)];
+    expect(await gets(A.name, b, SERVICE_PORT)).toBe(true);
+    expect(await gets(B.name, a, SERVICE_PORT)).toBe(true);
+
+    // A server on the second node, from a template only that one has: at its private address and nowhere else.
+    await typed(B.name, "tasks create Lobby MINECRAFT_SERVER");
+    for (const line of ["maxHeapMemory 512", `startPort ${PAPER_PORT}`]) await typed(B.name, `tasks task Lobby set ${line}`);
+    await typed(B.name, `version installtemplate local:Lobby/default paper ${PAPER}`);
+    await until("the server's template", () => exec(B.name, "ls /opt/cloudnet/local/templates/Lobby/default/*.jar").status === 0, 10 * MINUTE);
+    expect(exec(A.name, "test -e /opt/cloudnet/local/templates/Lobby/default/paper.jar").status).not.toBe(0);
+    await typed(B.name, `create by Lobby 1 --start --node ${names[1]}`);
+    await until("the server on the second node", () => gets(A.name, b, PAPER_PORT), 10 * MINUTE);
+    const at = ok(exec(B.name, `ss -Hltn | grep ':${PAPER_PORT} '`), "ss");
+    expect(at).toMatch(new RegExp(`${b.replaceAll(".", "\\.")}\\]?:${PAPER_PORT} `));
+    expect(at.trim().split("\n")).toHaveLength(1);
+    expect((await shown()).reach).toEqual([]);
+    // Over the tunnel there is CloudNet and its services, and nothing else of the machine.
+    for (const port of [22, 2812, 51820]) {
+      expect(await gets(A.name, b, port), `${port}`).toBe(false);
+      expect(await gets(B.name, a, port), `${port}`).toBe(false);
+    }
+  }, 60 * MINUTE);
+
+  it("4: from outside there is still only SSH and the proxy, and the other network reaches nothing", async () => {
+    for (const m of [A, B]) {
+      const tcp = await scan("-sT", m.ip, "-", "--min-rate 2000");
+      const answering = [...tcp].filter(([, state]) => state !== "filtered").map(([port]) => port);
+      expect(answering.filter((port) => port !== 22 && port !== 25565), m.name).toEqual([]);
+      // WireGuard's port is open for the peer's address alone; whoever else asks hears nothing.
+      const udp = await scan("-sU", m.ip, "1410,2812,51820");
+      for (const [port, state] of udp) expect(state, `${m.name} ${port}`).toBe("open|filtered");
+    }
+    const range = (await NetworkModel.findById(net.id).lean())!.cluster!.range!;
+    for (const m of [A, B]) {
+      const own = await address(m.name);
+      for (const port of [1410, SERVICE_PORT, PAPER_PORT, 22]) {
+        expect(await gets(X.name, own, port), `X to ${own}:${port}`).toBe(false);
+        // Also when it sends what is for the range to the machine itself, as a neighbour on one wire can.
+        ok(exec(X.name, `ip route replace ${range} via ${m.ip}`), "ip route");
+        expect(await gets(X.name, own, port), `X by way of ${m.name} to ${own}:${port}`).toBe(false);
+        ok(exec(X.name, `ip route del ${range}`), "ip route");
+      }
+    }
+    const peers = ok(exec(A.name, "wg show aethera0 allowed-ips"), "wg show");
+    expect(peers.trim().split("\n")).toHaveLength(1);
+    expect(peers).toMatch(new RegExp(`\\s${(await address(B.name)).replaceAll(".", "\\.")}/32$`, "m"));
+  }, 60 * MINUTE);
+
+  it("5: after a restart of both machines the cluster is whole again", async () => {
+    for (const m of [B, A]) {
+      ok(exec(m.name, "systemctl stop cloudnet aethera-wireguard && ip link del aethera0 2>/dev/null; true", { timeoutMs: 3 * MINUTE }), "stop");
+      expect(exec(m.name, "ip link show aethera0").status).not.toBe(0);
+    }
+    // As a boot does: CloudNet alone is wanted, and its unit brings WireGuard up before it.
+    for (const m of [A, B]) ok(exec(m.name, "systemctl start cloudnet", { timeoutMs: 3 * MINUTE }), "start");
+    await until("whole again", async () => (await shown()).nodes.every((n) => n.link === "connected"), 5 * MINUTE);
+    for (const m of [A, B]) expect(ok(exec(m.name, "ss -Hltn | grep ':1410 '"), "ss")).toContain(await address(m.name));
+  }, 20 * MINUTE);
+
+  it("6: a node drains, leaves, and the other is a network that works", async () => {
+    const own = await address(A.name);
+    const before = startedAt(A.name);
+    const name = await client.cloudnetIdentity(ids[B.name]);
+    await typed(A.name, `create by Echo 1 --start --node ${name}`);
+    await until("a service on it", async () => {
+      states.forgetNetworkStates();
+      return (await remove.removalOf(net.id, ids[B.name])).services.some((s) => !s.stopped);
+    }, 3 * MINUTE);
+    await remove.removeFromNetwork(net.id, ids[B.name], admin, { wait: true });
+    await until("draining", async () => (await shown()).nodes.some((n) => n.link === "draining"), MINUTE);
+    expect(exec(B.name, "systemctl is-active cloudnet").out.trim()).toBe("active");
+    expect(await jobs.sayToJob(net.id, ids[B.name], "now")).toBe(true);
+    expect(await ended()).toMatchObject({ kind: "remove", state: "done", errorNodes: [] });
+
+    expect(exec(B.name, "systemctl is-active cloudnet").out.trim()).not.toBe("active");
+    expect(exec(B.name, "ip link show aethera0").status).not.toBe(0);
+    expect(await gets(B.name, own, 1410)).toBe(false);
+    await until("its runner is out", async () => (await nodes.listNodes()).every((n) => n.id !== ids[B.name]), MINUTE);
+    expect(startedAt(A.name)).toBe(before);
+    expect(ok(exec(A.name, "ufw status"), "ufw")).not.toContain(B.ip);
+    expect((await shown()).nodes.map((n) => n.name)).toEqual([A.name.slice(-4)]);
+    await typed(A.name, `create by Echo 1 --start --node ${await client.cloudnetIdentity(ids[A.name])}`);
+    await until("a service on the one left", async () => {
+      states.forgetNetworkStates();
+      return (await states.getNetworkState(net.id)).services.some((s) => s.phase === "running");
+    }, 3 * MINUTE);
+  }, 30 * MINUTE);
+
+  it("7: the one left goes back to 127.0.0.1, without WireGuard", async () => {
+    await remove.backToStandalone(net.id, admin);
+    expect(await ended()).toMatchObject({ kind: "standalone", state: "done" });
+    expect(exec(A.name, "ip link show aethera0").status).not.toBe(0);
+    expect(ok(exec(A.name, "ss -Hltn | grep ':1410 '"), "ss")).toMatch(/127\.0\.0\.1\]?:1410/);
+    expect(ok(exec(A.name, "ufw status"), "ufw")).not.toMatch(/aethera-(wireguard|cluster)/);
+    expect((await cloudnet.nodeClusterStatus(ids[A.name])).wireguard).toBeNull();
+  }, 20 * MINUTE);
+});

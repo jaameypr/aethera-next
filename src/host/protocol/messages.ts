@@ -54,6 +54,8 @@ import {
   parseTextRead,
   parseTextWritten,
 } from "./cloudnet-files";
+import { parseCloudnetUpdateState } from "./cloudnet-releases";
+import { parseClusterConfigAnswer, parseClusterStatus, parseStoppingAnswer } from "./cluster";
 import type { BackupProgress, ContainerMetrics, HostCapacity, HostContainerEvent, LogLine } from "../types";
 
 export { ProtocolError };
@@ -232,6 +234,19 @@ export const SHARED_ORDERS = ["node.version", "node.capacity", "node.uptime", "n
  *   cloudnet.files.*      the files of a static service, and
  *   cloudnet.backups.*    its backups on the node (protocol/cloudnet-files.ts);
  *                         a runner from before them answers UNKNOWN_ORDER
+ *   cloudnet.updateCloudnet  a CloudnetUpdateOrder (cloudnet-releases.ts) →
+ *                         { state: "updating" }: CloudNet itself, in the
+ *                         background
+ *   cloudnet.updateState  {} → CloudnetUpdateState
+ * A network over several machines (protocol/cluster.ts), all through the root
+ * helper:
+ *   cloudnet.cluster        {} → ClusterStatus; makes the node's WireGuard
+ *                           key when it has none
+ *   cloudnet.wireguard      a WireguardSpec, or { off: true } → ClusterStatus
+ *   cloudnet.clusterConfig  a ClusterConfigSpec, or { local: true }
+ *                           → { state: "restarting" | "saved" }
+ *   cloudnet.stop           {} → { state: "stopping" }: CloudNet stops, and
+ *                           stays off (a node that leaves its network)
  */
 export const CLOUDNET_ORDERS = [
   "cloudnet.rest",
@@ -244,6 +259,12 @@ export const CLOUDNET_ORDERS = [
   "cloudnet.closePort",
   "cloudnet.update",
   ...CLOUDNET_FILES_ORDERS,
+  "cloudnet.updateCloudnet",
+  "cloudnet.updateState",
+  "cloudnet.cluster",
+  "cloudnet.wireguard",
+  "cloudnet.clusterConfig",
+  "cloudnet.stop",
 ] as const;
 export type CloudnetOrderType = (typeof CLOUDNET_ORDERS)[number];
 
@@ -550,6 +571,12 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
       return BACKUP_JOB_ORDER_TIMEOUT_MS;
     case "cloudnet.backups.list":
     case "cloudnet.backups.remove":
+    // - the cluster's orders wait 80 s for the helper, which may have dozens
+    //   of firewall rules to write (HELPER_WIREGUARD_ASK_MAX_MS);
+    case "cloudnet.cluster":
+    case "cloudnet.wireguard":
+    case "cloudnet.clusterConfig":
+    case "cloudnet.stop":
       return 2 * MINUTE;
     // - cloudnet.hostMetrics reads the disk within 10 s
     //   (cloudnet/metrics.ts HOST_METRICS_MAX_MS): the default 30 s below.
@@ -1045,6 +1072,12 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "cloudnet.backups.restore": parseBackupRestored,
   "cloudnet.backups.remove": nothing,
   "cloudnet.backups.download": nothing,
+  "cloudnet.updateCloudnet": parseUpdatingAnswer,
+  "cloudnet.updateState": parseCloudnetUpdateState,
+  "cloudnet.cluster": parseClusterStatus,
+  "cloudnet.wireguard": parseClusterStatus,
+  "cloudnet.clusterConfig": parseClusterConfigAnswer,
+  "cloudnet.stop": parseStoppingAnswer,
   "transfer.markServer": nothing,
   "transfer.unmarkServer": nothing,
   "transfer.listServer": parseFolderListing,

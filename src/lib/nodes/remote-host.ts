@@ -95,6 +95,7 @@ const HOST_CODES = new Set<HostErrorCode>([
   "CLOUDNET_UNREACHABLE",
   "REST_AUTH_FAILED",
   "UPDATE_REFUSED",
+  "RANGE_TAKEN",
 ]);
 
 /**

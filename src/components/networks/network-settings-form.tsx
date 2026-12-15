@@ -16,8 +16,7 @@ const DESCRIPTION_MAX = 500;
 
 /**
  * The Settings tab (#57): the network's name and description, and its key
- * and pinned CloudNet version, which are shown and not changed. There is no
- * delete here (it comes with its own issue).
+ * and pinned CloudNet version, which are shown and not changed here.
  */
 export function NetworkSettingsForm({
   networkKey,

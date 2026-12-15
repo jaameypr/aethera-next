@@ -696,12 +696,12 @@ describe("the REST relay", () => {
     expect(outbox.sendOrder).not.toHaveBeenCalled();
   });
 
-  it("makes only the calls the relay allows: GET /api/v3/node and /api/v3/node/ping", async () => {
+  it("makes only the calls the relay allows", async () => {
     const id = await cloudnetNode();
     for (const [method, path] of [
       ["POST", "/api/v3/node"],
       ["DELETE", "/api/v3/node"],
-      ["GET", "/api/v3/service"],
+      ["GET", "/api/v3/module"],
       ["GET", "/api/v3/database"],
       ["GET", "/api/v3/node/config"],
     ] as const) {

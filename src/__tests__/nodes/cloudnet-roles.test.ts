@@ -282,6 +282,18 @@ describe("the runner's support and its update", () => {
     expect(support.runnerSupport({ version: "1.2.0", protocol: PROTOCOL }, panel)).toBe("too-old");
   });
 
+  it("is newer, and goes on being served, when the runner's version is above the panel's and the panel knows its protocol", () => {
+    const panel = { version: "1.4.0", image: IMAGE };
+    for (const version of ["1.4.1", "1.5.0-rc.1", "2.0.0"]) {
+      expect(support.runnerSupport({ version, protocol: PROTOCOL, role: "cloudnet" }, panel), version).toBe("newer");
+    }
+    expect(support.isServed("newer")).toBe(true);
+    expect(support.runnerSupport({ version: "1.4.0-rc.1", protocol: PROTOCOL, role: "cloudnet" }, panel)).toBe("update");
+    // Not to be told: a panel build that does not know its version, a runner without a readable one.
+    expect(support.runnerSupport({ version: "1.4.0", protocol: PROTOCOL, role: "cloudnet" }, { version: "0.0.0", image: null })).toBe("update");
+    expect(support.runnerSupport({ version: null, protocol: PROTOCOL, role: "cloudnet" }, panel)).toBe("update");
+  });
+
   it("reads the role from the record: a CloudNet node updates itself, and one from before roles does", async () => {
     const cn = await node("cloudnet");
     const legacy = await node("legacy");
@@ -367,13 +379,13 @@ describe("a CloudNet node's settings and its removal", () => {
     expect(doc?.playersDomain).toBeUndefined();
   });
 
-  it("gives no servers uninstall command for a CloudNet node", async () => {
+  it("gives a CloudNet node its own uninstall commands, not the servers ones", async () => {
     process.env.APP_PUBLIC_URL = "https://panel.example.com";
     try {
       const cn = await node("cloudnet");
       expect(await nodes.removeNode(cn.id, admin.toString(), { leaveData: false })).toMatchObject({
-        uninstall: null,
-        purge: null,
+        uninstall: "curl -fsSL https://panel.example.com/api/nodes/install.sh | sudo sh -s -- --role cloudnet --uninstall",
+        purge: "curl -fsSL https://panel.example.com/api/nodes/install.sh | sudo sh -s -- --role cloudnet --uninstall --purge",
       });
       const servers = await node("legacy");
       expect((await nodes.removeNode(servers.id, admin.toString(), { leaveData: false })).uninstall).toContain(
@@ -427,6 +439,7 @@ describe("a node's answer with a CloudNet code", () => {
       "HELPER_UNREACHABLE",
       "CLOUDNET_UNREACHABLE",
       "REST_AUTH_FAILED",
+      "RANGE_TAKEN",
     ]) {
       const call = hostFor({ host: servers.id }).containers.list();
       await vi.waitFor(() => expect(outbox.pendingCount(servers.id)).toBe(1));
@@ -455,6 +468,7 @@ describe("the new codes as HTTP statuses (M5)", () => {
       "HELPER_UNREACHABLE",
       "CLOUDNET_UNREACHABLE",
       "REST_AUTH_FAILED",
+      "RANGE_TAKEN",
     ]) {
       expect([code, status(code)]).toEqual([code, 409]);
     }

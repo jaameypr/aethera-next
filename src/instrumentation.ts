@@ -148,6 +148,15 @@ export async function register() {
       console.error("[instrumentation] watchRunnerUpdates failed:", error);
     }
 
+    // What nodes say of their CloudNet, and updates of a network's CloudNet
+    // the last process left under way: the nodes went on with them.
+    try {
+      const { watchCloudnetUpdates } = await import("@/lib/networks/cloudnet-update");
+      await watchCloudnetUpdates();
+    } catch (error) {
+      console.error("[instrumentation] watchCloudnetUpdates failed:", error);
+    }
+
     // The last known state of each CloudNet network: read when one of its
     // nodes connects, so that it is there when the node goes away again.
     try {
@@ -155,6 +164,15 @@ export async function register() {
       followNetworkNodes();
     } catch (error) {
       console.error("[instrumentation] followNetworkNodes failed:", error);
+    }
+
+    // Changes of a network's cluster the last process left under way: they
+    // ended with it, and the Nodes tab says so.
+    try {
+      const { startClusters } = await import("@/lib/networks/cluster-job");
+      await startClusters();
+    } catch (error) {
+      console.error("[instrumentation] startClusters failed:", error);
     }
 
     // Restarts that were planned before the panel went down: the plans are

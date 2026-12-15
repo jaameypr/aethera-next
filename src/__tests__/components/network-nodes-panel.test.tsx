@@ -254,3 +254,128 @@ describe("the Nodes tab", () => {
     await waitFor(() => expect(replace).toHaveBeenCalledWith("/networks"));
   });
 });
+
+const CLOUDNET = {
+  version: "4.0.0-RC16",
+  state: "needed",
+  supported: ["4.0.0-RC17"],
+  block: null as { code: string; node: string | null } | null,
+  update: null as unknown,
+};
+/** The list with the network's CloudNet, and what the node's runner needs. */
+function withCloudnet(cloudnet: Partial<typeof CLOUDNET>, runner?: Record<string, unknown>): void {
+  routes["GET /api/networks/lobby/nodes"] = () => ({
+    status: 200,
+    body: {
+      nodes: [NODE],
+      canManage,
+      setup: { ready: true },
+      cloudnet: { ...CLOUDNET, ...cloudnet },
+      runners: canManage && runner ? { [NODE_ID]: runner } : null,
+      runnerUpdateCommand: canManage ? "curl x | sudo bash -s -- --update" : null,
+    },
+  });
+}
+const updateButton = () => screen.queryByRole("button", { name: "Update CloudNet" });
+
+describe("the network's CloudNet", () => {
+  it("is updated only after the warning, to the panel's newest version", async () => {
+    withCloudnet({});
+    routes["POST /api/networks/lobby/cloudnet-update"] = () => ({ status: 202, body: { state: "updating" } });
+    render(<NetworkNodesPanel networkKey="lobby" />);
+    await screen.findByText("Update needed");
+    fireEvent.click(updateButton()!);
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.textContent).toMatch(/All players there are disconnected/);
+    expect(dialog.textContent).toMatch(/Static services that ran/);
+    expect(calls.some((c) => c.key.startsWith("POST"))).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Stop CloudNet and update" }));
+    await waitFor(() => expect(calls.find((c) => c.key === "POST /api/networks/lobby/cloudnet-update")?.body).toEqual({ version: "4.0.0-RC17" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  });
+
+  it("says why it cannot be updated now, and shows a refusal in the dialog", async () => {
+    withCloudnet({ block: { code: "NODE_UNREACHABLE", node: "lobby-1" } });
+    const { unmount } = render(<NetworkNodesPanel networkKey="lobby" />);
+    await screen.findByText(/Not possible now: .*\(lobby-1\)/);
+    expect((updateButton() as HTMLButtonElement).disabled).toBe(true);
+    unmount();
+
+    withCloudnet({});
+    routes["POST /api/networks/lobby/cloudnet-update"] = () => ({ status: 409, body: { code: "CLOUDNET_UPDATE_RUNNING", error: "raw" } });
+    render(<NetworkNodesPanel networkKey="lobby" />);
+    await screen.findByText("Update needed");
+    fireEvent.click(updateButton()!);
+    fireEvent.click(screen.getByRole("button", { name: "Stop CloudNet and update" }));
+    expect((await screen.findByRole("alert")).textContent).not.toMatch(/raw|CLOUDNET_UPDATE_RUNNING/);
+  });
+
+  it("shows how far an update is, node by node, and offers no second one", async () => {
+    const node = { step: null, error: null, back: null, missing: [] };
+    withCloudnet({
+      update: {
+        to: "4.0.0-RC17", from: "4.0.0-RC16", at: new Date().toISOString(), state: "running",
+        nodes: [
+          { ...node, name: "a1", state: "done", missing: ["Survival-1"] },
+          { ...node, name: "b1", state: "running", step: "stop" },
+          { ...node, name: "c1", state: "waiting" },
+        ],
+      },
+    });
+    render(<NetworkNodesPanel networkKey="lobby" />);
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toMatch(/b1 .*services are being stopped/i);
+    expect(status.textContent).toMatch(/Survival-1/);
+    expect(updateButton()).toBeNull();
+  });
+
+  it("shows what failed, that the old one runs again, and how to do it by hand, as text only", async () => {
+    const update = {
+      to: "4.0.0-RC17", from: "4.0.0-RC16", at: new Date().toISOString(), state: "failed",
+      nodes: [{ name: "a1", state: "failed", step: "start", error: "<img src=x onerror=alert(1)>", back: true, missing: [] }],
+    };
+    withCloudnet({ update });
+    const { container, unmount } = render(<NetworkNodesPanel networkKey="lobby" />);
+    await screen.findByText("<img src=x onerror=alert(1)>");
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByText("sudo /usr/local/bin/aethera-runner update-cloudnet 4.0.0-RC17")).toBeTruthy();
+    expect(screen.getByRole("status").textContent).toMatch(/runs there again as the version before/);
+    expect(updateButton()).toBeTruthy();
+    unmount();
+
+    canManage = false;
+    withCloudnet({ update: { ...update, nodes: [{ ...update.nodes[0], error: null, back: false }] } });
+    render(<NetworkNodesPanel networkKey="lobby" />);
+    await screen.findByText(/does not answer there/);
+    expect(updateButton()).toBeNull();
+    expect(screen.queryByText(/update-cloudnet/)).toBeNull();
+  });
+
+  it("is said to be too new, or unknown, without a button", async () => {
+    withCloudnet({ state: "too-new", version: "5.0.0" });
+    render(<NetworkNodesPanel networkKey="lobby" />);
+    await screen.findByText("Newer than this panel supports");
+    expect(updateButton()).toBeNull();
+  });
+});
+
+describe("a node's runner on the Nodes tab", () => {
+  const OUTDATED = { version: "1.2.0", support: "update", updatesItself: true, update: null };
+
+  it("is said to be outdated, and updated through the network's own route", async () => {
+    withCloudnet({ state: "current" }, OUTDATED);
+    routes[`POST /api/networks/lobby/nodes/${NODE_ID}/update`] = () => ({ status: 202, body: { state: "updating" } });
+    render(<NetworkNodesPanel networkKey="lobby" />);
+    await screen.findByText("lobby-1");
+    fireEvent.click(screen.getByRole("button", { name: "Update runner lobby-1" }));
+    await waitFor(() => expect(calls.filter((c) => c.key.startsWith("POST")).map((c) => c.key)).toEqual([`POST /api/networks/lobby/nodes/${NODE_ID}/update`]));
+  });
+
+  it("is nobody's business without the right to manage nodes", async () => {
+    canManage = false;
+    withCloudnet({ state: "current" }, OUTDATED);
+    render(<NetworkNodesPanel networkKey="lobby" />);
+    await screen.findByText("lobby-1");
+    expect(screen.queryByRole("button", { name: /Update/ })).toBeNull();
+  });
+});

@@ -51,7 +51,7 @@ export function setUpNetworkDb(): void {
 
   beforeEach(async () => {
     const db = mongoose.connection.db!;
-    for (const name of ["users", "networks", "nodes", "installtokens", "projectlogs", "roles"]) {
+    for (const name of ["users", "networks", "nodes", "installtokens", "projectlogs", "roles", "networkservices"]) {
       await db.collection(name).deleteMany({});
     }
   });

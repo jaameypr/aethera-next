@@ -27,6 +27,7 @@ import {
   parseRestartAnswer,
   parseUpdatingAnswer,
 } from "@/host/protocol/cloudnet";
+import { parseClusterConfigAnswer, parseClusterStatus, parseStoppingAnswer } from "@/host/protocol/cluster";
 
 // A node has one role: it runs servers (Docker) or CloudNet. Every order
 // belongs to exactly one role, or to both for the few that are about the
@@ -82,6 +83,12 @@ describe("the roles of a node", () => {
       "cloudnet.backups.restore",
       "cloudnet.backups.remove",
       "cloudnet.backups.download",
+      "cloudnet.updateCloudnet",
+      "cloudnet.updateState",
+      "cloudnet.cluster",
+      "cloudnet.wireguard",
+      "cloudnet.clusterConfig",
+      "cloudnet.stop",
     ]);
     for (const t of [...SHARED_ORDERS, ...CLOUDNET_ORDERS]) expect(ORDER_TYPES).toContain(t);
     expect(new Set(ORDER_TYPES).size).toBe(ORDER_TYPES.length);
@@ -152,6 +159,10 @@ describe("the CloudNet orders' answers and timeouts", () => {
     expect(ORDER_RESULTS["cloudnet.openPort"]).toBe(parsePortList);
     expect(ORDER_RESULTS["cloudnet.closePort"]).toBe(parsePortList);
     expect(ORDER_RESULTS["cloudnet.update"]).toBe(parseUpdatingAnswer);
+    expect(ORDER_RESULTS["cloudnet.cluster"]).toBe(parseClusterStatus);
+    expect(ORDER_RESULTS["cloudnet.wireguard"]).toBe(parseClusterStatus);
+    expect(ORDER_RESULTS["cloudnet.clusterConfig"]).toBe(parseClusterConfigAnswer);
+    expect(ORDER_RESULTS["cloudnet.stop"]).toBe(parseStoppingAnswer);
   });
 
   it("lets a relayed answer, a folder, a text and the backups be as large as they may be, every other one small", () => {
@@ -176,6 +187,9 @@ describe("the CloudNet orders' answers and timeouts", () => {
     // As every order that moves a file: its transfer ends it when nothing comes any more.
     expect(orderTimeoutMs("cloudnet.restUpload", {})).toBe(TRANSFER_ORDER_TIMEOUT_MS);
     expect(orderTimeoutMs("cloudnet.restDownload", {})).toBe(TRANSFER_ORDER_TIMEOUT_MS);
+    for (const t of ["cloudnet.cluster", "cloudnet.wireguard", "cloudnet.clusterConfig", "cloudnet.stop"] as const) {
+      expect(orderTimeoutMs(t, {}), t).toBe(120_000);
+    }
   });
 
   it("speaks protocol 5, keeps serving 2, and the firewall and routing stay at 4 and 3", () => {

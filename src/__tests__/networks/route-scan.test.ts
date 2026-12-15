@@ -22,6 +22,13 @@ const EXPECTED: Record<string, Record<string, Row>> = {
   "[key]/route.ts": {
     GET: { permission: "network.view" },
     PATCH: { permission: "network.settings" },
+    DELETE: { permission: "network.settings" },
+  },
+  "[key]/deletion/route.ts": {
+    GET: { permission: "network.settings" },
+  },
+  "[key]/cloudnet-update/route.ts": {
+    POST: VIEW_AND_NODES,
   },
   "[key]/members/route.ts": {
     GET: { permission: "network.view" },
@@ -39,6 +46,9 @@ const EXPECTED: Record<string, Record<string, Row>> = {
     POST: VIEW_AND_NODES,
   },
   "[key]/nodes/[nodeId]/revoke/route.ts": {
+    POST: VIEW_AND_NODES,
+  },
+  "[key]/nodes/[nodeId]/update/route.ts": {
     POST: VIEW_AND_NODES,
   },
   "[key]/nodes/[nodeId]/ports/route.ts": {
@@ -101,6 +111,20 @@ const EXPECTED: Record<string, Record<string, Row>> = {
   "[key]/backups/[backupId]/route.ts": { DELETE: BACKUPS },
   "[key]/backups/[backupId]/restore/route.ts": { POST: BACKUPS },
   "[key]/backups/[backupId]/download/route.ts": { GET: BACKUPS },
+  "[key]/cluster/route.ts": {
+    GET: { permission: "network.view" },
+    POST: VIEW_AND_NODES,
+  },
+  "[key]/nodes/[nodeId]/connect/route.ts": {
+    POST: VIEW_AND_NODES,
+  },
+  "[key]/nodes/[nodeId]/endpoint/route.ts": {
+    PUT: VIEW_AND_NODES,
+  },
+  "[key]/nodes/[nodeId]/removal/route.ts": {
+    GET: VIEW_AND_NODES,
+    POST: VIEW_AND_NODES,
+  },
 };
 
 /** The one route without a network in its path: a user's own networks, and a new one. Its handlers, as written. */
@@ -154,6 +178,10 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/network-first-steps.tsx": ["first-steps", "tabs"],
   "src/components/networks/network-members-panel.tsx": ["permissions"],
   "src/components/networks/network-players-panel.tsx": ["state-types"],
+  "src/components/networks/network-cluster-dialogs.tsx": ["cluster-types"],
+  "src/components/networks/network-cluster-status.tsx": ["cluster-types"],
+  "src/components/networks/network-nodes-panel.tsx": ["cluster-types"],
+  "src/components/networks/use-network-cluster.ts": ["cluster-types"],
   "src/components/networks/network-tabs.tsx": ["tabs"],
   "src/components/networks/network-wizard.tsx": ["keys"],
   "src/components/networks/services/service-actions.tsx": ["service-changes", "service-names", "service-types"],
@@ -167,12 +195,14 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/services/service-frame.tsx": ["permissions", "service-names", "service-tabs", "service-types"],
   "src/components/networks/services/service-parts.tsx": ["service-types", "state-types"],
   "src/components/networks/services/services-panel.tsx": ["service-names", "service-types"],
-  // A network's state is read when one of its nodes connects: nobody is told it here.
-  "src/instrumentation.ts": ["network-state"],
+  // At the panel's start: a network's state is read when one of its nodes connects (nobody is told it here), its
+  // updates go on, and changes of its cluster a restart ended are marked.
+  "src/instrumentation.ts": ["cloudnet-update", "cluster-job", "network-state"],
   // The role names of the record, and the limits of its rule for backups.
   "src/lib/db/models/network.ts": ["keys", "network-backup-types", "permissions"],
-  // A CloudNet node joins a network by its id; its token's maker must have an open account and still have access.
-  "src/lib/nodes/node.service.ts": ["account", "ids", "model", "network-access"],
+  // A CloudNet node joins a network by its id, and gives it its version; its token's maker must have an open account
+  // and still have access. A revoked one takes its services with it.
+  "src/lib/nodes/node.service.ts": ["account", "cloudnet-version", "ids", "model", "network-access", "service-records"],
   // Names for the audit log, which only admin.system reads.
   "src/lib/services/audit.service.ts": ["model"],
   // Deleting an account: refused for an owner, and a member leaves.

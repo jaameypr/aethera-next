@@ -5,6 +5,7 @@ import net from "node:net";
 import { PassThrough } from "node:stream";
 import { spawnSync } from "node:child_process";
 import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { HostError } from "@/host/errors";
 import type { PortSpec } from "@/host/protocol/cloudnet";
 import type { CloudnetConfig } from "@/host/cloudnet/config";
 import type { HelperSystem, RuleOwner } from "@/host/cloudnet/helper/system";
@@ -92,7 +93,10 @@ function recordingSystem(fails: { allow?: boolean; delete?: boolean; restart?: b
 /** The helper over a pair of streams: what it answered, as lines. */
 async function ask(
   sent: string | null,
-  options: { system?: HelperSystem; config?: CloudnetConfig; end?: boolean; lockWaitMs?: number } = {},
+  options: { system?: HelperSystem; config?: CloudnetConfig; end?: boolean; lockWaitMs?: number } & Pick<
+    Parameters<typeof runHelper>[0],
+    "update" | "updateCloudnet" | "cloudnetUpdating" | "cluster"
+  > = {},
 ) {
   const input = new PassThrough();
   const output = new PassThrough();
@@ -108,6 +112,10 @@ async function ask(
     book: bookFile,
     lockWaitMs: options.lockWaitMs,
     system: options.system ?? recordingSystem().system,
+    update: options.update,
+    updateCloudnet: options.updateCloudnet,
+    cloudnetUpdating: options.cloudnetUpdating,
+    cluster: options.cluster,
     log: (line) => logs.push(line),
   });
   if (sent !== null) {
@@ -130,7 +138,7 @@ const FIXED = [
 ];
 
 describe("a request to the helper", () => {
-  it("is one of five verbs, with exactly their fields", () => {
+  it("is one of its verbs, with exactly their fields", () => {
     expect(parseHelperRequest('{"verb":"restart"}')).toEqual({ verb: "restart" });
     expect(parseHelperRequest('{"verb":"ports"}')).toEqual({ verb: "ports" });
     expect(parseHelperRequest('{"verb":"openPort","port":25570,"proto":"tcp"}')).toEqual({
@@ -143,9 +151,19 @@ describe("a request to the helper", () => {
       port: 25570,
       proto: "udp",
     });
+    expect(parseHelperRequest('{"verb":"update","version":"1.5.0"}')).toEqual({ verb: "update", version: "1.5.0" });
+    expect(parseHelperRequest('{"verb":"updateCloudnet","id":"abcdef0123456789","version":"4.0.0-RC17"}')).toEqual({
+      verb: "updateCloudnet",
+      id: "abcdef0123456789",
+      version: "4.0.0-RC17",
+    });
   });
 
   it.each([
+    ['{"verb":"updateCloudnet","version":"4.0.0-RC17"}', "an update of CloudNet without its id"],
+    ['{"verb":"updateCloudnet","id":"../../etc/cron.d","version":"4.0.0-RC17"}', "an id that is a path"],
+    ['{"verb":"updateCloudnet","id":"abcdef0123456789","version":""}', "an empty version"],
+    ['{"verb":"updateCloudnet","id":"abcdef0123456789","version":"4.0.0-RC17","url":"https://example.com"}', "an address for CloudNet"],
     ['{"verb":"openPort","port":25570,"proto":"tcp","x":1}', "an extra field"],
     ['{"verb":"restart","port":1}', "a field restart does not take"],
     ['{"verb":"openPort","port":25570}', "a missing field"],
@@ -432,6 +450,47 @@ describe("the helper", () => {
     const failing = recordingSystem({ restart: true });
     const { answer } = await ask('{"verb":"restart"}\n', { system: failing.system });
     expect(answer).toMatchObject({ ok: false, code: "HOST_MESSAGE", message: expect.stringMatching(/Unit not found/) });
+  });
+
+  it("takes an update of CloudNet in, and says when it does not", async () => {
+    const line = '{"verb":"updateCloudnet","id":"abcdef0123456789","version":"4.0.0-RC17"}\n';
+    const updateCloudnet = vi.fn(async () => {});
+    expect((await ask(line, { updateCloudnet })).answer).toEqual({ ok: true, state: "updating" });
+    expect(updateCloudnet).toHaveBeenCalledWith({ id: "abcdef0123456789", version: "4.0.0-RC17" });
+    updateCloudnet.mockRejectedValueOnce(new HostError("UPDATE_REFUSED", "cloudnet.jar is not the one this build pins"));
+    expect((await ask(line, { updateCloudnet })).answer).toMatchObject({ ok: false, code: "UPDATE_REFUSED", message: expect.stringMatching(/pins/) });
+    expect((await ask(line)).answer).toMatchObject({ ok: false });
+  });
+
+  it("restarts neither CloudNet nor the runner into an update of CloudNet", async () => {
+    const { system, calls } = recordingSystem();
+    const update = vi.fn();
+    for (const line of ['{"verb":"restart"}\n', '{"verb":"update","version":"9.9.9"}\n']) {
+      const { answer } = await ask(line, { system, update, cloudnetUpdating: async () => true });
+      expect(answer, line).toMatchObject({ ok: false, code: "UPDATE_REFUSED" });
+    }
+    expect(calls).toEqual([]);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("changes no cluster and stops no CloudNet into an update of it", async () => {
+    const cluster = { status: vi.fn(), wireguard: vi.fn(), config: vi.fn(async () => "restarting" as const), stop: vi.fn(async () => {}) };
+    const requests = [
+      { verb: "clusterConfig", clusterId: "3f0e8f1c-9c1e-4a7e-8d37-6f1f0a2b9c10", self: "Node-1", nodes: [], restart: true },
+      { verb: "clusterLocal" },
+      { verb: "stopCloudnet" },
+    ];
+    const answers = async (updating: boolean) => {
+      const said = [];
+      for (const request of requests) {
+        said.push((await ask(`${JSON.stringify(request)}\n`, { cluster, cloudnetUpdating: async () => updating })).answer);
+      }
+      return said;
+    };
+    for (const answer of await answers(true)) expect(answer).toMatchObject({ ok: false, code: "UPDATE_REFUSED" });
+    expect(cluster.config).not.toHaveBeenCalled();
+    expect(cluster.stop).not.toHaveBeenCalled();
+    for (const answer of await answers(false)) expect(answer).toMatchObject({ ok: true });
   });
 
   it("acts on no port when its book is not one it wrote", async () => {

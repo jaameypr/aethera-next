@@ -12,7 +12,8 @@
  */
 export const CLOUDNET_FILES_FUNCTIONS = `# ── The files and backups of static services ────────────────────────────────
 
-# The backups: the runner's alone, outside CloudNet's folder.
+# The backups: the runner's alone, outside CloudNet's folder, and beside the
+# runner's own, so that an uninstall takes its key and they stay.
 CN_BACKUPS=/var/lib/aethera/cloudnet-backups
 
 # The folder of the backups and the files helper's two units.

@@ -161,13 +161,16 @@ describe("adding a node to a network", () => {
     expect(await NodeModel.countDocuments()).toBe(1);
   });
 
-  it("refuses a second node in the network with 409 NETWORK_HAS_NODE", async () => {
+  it("adds a second node to the network, and writes each to its log", async () => {
     const f = await networkFixture();
     await grantNodesManage(f.users.admin);
     await add(f, f.users.admin, { name: "cn1" });
-    const res = await add(f, f.users.admin, { name: "cn2" });
-    expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ code: "NETWORK_HAS_NODE" });
+    expect((await add(f, f.users.admin, { name: "cn2" })).status).toBe(201);
+    const entries = await ProjectLogModel.find({ projectKey: `_network:${f.id}`, action: "NETWORK_NODE_ADDED" }).sort({ _id: 1 }).lean();
+    expect(entries.map((e) => [e.actor.toString(), (e.details as { nodeName: string }).nodeName])).toEqual([
+      [f.users.admin, "cn1"],
+      [f.users.admin, "cn2"],
+    ]);
   });
 
   it("refuses a node name that waits in another network with 409, and moves nothing", async () => {
@@ -204,6 +207,7 @@ describe("the nodes of a network", () => {
     expect(Object.keys(body.nodes[0]).sort()).toEqual(["cloudnetVersion", "id", "name", "online", "state"]);
     expect(body.nodes[0]).toMatchObject({ name: "cn1", state: "active", online: true });
     expect(body.canManage).toBe(false);
+    expect(body.uninstall).toBeNull();
     expect(body.setup).toEqual({ ready: true });
   });
 
@@ -213,7 +217,21 @@ describe("the nodes of a network", () => {
     vi.mocked(setup.cloudnetSetup).mockReturnValueOnce({ ready: false, reason: "not-https" });
     const body = await (await callRoute(nodesRoute.GET, { method: "GET", user: f.users.manager, params: { key: f.key } })).json();
     expect(body.canManage).toBe(true);
+    expect(body.uninstall).toEqual({ keep: null, purge: null });
     expect(body.setup).toEqual({ ready: false, reason: "not-https" });
+  });
+
+  it("say what takes a node off its machine, to who may manage nodes", async () => {
+    const f = await networkFixture();
+    await grantNodesManage(f.users.manager);
+    vi.stubEnv("APP_PUBLIC_URL", "https://panel.example.com");
+    try {
+      const body = await (await callRoute(nodesRoute.GET, { method: "GET", user: f.users.manager, params: { key: f.key } })).json();
+      const keep = "curl -fsSL https://panel.example.com/api/nodes/install.sh | sudo sh -s -- --role cloudnet --uninstall";
+      expect(body.uninstall).toEqual({ keep, purge: `${keep} --purge` });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("leave out the nodes of other networks, and removed ones", async () => {

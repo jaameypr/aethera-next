@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
@@ -12,16 +12,19 @@ import {
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { crc32 } from "node:zlib";
 import { parseCloudnetConfig } from "@/host/cloudnet/config";
+import { ENDPOINT_COMMENT, FALLBACK_METRIC, PEER_COMMENT, WIREGUARD_INTERFACE } from "@/host/cloudnet/helper/wireguard-system";
 import { MANIFEST_NAME, SIGNATURE_NAME, cloudnetAsset, manifestText } from "@/host/protocol/release";
 import { ADOPTIUM_FINGERPRINT, ADOPTIUM_KEY, CLOUDNET_FILES } from "@/lib/nodes/cloudnet-pins";
 import { installScript, type CloudnetInstall } from "@/lib/nodes/install-script";
 import { CLOUDNET_FUNCTIONS, CLOUDNET_STOP_SECONDS, SERVICE_STOP_SECONDS, cloudnetFunctions } from "@/lib/nodes/install-cloudnet";
+import { CLOUDNET_UNINSTALL_ON_NODE } from "@/lib/constants/nodes";
 
 // The install script's CloudNet part (--role cloudnet), run by `sh` with its
 // system paths under a temp folder and the tools it asks on PATH as stubs:
@@ -97,8 +100,8 @@ const FAKE_FILES: Record<string, Buffer> = Object.fromEntries(
 /** The units, as Task 16 has them, with S4's SuccessExitStatus and PR A's helper lines. */
 const cloudnetUnit = (java: string) => `[Unit]
 Description=CloudNet node (Aethera)
-After=network-online.target
-Wants=network-online.target
+After=network-online.target aethera-wireguard.service
+Wants=network-online.target aethera-wireguard.service
 
 [Service]
 Type=simple
@@ -110,6 +113,7 @@ RuntimeDirectoryMode=0700
 Environment=CLOUDNET_CONFIG_LISTENERS=127.0.0.1%%1410 CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1 CLOUDNET_CONFIG_IPWHITELIST=127.0.0.1 CLOUDNET_CONFIG_JVMCOMMAND=${java}
 Environment=CLOUDNET_CONFIG_IPALIASES=public;0.0.0.0 CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS=60
 ExecStartPre=/usr/bin/mkfifo -m 0600 /run/cloudnet/console
+ExecStartPre=/bin/sh -c '[ ! -e /var/lib/aethera/cloudnet-helper/cluster/cluster.json ] || exec /usr/local/bin/aethera-runner cloudnet-config'
 ExecStart=/bin/sh -c 'exec 3<>/run/cloudnet/console; exec "$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' ${java}
 Restart=on-failure
 RestartSec=10
@@ -206,6 +210,7 @@ StandardInput=socket
 StandardOutput=socket
 StandardError=journal
 RuntimeMaxSec=300
+TimeoutStopSec=90
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/aethera/cloudnet-helper /etc/ufw /usr/local/bin /run
@@ -279,6 +284,78 @@ SystemCallArchitectures=native
 SystemCallFilter=@system-service
 InaccessiblePaths=-/var/run/docker.sock -/run/docker.sock -/var/lib/aethera/cloudnet-backups
 `;
+/** Nothing on a node alone in its network (its condition); else the cluster's interface, before CloudNet. */
+const WIREGUARD_SERVICE = `[Unit]
+Description=Aethera WireGuard between the nodes of a CloudNet network
+After=network-pre.target
+Before=cloudnet.service
+ConditionPathExists=/var/lib/aethera/cloudnet-helper/wireguard/state.json
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/aethera-runner wireguard
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/aethera/cloudnet-helper
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_READ_SEARCH
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
+`;
+
+/** The update of CloudNet: root's, without the rights to write where it likes (CloudNet's folder is its user's). */
+const UPDATE_SERVICE = `[Unit]
+Description=Aethera update of CloudNet
+After=network-online.target cloudnet.service
+Wants=network-online.target
+ConditionPathExists=/var/lib/aethera/cloudnet-helper/cloudnet-update/work.json
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/aethera-runner cloudnet-update
+RuntimeMaxSec=5400
+TimeoutStopSec=1200
+KillMode=mixed
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/aethera/cloudnet-helper /etc/aethera-runner /opt/cloudnet
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID CAP_KILL
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1
+SystemCallArchitectures=native
+InaccessiblePaths=-/var/run/docker.sock -/run/docker.sock
+
+[Install]
+WantedBy=multi-user.target
+`;
 
 const CLOUDNET: CloudnetInstall = {
   version: RUNNER_VERSION,
@@ -305,7 +382,6 @@ const CN_PATHS: [string, string][] = [
   ["CN_BIN", "/usr/local/bin"],
   ["CN_STATE", "/var/lib/aethera-runner"],
   ["CN_HELPER_STATE", "/var/lib/aethera/cloudnet-helper"],
-  ["CN_BACKUPS", "/var/lib/aethera/cloudnet-backups"],
   ["CN_DIR", "/opt/cloudnet"],
   ["CN_CONSOLE", "/run/cloudnet/console"],
   ["APT_KEYRINGS", "/etc/apt/keyrings"],
@@ -315,6 +391,7 @@ const CN_PATHS: [string, string][] = [
   ["UFW_SHARE", "/usr/share/ufw/iptables"],
   ["DOCKER_SOCKET", "/run/docker.sock"],
   ["SNAP_BIN", "/snap/bin"],
+  ["CN_BACKUPS", "/var/lib/aethera/cloudnet-backups"],
 ];
 /** Paths the CloudNet part may name outside its constants: what the units hold and what no run touches. */
 const NAMED = [
@@ -340,7 +417,7 @@ const osRelease = (id: string, version: string | null, codename = "bookworm") =>
 /** The machine's own tools on PATH; every other name there is a stub. */
 const LINKS = [
   "sh", "grep", "sed", "awk", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "chmod", "tr", "cut", "head", "tail", "wc", "dirname", "basename",
-  "readlink", "mktemp", "cmp", "openssl", "sha256sum", "unzip", "timeout", "sort", "ln",
+  "readlink", "mktemp", "cmp", "openssl", "sha256sum", "unzip", "timeout", "sort", "ln", "stat", "find",
 ];
 /**
  * The tools the script may hand a secret to: each logs its arguments to
@@ -444,6 +521,8 @@ const STUBS: Record<string, string[]> = {
     '    mkdir -p "$STUB_DIR/root/run/cloudnet"',
     '    [ -n "${STUB_CLOUDNET_DEAD:-}" ] || : > "$STUB_DIR/cloudnet-up" ;;',
     // The runner has its session with the panel, unless STUB_NO_SESSION: session-ok holds its version.
+    '  "enable aethera-cloudnet-update.service" | "enable aethera-wireguard.service") ;;',
+    '  "kill -s KILL aethera-cloudnet-update.service") ;;',
     '  "enable --now aethera-runner.service")',
     `    [ -n "\${STUB_NO_SESSION:-}" ] || printf "%s" "\${STUB_SESSION_VERSION:-${RUNNER_VERSION}}" > "$STUB_DIR/root/var/lib/aethera-runner/session-ok" ;;`,
     '  "disable --now cloudnet.service") rm -f "$STUB_DIR/cloudnet-up" ;;',
@@ -452,7 +531,9 @@ const STUBS: Record<string, string[]> = {
     '    if [ -n "${STUB_NO_INVOCATION:-}" ]; then echo ""',
     `    elif [ -n "\${STUB_RESTARTED:-}" ] && [ -s "$STUB_DIR/root/run/cloudnet/console" ]; then echo ${"1e".repeat(16)}`,
     `    else echo ${INVOCATION}; fi ;;`,
-    '  "disable --now "* | "stop "*) ;;',
+    '  "disable --now "* | "stop "* | "reset-failed "*) ;;',
+    // STUB_STAYS: a unit that does not stop.
+    '  "is-active "*) [ "$2" = "${STUB_STAYS:-}" ] || { echo inactive; exit 3; }; echo active ;;',
     // The runner at its place starts and has its session, as the version it
     // holds, unless that is STUB_NO_SESSION_AS; STUB_START_FAIL: systemd does not start it.
     '  "start aethera-runner.service" | "restart aethera-runner.service")',
@@ -463,7 +544,8 @@ const STUBS: Record<string, string[]> = {
     "esac",
   ],
   // ufw, its state in $STUB_DIR/ufw-stub: active (there or not) and rules (as
-  // show added prints them). STUB_UFW_FAIL is a call it fails. allow notes
+  // show added prints them). STUB_UFW_FAIL is a call it fails. delete takes
+  // a rule away, whatever its comment, from its rules and user.rules. allow notes
   // the IPV6 line of ufw's defaults it saw. As the real one, it writes its
   // files: allow into user.rules, default into its defaults; reset moves
   // each rules file aside and puts the package's in its place; enable and
@@ -486,6 +568,11 @@ const STUBS: Record<string, string[]> = {
     "    if [ \"${3:-}\" = comment ]; then echo \"ufw allow $2 comment '$4'\" >> \"$s/rules\"; else echo \"ufw allow $2\" >> \"$s/rules\"; fi",
     '    [ ! -d "$u" ] || echo "### tuple ### allow $2" >> "$u/user.rules"',
     '    echo "Rule added" ;;',
+    '  "delete "* | "route delete "*)',
+    '    shift; what=$*; [ "$1" != delete ] || { shift; what="route $*"; }',
+    '    { grep -vx -e "ufw $what" -e "ufw $what comment .*" "$s/rules" || true; } > "$s/rules.new"; mv "$s/rules.new" "$s/rules"',
+    '    { grep -vx "### tuple ### $what" "$u/user.rules" || true; } > "$u/user.rules.new"; cat "$u/user.rules.new" > "$u/user.rules"; rm "$u/user.rules.new"',
+    '    echo "Rule deleted" ;;',
     '  "default "*)',
     '    [ ! -f "$STUB_DIR/root/etc/default/ufw" ] || echo "# ufw default $2 $3" >> "$STUB_DIR/root/etc/default/ufw"',
     '    echo "Default $3 policy changed to \'$2\'" ;;',
@@ -519,12 +606,30 @@ const STUBS: Record<string, string[]> = {
     'sed -n "s|^ufw allow \\([0-9]*\\)/tcp.*|-A ufw6-user-input -p tcp -m tcp --dport \\1 -j ACCEPT|p" "$STUB_DIR/ufw-stub/rules"',
     'for p in ${STUB_LIVE6_EXTRA:-}; do echo "-A ufw6-user-input -p tcp -m tcp --dport $p -j ACCEPT"; done',
   ],
-  // getent passwd|group <name>: there for the names in STUB_GETENT and the users useradd made.
+  // getent passwd|group <name>: there for the names in STUB_GETENT and the
+  // users useradd made, with the home and uid (STUB_USER_UID) of each.
   getent: [
     'case " ${STUB_GETENT:-} " in *" $2 "*) echo "$2:x:999:999::/nonexistent:/usr/sbin/nologin"; exit 0 ;; esac',
     'grep -qx "$2" "$STUB_DIR/users" 2>/dev/null || exit 2',
-    'echo "$2:x:998:998::/nonexistent:/usr/sbin/nologin"',
+    'case "$2" in cloudnet) home=$STUB_DIR/root/opt/cloudnet ;; *) home=$STUB_DIR/root/var/lib/aethera-runner ;; esac',
+    'echo "$2:x:${STUB_USER_UID:-998}:${STUB_USER_UID:-998}::$home:/usr/sbin/nologin"',
   ],
+  // ip: the interface of $STUB_DIR/ip/link and the routes of $STUB_DIR/ip/routes,
+  // none when a test made none. STUB_IP_FAIL: it deletes nothing.
+  ip: [
+    'r="$STUB_DIR/ip/routes"; l="$STUB_DIR/ip/link"',
+    'case "$*" in *delete*) [ -z "${STUB_IP_FAIL:-}" ] || { echo "RTNETLINK answers: Operation not permitted" >&2; exit 2; } ;; esac',
+    'case "$*" in',
+    '  "link show dev "*) [ "$(cat "$l" 2>/dev/null)" = "$4" ] || { echo "Device \\"$4\\" does not exist." >&2; exit 1; } ;;',
+    '  "link delete dev "*) [ "$(cat "$l" 2>/dev/null)" = "$4" ] || exit 1; rm "$l" ;;',
+    '  "-4 route show") cat "$r" 2>/dev/null || true ;;',
+    '  "route delete unreachable "*)',
+    '    grep -qx "unreachable $4 $5 $6 *" "$r" || exit 2',
+    '    { grep -vx "unreachable $4 $5 $6 *" "$r" || true; } > "$r.new"; mv "$r.new" "$r" ;;',
+    "  *) exit 1 ;;",
+    "esac",
+  ],
+  groupdel: ["true"],
   // The user is the last argument. STUB_PIPE: the pipe the install writes
   // to breaks then, as when what reads it is gone with the session.
   useradd: ['for name; do :; done', 'echo "$name" >> "$STUB_DIR/users"', '[ -z "${STUB_PIPE:-}" ] || kill -PIPE $PPID'],
@@ -674,6 +779,18 @@ describe("the CloudNet part's values", () => {
     ["no key", { releaseKeyPem: "" }],
   ])("refuses %s", (_what, change) => {
     expect(() => cloudnetFunctions({ ...CLOUDNET, ...change } as CloudnetInstall)).toThrow();
+  });
+
+  it("keeps the script on the node where the panel says it is", () => {
+    expect(CLOUDNET_FUNCTIONS).toContain("\nCN_SCRIPT=$LIB_DIR/cloudnet-node.sh\n");
+    expect(CLOUDNET_UNINSTALL_ON_NODE).toBe("sudo sh /usr/local/lib/aethera/cloudnet-node.sh --role cloudnet --uninstall");
+  });
+
+  it("takes away the cluster's interface and route by the names the helper gives them", () => {
+    expect(CLOUDNET_FUNCTIONS).toContain(`\nCN_INTERFACE=${WIREGUARD_INTERFACE}\nCN_ROUTE_METRIC=${FALLBACK_METRIC}\n`);
+    // Next to the panel, where only the node's own rules go: those of its cluster are named too.
+    expect([ENDPOINT_COMMENT, PEER_COMMENT]).toEqual(["aethera-wireguard", "aethera-cluster"]);
+    expect(CLOUDNET_FUNCTIONS).toContain("comment 'aethera-\\(cloudnet\\|wireguard\\|cluster\\)'");
   });
 
   it("names each of its system paths once, in its constant, and no other but the units' and the ones no run touches", () => {
@@ -1032,7 +1149,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       refused(
         accepted(),
         {},
-        "CloudNet is installed here already. No command of this panel removes a CloudNet node yet: to install one again, start from a fresh machine.",
+        "CloudNet is installed here already. To install it again, remove it first: run this command with --role cloudnet --uninstall and no other option, as the panel shows it.",
       );
     });
 
@@ -1048,7 +1165,10 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       ["etc/systemd/system/aethera-cloudnet-helper@.service", "file"],
       ["etc/systemd/system/aethera-cloudnet-files.socket", "file"],
       ["etc/systemd/system/aethera-cloudnet-files@.service", "file"],
+      ["etc/systemd/system/aethera-cloudnet-update.service", "file"],
       ["var/lib/aethera/cloudnet-backups", "dir"],
+      ["usr/local/lib/aethera/cloudnet-node.sh", "file"],
+      ["etc/systemd/system/aethera-wireguard.service", "file"],
       ["etc/aethera-runner", "link"],
       ["var/lib/aethera-runner", "link"],
       ["var/lib/aethera/cloudnet-helper", "link"],
@@ -1058,6 +1178,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       ["etc/systemd/system/aethera-runner.service", "link"],
       ["etc/systemd/system/aethera-cloudnet-helper.socket", "link"],
       ["etc/systemd/system/aethera-cloudnet-helper@.service", "link"],
+      ["etc/systemd/system/aethera-wireguard.service", "link"],
     ])("what an install makes, there before: %s (%s)", (at, kind) => {
       mkdirSync(path.dirname(sys(at)), { recursive: true });
       if (kind === "dir") mkdirSync(sys(at));
@@ -1079,7 +1200,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         accepted(),
         { STUB_GETENT: "cloudnet" },
         `Already on this machine: ${sys("var/lib/aethera-runner")}, ${sys("opt/cloudnet")}, ${sys("etc/systemd/system/cloudnet.service")}, the user or group cloudnet. ` +
-          "A CloudNet install that was cut short left this, or something else uses it, and the install's undo would remove it. Nothing was changed: remove it, then run this again.",
+          "A CloudNet install that was cut short left this, or something else uses it, and the install's undo would remove it. Nothing was changed. --role cloudnet --uninstall removes what an install left (with --purge also the data an uninstall kept); else remove it yourself. Then run this again.",
       );
     });
 
@@ -1175,7 +1296,6 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       ["--backup-dir", "/srv/backup"],
       ["--yes"],
       ["--firewall"],
-      ["--uninstall"],
       ["--allowed-images", "ghcr.io/me/mc"],
       ["--server-hardening"],
       ["--routing-subnet", "10.214.0.0/16"],
@@ -1242,7 +1362,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         [["--token", TOKEN], text],
         [["--token", TOKEN, "--firewall"], text],
         [["--update"], "This machine is a CloudNet node. --update is for servers nodes. Here it is --role cloudnet --update."],
-        [["--uninstall"], "This machine is a CloudNet node. --uninstall is for servers nodes."],
+        [["--uninstall"], "This machine is a CloudNet node. --uninstall is for servers nodes. Here it is --role cloudnet --uninstall."],
         [["--firewall"], "This machine is a CloudNet node. --firewall is for servers nodes."],
         [["--firewall-off"], "This machine is a CloudNet node. --firewall-off is for servers nodes."],
       ] as [string[], string][]) {
@@ -1271,6 +1391,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
     const OLD_RUNNER = FAKE_RUNNER.replaceAll(RUNNER_VERSION, "1.3.0");
     const RUNNER = "usr/local/bin/aethera-runner";
     const LOCK = "var/lib/aethera/cloudnet-helper/update.lock";
+    const RESULT = "var/lib/aethera/cloudnet-helper/last-update.json";
 
     const UNIT = "etc/systemd/system";
     const BACKUPS = "var/lib/aethera/cloudnet-backups";
@@ -1316,6 +1437,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         [`${UNIT}/cloudnet.service`]: `[Service]\n${cloudnetPaths()} -${sys(BACKUPS)}\n\n[Install]\n`,
         [`${UNIT}/aethera-cloudnet-files.socket`]: expect.any(String),
         [`${UNIT}/aethera-cloudnet-files@.service`]: expect.any(String),
+        [RESULT]: expect.stringContaining('"ok":true'),
       });
       expect(plain(`${UNIT}/aethera-cloudnet-files.socket`)).toBe(FILES_SOCKET);
       expect(plain(`${UNIT}/aethera-cloudnet-files@.service`)).toBe(FILES_SERVICE);
@@ -1417,7 +1539,10 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
     it("waits for no other update: one under way refuses it, one whose process is gone does not", () => {
       writeFileSync(sys(LOCK), `${process.pid}\n`);
       const res = run(UPDATE);
-      expect(res.out).toContain(`An update of this runner is under way (${sys(LOCK)}): try again in a few minutes.`);
+      expect(res.out).toContain(
+        `An update of this runner is under way (${sys(LOCK)}): try again in a few minutes. ` +
+          "If it stays so, stop the runner (systemctl stop aethera-runner) and run this command again.",
+      );
       expect(res.status).toBe(1);
       expect(res.calls).not.toContain("systemctl");
       expect(readFileSync(sys(RUNNER), "utf-8")).toBe(OLD_RUNNER);
@@ -1427,6 +1552,81 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       writeFileSync(sys(LOCK), `${gone}\n`);
       expect(run(UPDATE).status).toBe(0);
       expect(existsSync(sys(LOCK))).toBe(false);
+    });
+
+    it("takes a lock older than 5 minutes as left behind, also when its number is another process's now, or it has none", () => {
+      const minutesOld = (minutes: number) => {
+        const at = new Date(Date.now() - minutes * 60_000);
+        utimesSync(sys(LOCK), at, at);
+      };
+      for (const holder of [`${process.pid}\n`, ""]) {
+        writeFileSync(sys(RUNNER), OLD_RUNNER, { mode: 0o755 });
+        writeFileSync(sys(LOCK), holder);
+        minutesOld(4);
+        expect(run(UPDATE).out).toContain("An update of this runner is under way");
+        minutesOld(6);
+        const res = run(UPDATE);
+        expect(res.status, res.out).toBe(0);
+        expect(existsSync(sys(LOCK))).toBe(false);
+      }
+    });
+
+    it("says that an update before was cut short (a power cut), and where the runner before that is", () => {
+      const CUT_SHORT = "An update before this one was cut short";
+      writeFileSync(sys(`${RUNNER}.old`), OLD_RUNNER);
+      const gone = spawnSync(sh, ["-c", "echo $$"]).stdout.toString().trim();
+      writeFileSync(sys(LOCK), `${gone}\n`);
+      const res = run(UPDATE);
+      expect(res.out).toContain(CUT_SHORT);
+      expect(res.out).toContain(`${sys(RUNNER)}.old`);
+      expect(res.status, res.out).toBe(0);
+      // Not of one that had ended: its result is there.
+      writeFileSync(sys(RUNNER), OLD_RUNNER, { mode: 0o755 });
+      writeFileSync(sys(LOCK), `${gone}\n`);
+      writeFileSync(sys(RESULT), '{"version":"1.4.0","ok":true,"at":"2026-12-13T10:00:00.000Z"}');
+      const next = run(UPDATE);
+      expect(next.out).not.toContain(CUT_SHORT);
+      expect(next.status, next.out).toBe(0);
+    });
+
+    it("writes how it ended in place of how the update before did, as the helper would, and nothing when it failed", async () => {
+      writeFileSync(sys(RESULT), '{"version":"1.4.0","ok":false,"at":"2026-12-13T10:00:00.000Z","reason":"The new runner had no session"}');
+      expect(run(UPDATE).status).toBe(0);
+      const { readLastUpdate } = await import("@/host/cloudnet/helper/update");
+      const said = await readLastUpdate(sys(RESULT));
+      expect(said).toEqual({ version: RUNNER_VERSION, ok: true, at: expect.any(String) });
+      expect(Math.abs(Date.now() - Date.parse(said!.at))).toBeLessThan(60_000);
+      expect(mode(sys(RESULT))).toBe(0o644);
+
+      writeFileSync(sys(RUNNER), OLD_RUNNER, { mode: 0o755 });
+      rmSync(sys(`${RUNNER}.old`));
+      back(run(UPDATE, { STUB_START_FAIL: "1" }));
+      expect(existsSync(sys(RESULT))).toBe(false);
+    });
+
+    it("goes through where the runner before put a folder, or a link to one, in session-ok's place", () => {
+      const marker = sys("var/lib/aethera-runner/session-ok");
+      const elsewhere = path.join(dir, "elsewhere");
+      mkdirSync(elsewhere);
+      writeFileSync(path.join(elsewhere, "kept"), "x");
+      for (const plant of [
+        () => {
+          mkdirSync(path.join(marker, "a"), { recursive: true });
+          writeFileSync(path.join(marker, "a", "b"), "x");
+          symlinkSync(elsewhere, path.join(marker, "link"));
+        },
+        () => symlinkSync(elsewhere, marker),
+      ]) {
+        writeFileSync(sys(RUNNER), OLD_RUNNER, { mode: 0o755 });
+        rmSync(marker, { recursive: true, force: true });
+        plant();
+        const res = run(UPDATE);
+        expect(res.status, res.out).toBe(0);
+        expect(readFileSync(marker, "utf-8")).toBe(RUNNER_VERSION);
+        expect(lstatSync(marker).isFile()).toBe(true);
+        // Only the link goes, never what it leads to.
+        expect(readdirSync(elsewhere)).toEqual(["kept"]);
+      }
     });
 
     it.each([
@@ -1505,6 +1705,8 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       "aethera-cloudnet-helper@.service",
       "aethera-cloudnet-files.socket",
       "aethera-cloudnet-files@.service",
+      "aethera-cloudnet-update.service",
+      "aethera-wireguard.service",
     ];
     /** A file of the install, with the temp root taken out of it. */
     const read = (at: string) => readFileSync(sys(at), "utf-8").replaceAll(root, "");
@@ -1552,7 +1754,14 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       }
       expect(users()).toEqual([]);
       expect(readdirSync(sys("tmp"))).toEqual([]);
-      for (const unit of ["aethera-runner.service", "cloudnet.service", "aethera-cloudnet-helper.socket", "aethera-cloudnet-files.socket"]) {
+      for (const unit of [
+        "aethera-runner.service",
+        "cloudnet.service",
+        "aethera-cloudnet-helper.socket",
+        "aethera-cloudnet-files.socket",
+        "aethera-cloudnet-update.service",
+        "aethera-wireguard.service",
+      ]) {
         expect(calls.split("\n")).toContain(`systemctl disable --now ${unit}`);
       }
     }
@@ -1566,7 +1775,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       expect(res.out).toContain("[aethera] Enrolled as node n-1.");
       inOrder(res.calls, [
         "apt-get update -qq",
-        "apt-get install -y -qq --no-install-recommends ca-certificates curl openssl libatomic1 ufw unzip iproute2",
+        "apt-get install -y -qq --no-install-recommends ca-certificates curl openssl libatomic1 ufw unzip iproute2 wireguard-tools",
         `curl -fsSL --proto =https --tlsv1.2 --retry 3 --max-filesize 400M -o ${sys("tmp")}`,
         `${PANEL}/test/cloudnet/aethera-runner-cloudnet-linux-amd64`,
         `${PANEL}/test/cloudnet/aethera-runner-cloudnet.manifest`,
@@ -1577,6 +1786,8 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         `install -d -m 0700 -o aethera-runner -g aethera-runner ${sys("var/lib/aethera-runner")}`,
         `install -d -m 0755 -o root -g root ${sys("var/lib/aethera/cloudnet-helper")}`,
         `install -d -m 0750 -o cloudnet -g cloudnet ${sys("opt/cloudnet")}`,
+        // What the helper writes of a cluster: root's, for CloudNet's user to read.
+        `install -d -m 2750 -o root -g cloudnet ${sys("var/lib/aethera/cloudnet-helper/cluster")}`,
         `runuser -u aethera-runner -w AETHERA_INSTALL_TOKEN,AETHERA_RUNNER_STATE,NODE_EXTRA_CA_CERTS -- ${sys("usr/local/bin/aethera-runner")} enroll --panel ${PANEL}`,
         "  token set",
         `^aethera-runner enroll --panel ${PANEL}`,
@@ -1586,6 +1797,8 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         `chown -R cloudnet:cloudnet ${sys("opt/cloudnet")}`,
         `install -d -m 0700 -o aethera-runner -g aethera-runner ${sys("var/lib/aethera/cloudnet-backups")}`,
         "systemctl daemon-reload",
+        "systemctl enable aethera-cloudnet-update.service",
+        "systemctl enable aethera-wireguard.service",
         "systemctl enable --now aethera-cloudnet-files.socket",
         "systemctl enable --now cloudnet.service aethera-cloudnet-helper.socket",
         "ss -Hltn",
@@ -1655,6 +1868,8 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       expect(read("etc/systemd/system/aethera-cloudnet-helper@.service")).toBe(HELPER_SERVICE);
       expect(read("etc/systemd/system/aethera-cloudnet-files.socket")).toBe(FILES_SOCKET);
       expect(read("etc/systemd/system/aethera-cloudnet-files@.service")).toBe(FILES_SERVICE);
+      expect(read("etc/systemd/system/aethera-cloudnet-update.service")).toBe(UPDATE_SERVICE);
+      expect(read("etc/systemd/system/aethera-wireguard.service")).toBe(WIREGUARD_SERVICE);
       for (const unit of UNITS) expect(mode(sys(`etc/systemd/system/${unit}`)), unit).toBe(0o644);
 
       // The REST user: created, then given its scope, each its own command,
@@ -1696,6 +1911,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         nodePort: 1410,
         restPort: 2812,
         wireguardPort: 51820,
+        servicePorts: [44955, 65535],
         eulaAcceptedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/),
       });
       expect(Math.abs(Date.parse(config.eulaAcceptedAt) - Date.now())).toBeLessThan(60_000);
@@ -2088,10 +2304,16 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       expect(res.status).toBe(1);
       expect(res.out).toContain("The install stopped at step 4 of 9. Undoing what it did...");
       expect(res.out).toContain(
-        "Not everything could be removed: the user or group cloudnet. Remove it, then run this again. What apt installed stays (Java, ufw and the rest), and Adoptium's apt source.",
+        "Not everything could be removed: the user or group cloudnet. Remove it with --role cloudnet --uninstall, then run this again. What apt installed stays (Java, ufw and the rest), and Adoptium's apt source.",
       );
       expect(res.out).not.toContain("Undone.");
       expect(users()).toEqual(["cloudnet"]);
+      // The mark stays, and the uninstall takes the rest by it.
+      expect(readdirSync(sys("etc/aethera-runner"))).toEqual(["role"]);
+      const after = run(["--role", "cloudnet", "--uninstall", "--yes"], {}, { with: ["ufw"] });
+      expect(after.status, after.out).toBe(0);
+      expect(users()).toEqual([]);
+      expect(existsSync(sys("etc/aethera-runner"))).toBe(false);
     });
 
     it("a CA certificate openssl cannot read stops at step 3, and undoes", () => {
@@ -2101,6 +2323,426 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       expect(res.out).toContain(`The CA certificate ${ca} is not one openssl can read.`);
       undone(res, 3);
       expect(res.calls).not.toContain("enroll");
+    });
+  });
+
+  describe("the uninstall (--role cloudnet --uninstall)", () => {
+    const UNINSTALL = ["--role", "cloudnet", "--uninstall"];
+    const UFW = { with: ["ufw"] };
+    const NOTE = "AETHERA-KEPT.txt";
+    const users = () => (existsSync(path.join(dir, "users")) ? readFileSync(path.join(dir, "users"), "utf-8").split("\n").filter(Boolean) : []);
+    const rules = () => readFileSync(path.join(dir, "ufw-stub", "rules"), "utf-8");
+    const ufwOn = () => existsSync(path.join(dir, "ufw-stub", "active"));
+    const read = (at: string) => readFileSync(sys(at), "utf-8");
+    /** A finished install, with some of CloudNet's data, a backup and a port the panel opened. */
+    function installed(env: Record<string, string> = {}) {
+      writeFileSync(path.join(dir, "files", "install.sh"), scriptFor(CLOUDNET));
+      const res = run(accepted(), env);
+      expect(res.status, res.out).toBe(0);
+      mkdirSync(sys("opt/cloudnet/local/services/lobby-1/world"), { recursive: true });
+      writeFileSync(sys("opt/cloudnet/local/services/lobby-1/world/level.dat"), "a world", { mode: 0o644 });
+      writeFileSync(sys("var/lib/aethera/cloudnet-backups/b1.tar.gz"), "a backup", { mode: 0o644 });
+      writeFileSync(path.join(dir, "ufw-stub", "rules"), `${rules()}ufw allow 25570/tcp comment 'aethera-port'\n`);
+      return res;
+    }
+    /** The units an uninstall stops and takes away, those of the services' files too. */
+    const UNITS = [
+      "aethera-runner.service",
+      "aethera-cloudnet-helper.socket",
+      "aethera-cloudnet-helper@.service",
+      "aethera-cloudnet-files.socket",
+      "aethera-cloudnet-files@.service",
+      "aethera-cloudnet-update.service",
+      "cloudnet.service",
+      "aethera-wireguard.service",
+    ];
+    /** The node is in a cluster: its key and peers, its interface, the route for the range, and the rules for two peers. */
+    const RANGE = "10.71.5.0/24";
+    const PEER_RULES =
+      "ufw allow from 203.0.113.7 to any port 51820 proto udp comment 'aethera-wireguard'\n" +
+      "ufw allow in on aethera0 from 10.71.5.2 to 10.71.5.1 port 1410,44950:45049 proto tcp comment 'aethera-cluster'\n";
+    const OWN_ROUTES = "default via 192.0.2.1 dev eth0 \nunreachable 10.9.0.0/24 metric 50 \nunreachable 192.168.7.0/24 metric 4294967294 \n";
+    const routes = () => readFileSync(path.join(dir, "ip", "routes"), "utf-8");
+    const linkThere = () => existsSync(path.join(dir, "ip", "link"));
+    function clustered() {
+      installed();
+      mkdirSync(sys("var/lib/aethera/cloudnet-helper/wireguard"), { mode: 0o700 });
+      writeFileSync(sys("var/lib/aethera/cloudnet-helper/wireguard/private.key"), "a key\n", { mode: 0o600 });
+      writeFileSync(sys("var/lib/aethera/cloudnet-helper/wireguard/state.json"), "{}\n", { mode: 0o600 });
+      writeFileSync(sys("var/lib/aethera/cloudnet-helper/cluster/cluster.json"), "{}\n", { mode: 0o640 });
+      mkdirSync(path.join(dir, "ip"), { recursive: true });
+      writeFileSync(path.join(dir, "ip", "link"), "aethera0");
+      writeFileSync(path.join(dir, "ip", "routes"), `${OWN_ROUTES}unreachable ${RANGE} metric 4294967294 \n`);
+      writeFileSync(path.join(dir, "ufw-stub", "rules"), `${rules()}${PEER_RULES}`);
+    }
+    /** Nothing of the node is left but, maybe, its data. */
+    function nodeGone() {
+      for (const at of [
+        "etc/aethera-runner",
+        "var/lib/aethera-runner",
+        "var/lib/aethera/cloudnet-helper",
+        "usr/local/bin/aethera-runner",
+        "usr/local/bin/aethera-runner.old",
+        "usr/local/lib/aethera",
+        ...UNITS.map((unit) => `etc/systemd/system/${unit}`),
+      ]) {
+        expect(existsSync(sys(at)), at).toBe(false);
+      }
+      expect(users()).toEqual([]);
+    }
+
+    it("the install keeps this script on the node, for root, and says how to remove it without the panel", () => {
+      const res = installed();
+      expect(read("usr/local/lib/aethera/cloudnet-node.sh")).toBe(scriptFor(CLOUDNET));
+      expect(mode(sys("usr/local/lib/aethera/cloudnet-node.sh"))).toBe(0o700);
+      expect(res.out).toContain(`sudo sh ${sys("usr/local/lib/aethera/cloudnet-node.sh")} --role cloudnet --uninstall`);
+      expect(res.calls).toContain(`${PANEL}/api/nodes/install.sh`);
+    });
+
+    it.each([
+      ["not there", null],
+      ["cut short", "#!/bin/sh\nset -eu\n"],
+      ["a page of a proxy", "<html>\n"],
+    ])("a script that cannot be kept (%s) does not fail the install, and nothing of it stays", (_what, text) => {
+      if (text !== null) writeFileSync(path.join(dir, "files", "install.sh"), text);
+      const res = run(accepted());
+      expect(res.status, res.out).toBe(0);
+      expect(res.out).toContain("This script could not be kept on the node.");
+      expect(existsSync(sys("usr/local/lib/aethera"))).toBe(false);
+    });
+
+    it("takes the node away and keeps CloudNet's data and the backups, root's alone, and says where", () => {
+      installed();
+      writeFileSync(sys("usr/local/bin/aethera-runner.old"), "x");
+      mkdirSync(sys("etc/systemd/system/cloudnet.service.d"));
+      writeFileSync(sys("etc/systemd/system/cloudnet.service.d/50-x.conf"), "[Service]\n");
+      for (const unit of ["aethera-cloudnet-files.socket", "aethera-cloudnet-files@.service"]) writeFileSync(sys(`etc/systemd/system/${unit}`), "[Unit]\n");
+      mkdirSync(sys("etc/systemd/system/multi-user.target.wants"));
+      symlinkSync(sys("etc/systemd/system/cloudnet.service"), sys("etc/systemd/system/multi-user.target.wants/cloudnet.service"));
+      const res = run([...UNINSTALL, "--yes"], {}, UFW);
+      expect(res.status, res.out).toBe(0);
+      nodeGone();
+      expect(existsSync(sys("etc/systemd/system/cloudnet.service.d"))).toBe(false);
+      expect(readdirSync(sys("etc/systemd/system/multi-user.target.wants"))).toEqual([]);
+
+      for (const [at, file, text] of [
+        ["opt/cloudnet", "local/services/lobby-1/world/level.dat", "a world"],
+        ["var/lib/aethera/cloudnet-backups", "b1.tar.gz", "a backup"],
+      ]) {
+        expect(mode(sys(at)), at).toBe(0o700);
+        expect(read(`${at}/${file}`)).toBe(text);
+        expect(mode(sys(`${at}/${file}`)) & 0o077, file).toBe(0);
+        expect(read(`${at}/${NOTE}`)).toContain("The CloudNet node of Aethera on this machine was removed on ");
+        expect(res.calls).toContain(`chown -h root:root ${sys(at)}\n`);
+        expect(res.calls).toContain(`chown -hR root:root ${sys(at)}\n`);
+      }
+      expect(res.out).toContain(`Its data stays in ${sys("opt/cloudnet")} and ${sys("var/lib/aethera/cloudnet-backups")}, readable by root only.`);
+      expect(res.out).toContain("If the panel still shows this node, remove it there too.");
+
+      // The runner stops first and CloudNet last; the data is root's before its user is deleted.
+      const lines = res.calls.split("\n");
+      const order = [
+        "systemctl disable --now aethera-runner.service",
+        "systemctl disable --now aethera-cloudnet-helper.socket",
+        "systemctl stop aethera-cloudnet-helper@*.service",
+        "systemctl disable --now cloudnet.service",
+        "systemctl daemon-reload",
+        "ufw --force disable",
+        `chown -hR root:root ${sys("opt/cloudnet")}`,
+        `chown -hR root:root ${sys("var/lib/aethera/cloudnet-backups")}`,
+        "userdel cloudnet",
+      ].map((line) => lines.indexOf(line));
+      expect(order).not.toContain(-1);
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+      // Nothing is asked of the panel, the runner or CloudNet.
+      expect(res.calls).not.toMatch(/^(curl|runuser|aethera-runner|apt-get)/m);
+    });
+
+    it("with --purge the data and the backups go too", () => {
+      installed();
+      const res = run([...UNINSTALL, "--purge", "--yes"], {}, UFW);
+      expect(res.status, res.out).toBe(0);
+      nodeGone();
+      expect(existsSync(sys("opt/cloudnet"))).toBe(false);
+      expect(existsSync(sys("var/lib/aethera"))).toBe(false);
+      expect(res.out).toContain("Done: the CloudNet node and its data are removed from this machine.");
+    });
+
+    it("ufw is off again after it, without a rule, its defaults as they were; SSH's rule goes only once ufw is off", () => {
+      mkdirSync(sys("proc/sys/net/ipv6"), { recursive: true });
+      const defaults = 'IPV6=no\\nDEFAULT_INPUT_POLICY="DROP"\\n';
+      installed({ STUB_UFW_DEFAULTS: defaults });
+      expect(read("etc/default/ufw")).toContain("IPV6=yes");
+      const res = run([...UNINSTALL, "--yes"], {}, UFW);
+      expect(res.status, res.out).toBe(0);
+      expect(ufwOn()).toBe(false);
+      expect(rules()).toBe("");
+      expect(read("etc/ufw/user.rules")).toBe("# ufw: user.rules\n");
+      expect(read("etc/ufw/ufw.conf")).toBe("ENABLED=no\n");
+      expect(read("etc/default/ufw")).toBe(defaults.replaceAll("\\n", "\n"));
+      expect(res.out).toContain("ufw is off again, as it was before the install");
+      const lines = res.calls.split("\n");
+      expect(lines.indexOf("ufw delete allow 22/tcp")).toBeGreaterThan(lines.indexOf("ufw --force disable"));
+    });
+
+    it("ufw's defaults that the owner changed after the install stay", () => {
+      installed();
+      writeFileSync(sys("etc/default/ufw"), "IPV6=yes\n# mine\n");
+      expect(run([...UNINSTALL, "--yes"], {}, UFW).status).toBe(0);
+      expect(read("etc/default/ufw")).toBe("IPV6=yes\n# mine\n");
+    });
+
+    it("with a rule of the owner's, ufw stays on, with it and SSH's: nobody is locked out", () => {
+      installed();
+      writeFileSync(path.join(dir, "ufw-stub", "rules"), `${rules()}ufw allow 8080/tcp\nufw route allow 9000/udp comment 'aethera-wg'\n`);
+      const res = run([...UNINSTALL, "--yes"], {}, UFW);
+      expect(res.status, res.out).toBe(0);
+      nodeGone();
+      expect(ufwOn()).toBe(true);
+      expect(res.calls).not.toContain("--force disable");
+      expect(rules()).toBe("ufw allow 22/tcp comment 'aethera-ssh'\nufw allow 8080/tcp\n");
+      expect(res.out).toContain("ufw has rules of yours, so it stays as it is");
+      expect(res.out).toContain("The install's rule for SSH stays too, so that you are not locked out: allow 22/tcp.");
+    });
+
+    it("a ufw that does not go off keeps every rule, SSH's with them, and that is said", () => {
+      installed();
+      const res = run([...UNINSTALL, "--yes"], { STUB_UFW_HALF: "1" }, UFW);
+      expect(res.status, res.out).toBe(0);
+      expect(rules()).toContain("ufw allow 22/tcp comment 'aethera-ssh'");
+      expect(res.calls).not.toContain("ufw delete");
+      expect(res.out).toContain("ufw is still on, or does not say that it is off: its rules stay, SSH open");
+    });
+
+    it("a ufw that does not answer, or is gone, does not hold the uninstall up", () => {
+      installed();
+      const broken = run([...UNINSTALL, "--yes"], { STUB_UFW_BROKEN: "1" }, UFW);
+      expect(broken.status, broken.out).toBe(0);
+      expect(broken.out).toContain("ufw does not say its rules");
+      nodeGone();
+    });
+
+    it("a second time there is nothing to remove; --purge then deletes the data that was kept", () => {
+      installed();
+      expect(run([...UNINSTALL, "--yes"], {}, UFW).status).toBe(0);
+      const again = run([...UNINSTALL, "--yes"], {}, UFW);
+      expect(again.status, again.out).toBe(0);
+      expect(again.out).toContain("The CloudNet node was removed from this machine before. Its data is in ");
+      expect(again.calls).not.toMatch(CHANGES);
+      expect(read("opt/cloudnet/local/services/lobby-1/world/level.dat")).toBe("a world");
+      // An install says what is in its way, and what takes it away.
+      refused(accepted(), {}, `Already on this machine: ${sys("opt/cloudnet")}, ${sys("var/lib/aethera/cloudnet-backups")}.`);
+      const purge = run([...UNINSTALL, "--purge", "--yes"], {}, UFW);
+      expect(purge.status, purge.out).toBe(0);
+      expect(purge.out).toContain("Done: CloudNet's data is deleted.");
+      expect(existsSync(sys("opt/cloudnet"))).toBe(false);
+      expect(existsSync(sys("var/lib/aethera"))).toBe(false);
+      const none = run([...UNINSTALL, "--purge", "--yes"], {}, UFW);
+      expect(none.status).toBe(0);
+      expect(none.out).toContain("There is no CloudNet node on this machine: nothing to remove.");
+      // And the machine takes an install again.
+      expect(run(accepted(), {}, UFW).status).toBe(0);
+    });
+
+    it("works on an install that was killed half way", () => {
+      mkdirSync(sys("etc/aethera-runner"));
+      writeFileSync(sys("etc/aethera-runner/role"), "cloudnet\n");
+      writeFileSync(sys("usr/local/bin/aethera-runner"), FAKE_RUNNER);
+      mkdirSync(sys("var/lib/aethera-runner"));
+      writeFileSync(path.join(dir, "users"), "aethera-runner\n");
+      const res = run([...UNINSTALL, "--yes"]);
+      expect(res.status, res.out).toBe(0);
+      nodeGone();
+      expect(res.calls).not.toMatch(/^ufw /m);
+    });
+
+    it("works on an install killed right after its first change: an empty folder", () => {
+      mkdirSync(sys("etc/aethera-runner"));
+      const res = run([...UNINSTALL, "--yes"]);
+      expect(res.status, res.out).toBe(0);
+      expect(existsSync(sys("etc/aethera-runner"))).toBe(false);
+    });
+
+    it("what it cannot remove keeps the mark, is said, and a second run finishes it", () => {
+      installed();
+      const res = run([...UNINSTALL, "--yes"], { STUB_USERDEL_FAIL: "cloudnet" }, UFW);
+      expect(res.status).toBe(1);
+      expect(res.out).toContain("Not everything could be removed: the user or group cloudnet. Run this again");
+      expect(read("etc/aethera-runner/role")).toBe("cloudnet\n");
+      const again = run([...UNINSTALL, "--yes"], {}, UFW);
+      expect(again.status, again.out).toBe(0);
+      nodeGone();
+      expect(read("opt/cloudnet/local/services/lobby-1/world/level.dat")).toBe("a world");
+    });
+
+    it("a CloudNet that does not stop stops the uninstall before anything is removed", () => {
+      installed();
+      const before = files();
+      const res = run([...UNINSTALL, "--yes"], { STUB_STAYS: "cloudnet.service" }, UFW);
+      expect(res.status).toBe(1);
+      expect(res.out).toContain("cloudnet.service did not stop");
+      expect(files()).toEqual(before);
+      expect(users()).toEqual(["aethera-runner", "cloudnet"]);
+      expect(res.calls).not.toMatch(/^ufw (delete|--force)/m);
+    });
+
+    it("ends what still runs as the node's users, and nothing else", () => {
+      installed();
+      const child = spawn("sleep", ["60"]);
+      const other = spawn("sleep", ["60"]);
+      try {
+        // The stand-in for /proc names one of the two, which is this user's.
+        mkdirSync(sys(`proc/${child.pid}`), { recursive: true });
+        run([...UNINSTALL, "--yes"], { STUB_USER_UID: String(process.getuid!()) }, UFW);
+        expect(spawnSync("sh", ["-c", `kill -0 ${other.pid}`]).status).toBe(0);
+        const state = readFileSync(`/proc/${child.pid}/stat`, "utf-8").split(") ")[1]?.[0];
+        expect(state).toBe("Z");
+      } finally {
+        child.kill("SIGKILL");
+        other.kill("SIGKILL");
+      }
+    });
+
+    it.each(["etc/aethera-runner", "var/lib/aethera-runner", "var/lib/aethera/cloudnet-helper", "opt/cloudnet", "var/lib/aethera/cloudnet-backups"])(
+      "%s turned into a link is not followed: refused, nothing changed, what it names untouched",
+      (at) => {
+        installed();
+        const target = path.join(dir, "elsewhere");
+        mkdirSync(target);
+        writeFileSync(path.join(target, "mine"), "mine");
+        writeFileSync(path.join(target, "role"), "cloudnet\n");
+        rmSync(sys(at), { recursive: true });
+        symlinkSync(target, sys(at));
+        const res = refused([...UNINSTALL, "--purge", "--yes"], {}, `${sys(at)} is a link, which no CloudNet install makes`, UFW);
+        expect(res.calls).not.toContain("chown");
+        expect(readFileSync(path.join(target, "mine"), "utf-8")).toBe("mine");
+      },
+    );
+
+    it("links CloudNet's user put into its folder are not followed, nor is one where the note goes", () => {
+      installed();
+      const target = path.join(dir, "victim");
+      mkdirSync(target);
+      writeFileSync(path.join(target, "file"), "victim's", { mode: 0o644 });
+      chmodSync(target, 0o755);
+      symlinkSync(target, sys("opt/cloudnet/local/out"));
+      symlinkSync(path.join(target, "file"), sys(`opt/cloudnet/${NOTE}`));
+      symlinkSync(target, sys("var/lib/aethera-runner/out"));
+      const res = run([...UNINSTALL, "--yes"], {}, UFW);
+      expect(res.status, res.out).toBe(0);
+      expect(readFileSync(path.join(target, "file"), "utf-8")).toBe("victim's");
+      expect(mode(path.join(target, "file"))).toBe(0o644);
+      expect(mode(target)).toBe(0o755);
+      expect(lstatSync(sys(`opt/cloudnet/${NOTE}`)).isFile()).toBe(true);
+      expect(run([...UNINSTALL, "--purge", "--yes"], {}, UFW).status).toBe(0);
+      expect(readFileSync(path.join(target, "file"), "utf-8")).toBe("victim's");
+    });
+
+    it("refuses on the panel's own machine, unless the mark says the node is next to the panel", () => {
+      installed();
+      const panel = { STUB_PS: "aethera-app ghcr.io/jaameypr/aethera-next:1.4.0\\n" };
+      const both = { with: ["ufw", "docker"] };
+      refused([...UNINSTALL, "--yes"], panel, "This is the panel's machine, and no CloudNet install marked it as a node.", both);
+      writeFileSync(sys("etc/aethera-runner/role"), "cloudnet\nlocal\n");
+      writeFileSync(path.join(dir, "ufw-stub", "rules"), `${rules()}ufw allow in proto tcp to 172.17.0.1 port 44950 comment 'aethera-cloudnet'\n`);
+      const res = run([...UNINSTALL, "--yes"], panel, both);
+      expect(res.status, res.out).toBe(0);
+      nodeGone();
+      // There the firewall is the owner's: it stays on, and only that node's rule goes.
+      expect(ufwOn()).toBe(true);
+      expect(rules()).toBe("ufw allow 22/tcp comment 'aethera-ssh'\nufw allow 25565/tcp comment 'aethera-proxy'\nufw allow 25570/tcp comment 'aethera-port'\n");
+    });
+
+    it("what no install marked is left alone", () => {
+      mkdirSync(sys("opt/cloudnet"));
+      writeFileSync(sys("opt/cloudnet/mine"), "mine");
+      refused([...UNINSTALL, "--purge", "--yes"], {}, `${sys("opt/cloudnet")} is there, but nothing says that a CloudNet install made it.`);
+      writeFileSync(sys("etc/systemd/system/cloudnet.service"), "[Unit]\n");
+      refused([...UNINSTALL, "--purge", "--yes"], {}, `On this machine: ${sys("etc/systemd/system/cloudnet.service")}. Nothing says that a CloudNet install made it`);
+      const none = run([...UNINSTALL], { STUB_UID: "1000" });
+      expect(none.out).toContain("Run this as root (sudo).");
+    });
+
+    it("a node of a cluster: its interface, the route for the range, its key and its peers' rules go, no other route", () => {
+      clustered();
+      const res = run([...UNINSTALL, "--yes"], {}, UFW);
+      expect(res.status, res.out).toBe(0);
+      nodeGone();
+      expect(linkThere()).toBe(false);
+      expect(routes()).toBe(OWN_ROUTES);
+      expect(rules()).toBe("");
+      // CloudNet listens on the interface until it has stopped.
+      const lines = res.calls.split("\n");
+      expect(lines.indexOf("ip link delete dev aethera0")).toBeGreaterThan(lines.indexOf("systemctl disable --now cloudnet.service"));
+      expect(lines.indexOf("systemctl disable --now aethera-wireguard.service")).toBeGreaterThan(lines.indexOf("systemctl disable --now cloudnet.service"));
+    });
+
+    it("next to the panel the rules of its cluster go too", () => {
+      clustered();
+      writeFileSync(sys("etc/aethera-runner/role"), "cloudnet\nlocal\n");
+      const res = run([...UNINSTALL, "--yes"], {}, UFW);
+      expect(res.status, res.out).toBe(0);
+      expect(rules()).not.toMatch(/aethera-(wireguard|cluster)/);
+      expect(rules()).toContain("ufw allow 22/tcp comment 'aethera-ssh'");
+      expect(linkThere()).toBe(false);
+    });
+
+    it("an interface that does not go is named, and the uninstall run again finds it without the helper's files", () => {
+      clustered();
+      const res = run([...UNINSTALL, "--yes"], { STUB_IP_FAIL: "1" }, UFW);
+      expect(res.status).not.toBe(0);
+      expect(res.out).toContain(`Not everything could be removed: the network interface aethera0, the route unreachable ${RANGE}.`);
+      expect(existsSync(sys("var/lib/aethera/cloudnet-helper"))).toBe(false);
+      const again = run([...UNINSTALL, "--yes"], {}, UFW);
+      expect(again.status, again.out).toBe(0);
+      nodeGone();
+      expect(linkThere()).toBe(false);
+      expect(routes()).toBe(OWN_ROUTES);
+    });
+
+    it("a user of the name that the install did not make is left alone", () => {
+      installed();
+      refused([...UNINSTALL, "--yes"], { STUB_GETENT: "cloudnet" }, "The user cloudnet on this machine is not the one the install makes", UFW);
+    });
+
+    it("asks nobody without a terminal: refused without --yes", () => {
+      installed();
+      refused(UNINSTALL, {}, "There is nobody to ask. Add --yes to remove the node without asking.", UFW);
+      refused([...UNINSTALL, "--purge"], {}, "There is nobody to ask. Add --yes to remove the node and delete its data without asking.", UFW);
+    });
+
+    it.skipIf(!terminal)("on a terminal it asks once; --purge takes the word DELETE and nothing else", () => {
+      installed();
+      const before = files();
+      for (const [args, answer] of [
+        [UNINSTALL, "n\n"],
+        [[...UNINSTALL, "--purge"], "y\n"],
+        [[...UNINSTALL, "--purge"], "delete\n"],
+      ] as const) {
+        const res = onTerminal([...args], {}, answer);
+        expect(res.out).toContain("Nothing was removed.");
+        expect(res.status).toBe(1);
+        expect(files()).toEqual(before);
+      }
+      const res = onTerminal([...UNINSTALL, "--purge"], {}, "DELETE\n");
+      expect(res.out).toContain("Type DELETE to go on:");
+      expect(res.status, res.out).toBe(0);
+      expect(existsSync(sys("opt/cloudnet"))).toBe(false);
+    });
+
+    it("works in a build without a CloudNet runner, and takes no other option", () => {
+      installed();
+      refused([...UNINSTALL, "--yes", "--accept-eula"], {}, "--accept-eula does not go with --role cloudnet --uninstall", UFW);
+      const res = run([...UNINSTALL, "--yes"], {}, { ...UFW, cloudnet: null });
+      expect(res.status, res.out).toBe(0);
+      nodeGone();
+    });
+
+    it("a dropped SSH session does not cut it short", () => {
+      installed();
+      const res = run([...UNINSTALL, "--yes"], { STUB_HUP_UNDO: "1" }, UFW);
+      expect(res.status, res.out).toBe(0);
+      nodeGone();
     });
   });
 });

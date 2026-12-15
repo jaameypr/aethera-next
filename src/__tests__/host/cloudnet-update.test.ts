@@ -2,7 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { ORDER_RESULTS, orderTimeoutMs, ordersFor, parseVersion } from "@/host/protocol/messages";
 import { cloudnetAsset, MANIFEST_NAME, manifestText, parseReleasePin, RELEASE_BASE, SIGNATURE_NAME } from "@/host/protocol/release";
 import type { CloudnetConfig } from "@/host/cloudnet/config";
@@ -22,7 +22,7 @@ import {
   type HelperRequest,
 } from "@/host/cloudnet/helper/request";
 import type { LastUpdate } from "@/host/cloudnet/helper/update";
-import { DOWNLOAD_MAX_MS, fetchUpdate, releaseBase } from "@/host/cloudnet/update";
+import { clearUpdate, DOWNLOAD_MAX_MS, fetchUpdate, releaseBase } from "@/host/cloudnet/update";
 import { noDisk } from "./cloudnet-files-stand";
 import { answerError } from "@/host/runner/answer-error";
 import { StateStore, type RunnerState } from "@/host/runner/state";
@@ -33,6 +33,7 @@ import { RUNNER_VERSION } from "@/host/runner/version";
 // signature, the panel's SHA-256s, the executable's own), and only then asks
 // the root helper, which checks it all again, to replace it.
 
+const linux = process.platform === "linux";
 const keys = generateKeyPairSync("ed25519");
 const PUBLIC_KEY = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
 const BINARY = Buffer.from("the new runner\n".repeat(50_000));
@@ -223,6 +224,35 @@ const CONFIG: CloudnetConfig = {
 };
 const LIST = { opened: [], fixed: [] };
 
+describe("the folder of an update", () => {
+  it("is taken away, and one that is not there is no error", async () => {
+    await mkdir(path.join(updateDir, "a"), { recursive: true });
+    await writeFile(path.join(updateDir, "a", "b"), "x");
+    await clearUpdate(updateDir);
+    await clearUpdate(updateDir);
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  // As root nothing is kept from it: the tests run as another user there.
+  it.skipIf(!linux || process.getuid?.() === 0)("is taken away also when the runner before took the write bit from it, and from a folder in it", async () => {
+    const elsewhere = path.join(dir, "elsewhere");
+    await mkdir(elsewhere);
+    await writeFile(path.join(elsewhere, "kept"), "x");
+    await chmod(elsewhere, 0o500);
+    await mkdir(path.join(updateDir, "a"), { recursive: true });
+    await writeFile(path.join(updateDir, "a", "b"), "x");
+    await symlink(elsewhere, path.join(updateDir, "link"));
+    await chmod(path.join(updateDir, "a"), 0o500);
+    await chmod(updateDir, 0o500);
+    await clearUpdate(updateDir);
+    // A link in it is a name to remove, not a folder to open up.
+    expect(await readdir(dir)).toEqual(["elsewhere"]);
+    expect(await readdir(elsewhere)).toEqual(["kept"]);
+    expect((await stat(elsewhere)).mode & 0o777).toBe(0o500);
+    await chmod(elsewhere, 0o700);
+  });
+});
+
 /** The runner's handlers, over a helper that answers `answer` and an update that asks for the helper at once. */
 function handlers(
   o: {
@@ -231,6 +261,7 @@ function handlers(
     fetchUpdate?: (pin: typeof PIN, install: () => Promise<void>) => Promise<void>;
     lastUpdate?: () => Promise<LastUpdate | null>;
     diskBusy?: () => boolean;
+    cloudnet?: Pick<Parameters<typeof createCloudnetHandlers>[0], "cloudnetUpdates" | "cloudnetVersion">;
   } = {},
 ) {
   const asked: { r: HelperRequest; totalMs: number }[] = [];
@@ -251,6 +282,7 @@ function handlers(
     lastUpdate: o.lastUpdate ?? (async () => null),
     disk: noDisk(),
     diskBusy: o.diskBusy ?? (() => false),
+    ...o.cloudnet,
   });
   return { h, asked };
 }
@@ -435,5 +467,52 @@ describe("what a CloudNet runner says of its last update", () => {
     for (const bad of [{ error: "x" }, { image, version: "1.5.0", error: "x" }, { version: "latest", error: "x" }, { version: "1.5.0" }, { version: "1.5.0", error: "x".repeat(301) }]) {
       expect(() => parseVersion({ version: "1.4.0", updateFailed: bad }), JSON.stringify(bad)).toThrow();
     }
+  });
+});
+
+describe("the orders of an update of CloudNet itself", () => {
+  const ORDER = { id: "abcdef0123456789", version: "4.0.0-RC17", digest: "a".repeat(64) };
+  const STATE = { installed: "4.0.0-RC16", running: null, last: null };
+
+  it("ask the helper by id and version, never by file or address, and hand on the state", async () => {
+    let install: ((order: { id: string; version: string }) => Promise<void>) | undefined;
+    const start = vi.fn(async (order: typeof ORDER) => {
+      await install!(order);
+      return { state: "updating" as const };
+    });
+    const { h, asked } = handlers({
+      helper: async (r) => {
+        asked.push({ r, totalMs: 0 });
+        return { answer: { ok: true, state: "updating" }, closed: Promise.resolve() };
+      },
+      cloudnet: {
+        cloudnetUpdates: (i) => {
+          install = i;
+          return { start, state: async () => STATE };
+        },
+      },
+    });
+    expect(await h["cloudnet.updateCloudnet"](ORDER)).toEqual({ state: "updating" });
+    expect(asked.map((a) => a.r)).toEqual([{ verb: "updateCloudnet", id: ORDER.id, version: ORDER.version }]);
+    expect(await h["cloudnet.updateState"]({})).toEqual(STATE);
+    // The helper is free again at once, unlike after an update of the runner.
+    await h["cloudnet.restart"]({}).catch(() => {});
+    expect(asked).toHaveLength(2);
+    for (const bad of [{}, { ...ORDER, url: "https://example.com" }, { ...ORDER, version: "" }]) {
+      await expect(h["cloudnet.updateCloudnet"](bad)).rejects.toMatchObject({ code: "REFUSED" });
+    }
+    await expect(h["cloudnet.updateState"]({ x: 1 })).rejects.toMatchObject({ code: "REFUSED" });
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("are refused by a runner without them", async () => {
+    const { h } = handlers();
+    await expect(h["cloudnet.updateCloudnet"](ORDER)).rejects.toMatchObject({ code: "REFUSED" });
+    await expect(h["cloudnet.updateState"]({})).rejects.toMatchObject({ code: "REFUSED" });
+  });
+
+  it("the node's version is the one of root's record now, not of when the runner started", async () => {
+    const { h } = handlers({ cloudnet: { cloudnetVersion: async () => "4.0.0-RC18" } });
+    expect(await h["node.version"]({})).toMatchObject({ cloudnetVersion: "4.0.0-RC18" });
   });
 });

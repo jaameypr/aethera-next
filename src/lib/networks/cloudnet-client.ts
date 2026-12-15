@@ -110,9 +110,10 @@ export async function cloudnetIdentity(nodeId: string): Promise<string> {
   return id;
 }
 
-/** For tests: every node is asked for its id again. */
-export function forgetCloudnetIdentities(): void {
-  identities().clear();
+/** The node is asked for its id again: it got another when it joined a cluster. Without one (for tests): every node. */
+export function forgetCloudnetIdentities(nodeId?: string): void {
+  if (nodeId === undefined) identities().clear();
+  else identities().delete(nodeId);
 }
 
 /** The node's last log lines (CloudNet keeps 128), oldest first, as CloudNet wrote them. */

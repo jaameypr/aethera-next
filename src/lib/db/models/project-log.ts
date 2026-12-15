@@ -102,6 +102,13 @@ export const PROJECT_LOG_ACTIONS = [
   /** ... or a zip unpacked into it (`count` files of `size` bytes). */
   "NETWORK_TEMPLATE_UNPACKED",
   /**
+   * An update of the network's CloudNet (networkId, networkKey, networkName, from, to; `result`: started,
+   * updated, failed with `node` and `error`, or `byHand: true` for one done on its node).
+   */
+  "NETWORK_CLOUDNET_UPDATED",
+  /** A network was deleted by its owner (networkId, networkKey, networkName, members, nodes). */
+  "NETWORK_DELETED",
+  /**
    * A service of a network was started, stopped or restarted (networkId, networkKey, networkName, service, task, static,
    * nodeId, nodeName; `result`: "requested" until its end is known, "refused" or "unknown"; `created`: CloudNet made it again).
    */
@@ -129,6 +136,21 @@ export const PROJECT_LOG_ACTIONS = [
   "NETWORK_BACKUP_DELETED",
   /** How many backups a network keeps of each service, and how long (`keep`, `days`; null for no limit). */
   "NETWORK_BACKUP_RULE_CHANGED",
+  /** An admin added a node to a network, and got its install command (networkId, networkName, nodeId, nodeName). */
+  "NETWORK_NODE_ADDED",
+  /** An admin set where the others reach a node's WireGuard (the same, `endpoint`: address and port, or null for where it calls from). */
+  "NETWORK_NODE_ENDPOINT",
+  /**
+   * A change of a network's cluster (#63; the same, with `result`: requested,
+   * failed (`error`, `nodes`, `reason`) or cancelled; none when it is done,
+   * then `unreached` names nodes that were away). Connecting a node, giving
+   * all of them the others' addresses again, removing one, and taking the
+   * last one back to 127.0.0.1.
+   */
+  "NETWORK_NODE_CONNECTED",
+  "NETWORK_CLUSTER_APPLIED",
+  "NETWORK_NODE_REMOVED",
+  "NETWORK_NODE_STANDALONE",
 ] as const;
 
 export { NODES_LOG_KEY } from "@/lib/constants/nodes";

@@ -6,6 +6,7 @@ import {
   PUBLIC_ADDRESS_NAME,
   WIREGUARD_PORT,
 } from "@/host/protocol/cloudnet";
+import { SERVICE_PORTS } from "@/host/protocol/cluster";
 import { isVersion } from "@/host/protocol/messages";
 import { MANIFEST_NAME, SIGNATURE_NAME } from "@/host/protocol/release";
 import {
@@ -19,6 +20,7 @@ import {
   NODE_JAVA_PACKAGE,
 } from "./cloudnet-pins";
 import { CLOUDNET_FILES_FUNCTIONS } from "./install-cloudnet-files";
+import { CLOUDNET_REMOVE_FUNCTIONS } from "./install-cloudnet-remove";
 
 /**
  * The install script's CloudNet part (`--role cloudnet`): one command turns a
@@ -49,6 +51,9 @@ import { CLOUDNET_FILES_FUNCTIONS } from "./install-cloudnet-files";
  *   back. The panel orders the same of the node (host/cloudnet/update.ts),
  *   where the root helper does it (host/cloudnet/helper/update.ts): the two
  *   keep apart by one lock, update.lock in the helper's folder.
+ *
+ * - cn_uninstall (--role cloudnet --uninstall) takes the node off the machine
+ *   again (install-cloudnet-remove.ts).
  *
  * What it installs is pinned: the runner by the release's signed manifest
  * and the panel's own pin of its SHA-256s (cloudnetInstall), CloudNet's
@@ -211,19 +216,24 @@ cn_refuse_servers() {
     fi
     [ "$cn_mode" != --update ] ||
       fail "This machine is a CloudNet node. --update is for servers nodes. Here it is --role cloudnet --update."
+    [ "$cn_mode" != --uninstall ] ||
+      fail "This machine is a CloudNet node. --uninstall is for servers nodes. Here it is --role cloudnet --uninstall."
     [ -z "$cn_mode" ] || fail "This machine is a CloudNet node. $cn_mode is for servers nodes."
     fail "This machine is a CloudNet node. A servers node needs a machine of its own."
   fi
 }
 
 # What an install makes, and its undo takes away again, that is on the
-# machine: its paths (a link too) and users, in cn_left, one list ("" for none).
+# machine: its paths (a link too) and users, in cn_left, one list ("" for
+# none). Paths given are left out.
 cn_leftovers() {
   cn_left=
   for cn_path in "$CN_ETC" "$CN_STATE" "$CN_HELPER_STATE" "$CN_DIR" "$CN_BIN/aethera-runner" \\
     "$UNIT_DIR/cloudnet.service" "$UNIT_DIR/aethera-runner.service" \\
     "$UNIT_DIR/aethera-cloudnet-files.socket" "$UNIT_DIR/aethera-cloudnet-files@.service" "$CN_BACKUPS" \\
-    "$UNIT_DIR/aethera-cloudnet-helper.socket" "$UNIT_DIR/aethera-cloudnet-helper@.service"; do
+    "$UNIT_DIR/aethera-cloudnet-helper.socket" "$UNIT_DIR/aethera-cloudnet-helper@.service" \\
+    "$UNIT_DIR/aethera-cloudnet-update.service" "$UNIT_DIR/aethera-wireguard.service" "$CN_SCRIPT"; do
+    case " $* " in *" $cn_path "*) continue ;; esac
     if [ -e "$cn_path" ] || [ -L "$cn_path" ]; then cn_left="$cn_left, $cn_path"; fi
   done
   for cn_user in aethera-runner cloudnet; do
@@ -341,12 +351,12 @@ cn_check() {
   fi
 
   [ ! -e "$CN_ETC/cloudnet.json" ] ||
-    fail "CloudNet is installed here already. No command of this panel removes a CloudNet node yet: to install one again, start from a fresh machine."
+    fail "CloudNet is installed here already. To install it again, remove it first: run this command with --role cloudnet --uninstall and no other option, as the panel shows it."
   # What the install makes, and its undo takes away again: none of it may
   # be there before, or the undo would take what is not its own.
   cn_leftovers
   [ -z "$cn_left" ] ||
-    fail "Already on this machine: $cn_left. A CloudNet install that was cut short left this, or something else uses it, and the install's undo would remove it. Nothing was changed: remove it, then run this again."
+    fail "Already on this machine: $cn_left. A CloudNet install that was cut short left this, or something else uses it, and the install's undo would remove it. Nothing was changed. --role cloudnet --uninstall removes what an install left (with --purge also the data an uninstall kept); else remove it yourself. Then run this again."
 
   # Another firewall, or what installing ufw would remove.
   if systemctl is-active --quiet firewalld 2>/dev/null; then
@@ -662,6 +672,9 @@ cn_install() {
   install -d -m 0700 -o aethera-runner -g aethera-runner "$CN_STATE" || fail "$CN_FAILED"
   mkdir -p "\${CN_HELPER_STATE%/*}" && install -d -m 0755 -o root -g root "$CN_HELPER_STATE" || fail "$CN_FAILED"
   install -d -m 0750 -o cloudnet -g cloudnet "$CN_DIR" || fail "$CN_FAILED"
+  # What the helper tells CloudNet of its cluster: root writes it, and
+  # CloudNet's user may read it (its group, by the folder's set-group bit).
+  install -d -m 2750 -o root -g cloudnet "$CN_HELPER_STATE/cluster" || fail "$CN_FAILED"
   # The panel's CA: its certificates alone, which openssl reads. A CA is
   # public: root's, readable by all.
   if [ -n "$CA_CERT" ]; then
@@ -728,12 +741,17 @@ AETHERA_LAUNCHER_CNL
   # of its unit's environment into its config.json at its first start; from
   # then on it reads one of them only if the file does not have it any more,
   # so what the owner changes there stays.
+  # The unit for WireGuard does nothing on a node that is alone in its
+  # network: the helper's state, its condition, is there from the second node
+  # on. Then it sets the interface up before CloudNet starts, which listens
+  # at its address, and CloudNet's config takes its cluster at each start
+  # (aethera-runner cloudnet-config).
   cn_step=7
   cn_unit cloudnet.service <<AETHERA_UNIT
 [Unit]
 Description=CloudNet node (Aethera)
-After=network-online.target
-Wants=network-online.target
+After=network-online.target aethera-wireguard.service
+Wants=network-online.target aethera-wireguard.service
 
 [Service]
 Type=simple
@@ -745,6 +763,7 @@ RuntimeDirectoryMode=0700
 Environment=CLOUDNET_CONFIG_LISTENERS=127.0.0.1%%$CN_NODE_PORT CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1 CLOUDNET_CONFIG_IPWHITELIST=127.0.0.1 CLOUDNET_CONFIG_JVMCOMMAND=$JAVA25
 Environment=CLOUDNET_CONFIG_IPALIASES=${PUBLIC_ADDRESS_NAME};$CN_PUBLIC_ADDRESS CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS=${SERVICE_STOP_SECONDS}
 ExecStartPre=/usr/bin/mkfifo -m 0600 $CN_CONSOLE
+ExecStartPre=/bin/sh -c '[ ! -e $CN_HELPER_STATE/cluster/cluster.json ] || exec $CN_BIN/aethera-runner cloudnet-config'
 ExecStart=/bin/sh -c 'exec 3<>$CN_CONSOLE; exec "\\$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' $JAVA25
 Restart=on-failure
 RestartSec=10
@@ -846,6 +865,7 @@ StandardInput=socket
 StandardOutput=socket
 StandardError=journal
 RuntimeMaxSec=300
+TimeoutStopSec=90
 NoNewPrivileges=yes
 ProtectSystem=strict
 ReadWritePaths=$CN_HELPER_STATE $UFW_DIR $CN_BIN /run
@@ -864,8 +884,83 @@ CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_READ_SEARCH
 RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 SystemCallArchitectures=native
 AETHERA_UNIT
+  # An update of CloudNet: it runs while its folder is there, at boot too, so
+  # one the machine's stop or a lost power cut short is taken back.
+  cn_unit aethera-cloudnet-update.service <<AETHERA_UNIT
+[Unit]
+Description=Aethera update of CloudNet
+After=network-online.target cloudnet.service
+Wants=network-online.target
+ConditionPathExists=$CN_HELPER_STATE/cloudnet-update/work.json
+
+[Service]
+Type=exec
+ExecStart=$CN_BIN/aethera-runner cloudnet-update
+RuntimeMaxSec=5400
+TimeoutStopSec=1200
+KillMode=mixed
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=$CN_HELPER_STATE $CN_ETC $CN_DIR
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SETUID CAP_SETGID CAP_KILL
+RestrictAddressFamilies=AF_UNIX AF_INET
+IPAddressDeny=any
+IPAddressAllow=127.0.0.1
+SystemCallArchitectures=native
+InaccessiblePaths=-/var/run/docker.sock -$DOCKER_SOCKET
+
+[Install]
+WantedBy=multi-user.target
+AETHERA_UNIT
+  cn_unit aethera-wireguard.service <<AETHERA_UNIT
+[Unit]
+Description=Aethera WireGuard between the nodes of a CloudNet network
+After=network-pre.target
+Before=cloudnet.service
+ConditionPathExists=$CN_HELPER_STATE/wireguard/state.json
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=$CN_BIN/aethera-runner wireguard
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=$CN_HELPER_STATE
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_DAC_READ_SEARCH
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
+AETHERA_UNIT
   cn_files_units
   systemctl daemon-reload || fail "$CN_FAILED"
+  systemctl enable aethera-cloudnet-update.service >/dev/null 2>&1 || fail "$CN_FAILED"
+  systemctl enable aethera-wireguard.service >/dev/null 2>&1 || fail "$CN_FAILED"
   systemctl enable --now aethera-cloudnet-files.socket >/dev/null 2>&1 ||
     fail "The files helper's socket did not start (journalctl -u aethera-cloudnet-files.socket). $CN_FAILED"
   systemctl enable --now cloudnet.service aethera-cloudnet-helper.socket >/dev/null 2>&1 ||
@@ -884,12 +979,13 @@ AETHERA_UNIT
   cn_loopback_only
 
   # 8: the firewall: nothing comes in but SSH and the proxy. First ufw's
-  # files as they are, kept (root's temp folder) for the undo to put back;
+  # files as they are, kept for the undo and the uninstall to put back;
   # last what is live then: the install's rules alone.
   cn_step=8
-  mkdir -m 0700 "$CN_TMP/ufw" && cp -p "$UFW_DIR"/*.rules "$CN_TMP/ufw/" && cp -p "$UFW_DEFAULTS" "$CN_TMP/ufw/defaults" ||
+  cn_saved=$CN_HELPER_STATE/ufw-before
+  mkdir -m 0700 "$cn_saved" && cp -p "$UFW_DIR"/*.rules "$cn_saved/" && cp -p "$UFW_DEFAULTS" "$cn_saved/defaults" ||
     fail "ufw's files could not be kept for an undo. $CN_FAILED"
-  CN_UFW_SAVED=$CN_TMP/ufw
+  CN_UFW_SAVED=$cn_saved
   say "Turning the firewall on: only SSH ($SSH_PORTS) and the proxy ($PROXY_PORT/tcp) are open..."
   if fw_ipv6_to_set; then
     fw_put_ipv6 IPV6=yes || fail "$CN_FAILED"
@@ -897,6 +993,8 @@ AETHERA_UNIT
   fi
   ufw default deny incoming >/dev/null || fail "$CN_FAILED"
   ufw default allow outgoing >/dev/null || fail "$CN_FAILED"
+  # As the install leaves them: the uninstall puts back only what nobody changed since.
+  cp -p "$UFW_DEFAULTS" "$cn_saved/defaults.after" || fail "$CN_FAILED"
   for cn_port in $SSH_PORTS; do
     ufw allow "$cn_port/tcp" comment aethera-ssh >/dev/null || fail "$CN_FAILED"
   done
@@ -910,7 +1008,7 @@ AETHERA_UNIT
   # it has had a session with the panel.
   cn_step=9
   cn_ssh_json=$(printf '%s' "$SSH_PORTS" | tr ' ' ',')
-  (umask 077 && printf '{"cloudnetDir":"%s","restUrl":"http://127.0.0.1:%s","cloudnetVersion":"%s","proxyPort":%s,"sshPorts":[%s],"nodePort":%s,"restPort":%s,"wireguardPort":%s,"eulaAcceptedAt":"%s"}\\n' \\
+  (umask 077 && printf '{"cloudnetDir":"%s","restUrl":"http://127.0.0.1:%s","cloudnetVersion":"%s","proxyPort":%s,"sshPorts":[%s],"nodePort":%s,"restPort":%s,"wireguardPort":%s,"servicePorts":[${SERVICE_PORTS.join(",")}],"eulaAcceptedAt":"%s"}\\n' \\
     "$CN_DIR" "$CN_REST_PORT" "$CLOUDNET_VERSION" "$PROXY_PORT" "$cn_ssh_json" "$CN_NODE_PORT" "$CN_REST_PORT" "$CN_WIREGUARD_PORT" "$CN_EULA_AT" > "$CN_TMP/cloudnet.json") ||
     fail "$CN_FAILED"
   install -m 0644 -o root -g root "$CN_TMP/cloudnet.json" "$CN_ETC/cloudnet.json" || fail "$CN_FAILED"
@@ -921,6 +1019,7 @@ AETHERA_UNIT
   fi
   trap - EXIT INT TERM HUP PIPE
   rm -rf "$CN_TMP"
+  cn_keep_script
   say "Done: this node shows as online in the panel."
 }
 
@@ -944,7 +1043,7 @@ cn_undo() {
   trap - EXIT INT TERM
   [ -n "$cn_step" ] || return 0
   say "The install stopped at step $cn_step of 9. Undoing what it did..."
-  for cn_unit_name in aethera-runner.service cloudnet.service aethera-cloudnet-helper.socket; do
+  for cn_unit_name in aethera-runner.service aethera-cloudnet-update.service cloudnet.service aethera-cloudnet-helper.socket aethera-wireguard.service; do
     systemctl disable --now "$cn_unit_name" >/dev/null 2>&1
   done
   systemctl disable --now aethera-cloudnet-files.socket >/dev/null 2>&1
@@ -953,7 +1052,8 @@ cn_undo() {
   # Nothing is in it: the install found no such folder (cn_check), and this node took no order yet.
   rm -rf "$CN_BACKUPS"
   rm -f "$UNIT_DIR/aethera-runner.service" "$UNIT_DIR/cloudnet.service" \\
-    "$UNIT_DIR/aethera-cloudnet-helper.socket" "$UNIT_DIR/aethera-cloudnet-helper@.service"
+    "$UNIT_DIR/aethera-cloudnet-helper.socket" "$UNIT_DIR/aethera-cloudnet-helper@.service" \\
+    "$UNIT_DIR/aethera-cloudnet-update.service" "$UNIT_DIR/aethera-wireguard.service"
   systemctl daemon-reload >/dev/null 2>&1
   cn_ufw_undone=
   cn_ufw_left=
@@ -971,16 +1071,18 @@ cn_undo() {
     fi
   fi
   rm -f "$CN_BIN/aethera-runner"
-  rm -rf "$CN_ETC" "$CN_STATE" "$CN_HELPER_STATE" "$CN_DIR"
+  rm -rf "$CN_STATE" "$CN_HELPER_STATE" "$CN_DIR" "$CN_ETC/cloudnet.json" "$CN_ETC/panel-ca.pem"
   rmdir "\${CN_HELPER_STATE%/*}" 2>/dev/null
   for cn_user in $CN_USERS; do
     userdel "$cn_user" >/dev/null 2>&1
   done
   [ -z "$CN_TMP" ] || rm -rf "$CN_TMP"
-  cn_leftovers
+  # The mark goes last, and only with nothing else left: the uninstall goes by it.
+  cn_leftovers "$CN_ETC"
+  [ -n "$cn_left" ] || rm -rf "$CN_ETC"
   cn_stays="What apt installed stays (Java, ufw and the rest), and Adoptium's apt source."
   if [ -n "$cn_left" ]; then
-    say "Not everything could be removed: $cn_left. Remove it, then run this again. $cn_stays"
+    say "Not everything could be removed: $cn_left. Remove it with --role cloudnet --uninstall, then run this again. $cn_stays"
   elif [ -n "$cn_ufw_left" ]; then
     say "The rest is undone. $cn_stays"
   else
@@ -992,15 +1094,26 @@ cn_undo() {
 
 # One update of the runner at a time: a file holding this shell's pid, made
 # only where there is none, the same the root helper takes for an update the
-# panel ordered. One whose process is gone was left behind.
+# panel ordered. One whose process is gone was left behind, and so was one
+# older than any update runs (5 minutes, as the helper has it): its number
+# may be another process's by now.
 cn_update_lock() {
+  cn_stale=
   cn_pid=$(head -c 20 "$CN_HELPER_STATE/update.lock" 2>/dev/null) || cn_pid=
   case "$cn_pid" in
     "" | *[!0-9]*) ;;
-    *) kill -0 "$cn_pid" 2>/dev/null || rm -f "$CN_HELPER_STATE/update.lock" ;;
+    *) kill -0 "$cn_pid" 2>/dev/null || cn_stale=1 ;;
   esac
+  [ -z "$(find "$CN_HELPER_STATE/update.lock" -prune -type f -mmin +5 2>/dev/null)" ] || cn_stale=1
+  if [ -n "$cn_stale" ]; then
+    rm -f "$CN_HELPER_STATE/update.lock"
+    # Killed after it replaced the runner and before it wrote how that ended.
+    if [ -f "$CN_BIN/aethera-runner.old" ] && [ ! -e "$CN_HELPER_STATE/last-update.json" ]; then
+      say "An update before this one was cut short (as by a power cut): nobody saw whether the runner it put in place works. The one before that is $CN_BIN/aethera-runner.old, until this update replaces it."
+    fi
+  fi
   (umask 077 && set -C && printf '%s\\n' "$$" > "$CN_HELPER_STATE/update.lock") 2>/dev/null ||
-    fail "An update of this runner is under way ($CN_HELPER_STATE/update.lock): try again in a few minutes. $CN_FAILED"
+    fail "An update of this runner is under way ($CN_HELPER_STATE/update.lock): try again in a few minutes. If it stays so, stop the runner (systemctl stop aethera-runner) and run this command again. $CN_FAILED"
   cn_locked=1
 }
 
@@ -1041,14 +1154,21 @@ cn_update() {
   rm -f "$CN_BIN/aethera-runner.old" && ln "$CN_BIN/aethera-runner" "$CN_BIN/aethera-runner.old" || fail "$CN_FAILED"
   cn_replaced=1
   mv -f "$CN_BIN/aethera-runner.new" "$CN_BIN/aethera-runner" || fail "$CN_FAILED"
+  # How an update before this one ended says nothing of this runner. There is
+  # none now until this one has ended (cn_update_lock tells by it).
+  rm -f "$CN_HELPER_STATE/last-update.json" || fail "$CN_FAILED"
   # A session the new runner had before, if it ran here once, is none of now.
-  rm -f "$CN_STATE/session-ok" || fail "$CN_FAILED"
+  # The folder is the runner's own: whatever it put there goes, a folder too
+  # (a link alone, never what it leads to).
+  rm -rf "$CN_STATE/session-ok" || fail "$CN_FAILED"
   systemctl start aethera-runner.service || fail "The new runner did not start (journalctl -u aethera-runner). $CN_FAILED"
   if ! cn_wait 60 cn_session_ok; then
     journalctl -u aethera-runner -n 20 --no-pager >&2 || true
     fail "The new runner did not reach the panel within a minute (see above). $CN_FAILED"
   fi
   trap - EXIT INT TERM HUP
+  # As the helper writes it (helper/update.ts, LastUpdate).
+  printf '{"version":"%s","ok":true,"at":"%s"}\\n' "$CN_RUNNER_VERSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$CN_HELPER_STATE/last-update.json" || :
   rm -f "$CN_HELPER_STATE/update.lock"
   rm -rf "$CN_TMP"
   say "Done: the runner is $CN_RUNNER_VERSION. The one before is kept as $CN_BIN/aethera-runner.old."
@@ -1074,9 +1194,21 @@ cn_update_undo() {
   [ -z "$CN_TMP" ] || rm -rf "$CN_TMP"
 }
 
+${CLOUDNET_REMOVE_FUNCTIONS}
 # --role cloudnet: the options a CloudNet node takes, the checks, the EULA,
-# the install; or with --update, the update alone.
+# the install; or with --update or --uninstall, that alone.
 cn_main() {
+  # Before the build's runner is asked for: a build without one removes a node too.
+  if [ "$MODE" = uninstall ]; then
+    for cn_option in $OPTIONS; do
+      case "$cn_option" in
+        --role | --uninstall | --purge | --yes | -y) ;;
+        *) fail "$cn_option does not go with --role cloudnet --uninstall, which takes only --purge and --yes." ;;
+      esac
+    done
+    cn_uninstall
+    return 0
+  fi
   [ -n "$CN_RUNNER_VERSION" ] || fail "This panel build cannot install CloudNet nodes."
   # The longest waits, cut by this much: only the tests set it.
   CN_WAIT_SCALE=\${CN_WAIT_SCALE:-1}

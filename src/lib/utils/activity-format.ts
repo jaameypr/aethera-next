@@ -43,7 +43,19 @@ const NETWORK_CHANGES = new Set([
   "NETWORK_MEMBER_ADDED",
   "NETWORK_MEMBER_ROLE_CHANGED",
   "NETWORK_MEMBER_REMOVED",
+  "NETWORK_CLOUDNET_UPDATED",
+  "NETWORK_DELETED",
 ]);
+
+/** An update of a network's CloudNet that began or failed (`result`), or was done on its node: its own label. */
+const CLOUDNET_UPDATE_RESULTS: Record<string, string> = { started: "STARTED", failed: "FAILED" };
+
+/**
+ * A change of a network's cluster (#63), logged twice: when it was asked for,
+ * and with what came of it minutes later (no result: it is done).
+ */
+const CLUSTER_CHANGES = new Set(["NETWORK_NODE_CONNECTED", "NETWORK_CLUSTER_APPLIED", "NETWORK_NODE_REMOVED", "NETWORK_NODE_STANDALONE"]);
+const CLUSTER_RESULTS: Record<string, string> = { requested: "REQUESTED", failed: "FAILED", cancelled: "CANCELLED" };
 
 /** A node console command that got a hint, or was refused, instead of being sent: its own label. */
 /** A player kick or send that was refused (CloudNet did not do it): the label says so. */
@@ -160,6 +172,15 @@ export function activityLabelParts(
     key = `${key}_${CHANGE_RESULTS[details.result]}`;
   }
   if (PLAYER_ACTIONS.has(action) && details.outcome === "refused") key = `${action}_REFUSED`;
+  if (action === "NETWORK_CLOUDNET_UPDATED") {
+    if (details.byHand === true) key = "NETWORK_CLOUDNET_UPDATED_BY_HAND";
+    else if (typeof details.result === "string" && Object.hasOwn(CLOUDNET_UPDATE_RESULTS, details.result)) {
+      key = `NETWORK_CLOUDNET_UPDATED_${CLOUDNET_UPDATE_RESULTS[details.result]}`;
+    }
+  }
+  if (CLUSTER_CHANGES.has(action) && typeof details.result === "string" && Object.hasOwn(CLUSTER_RESULTS, details.result)) {
+    key = `${action}_${CLUSTER_RESULTS[details.result]}`;
+  }
   if (
     action === "NETWORK_CONSOLE_COMMAND" &&
     typeof details.outcome === "string" &&

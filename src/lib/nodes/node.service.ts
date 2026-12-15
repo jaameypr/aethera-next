@@ -24,10 +24,13 @@ import { RESTORE_COPY_SWEPT_MS, RestoreCopyModel, type IRestoreCopy } from "@/li
 import { b64url, sha256Hex } from "@/host/protocol/codec";
 import { fingerprint, signBytes, verifyBytes } from "@/host/protocol/keys";
 import { parseEnrollRequest, statement, type NodeRole } from "@/host/protocol/messages";
+import { CLUSTER_NODES_MAX } from "@/host/protocol/cluster";
 import { NetworkModel } from "@/lib/db/models/network";
 import { accountIsOpen } from "@/lib/networks/account";
+import { assertInstallerFits, pinAtEnrollment } from "@/lib/networks/cloudnet-version";
 import { canonicalId } from "@/lib/networks/ids";
 import { resolveNetworkAccessById } from "@/lib/networks/network-access";
+import { forgetServicesOfNode } from "@/lib/networks/service-records";
 import { checkPermission } from "@/lib/services/permission-check";
 import { forgetActiveNodeIds } from "./gateway";
 import { roleFilter, roleOf } from "./roles";
@@ -38,7 +41,7 @@ import { dropNode } from "./outbox";
 import { closeTransfersOf } from "./bulk";
 import { forgetNode, isConnected, isOnline, lastSeen } from "./presence";
 import { getLocalHost, LOCAL_HOST_ID, localHostOff } from "@/lib/hosts";
-import { panelUrl, scriptCommand } from "./setup";
+import { cloudnetUninstallCommand, panelUrl, scriptCommand } from "./setup";
 import { recordedSupport, settleRunnerUpdates, updatesItself } from "./node-update.service";
 import { supportOf, type RunnerSupport } from "./runner-support";
 import { APP_VERSION } from "@/lib/version";
@@ -94,7 +97,7 @@ export { roleFilter, roleOf };
 const ADD_REFUSED = {
   NODE_ENROLLED: "A node of this name is enrolled already",
   NODE_BEING_ADDED: "A node of this name is being added already",
-  NETWORK_HAS_NODE: "This network has a node; more come with clusters",
+  NETWORK_FULL: `A network has at most ${CLUSTER_NODES_MAX} nodes`,
   WAITING_OTHER_NETWORK: "A node of this name waits for its install in another network: remove it first",
 } as const;
 
@@ -103,8 +106,10 @@ function addRefused(code: keyof typeof ADD_REFUSED): HttpError {
 }
 
 /**
- * The network a CloudNet node goes into: one the panel has, checked free (a
- * node that waits for its install there may be added again).
+ * The network a CloudNet node goes into: one the panel has, with room for
+ * one more (a node that waits for its install there may be added again). A
+ * second node installs as the first did, on its own; a person then connects
+ * the two (lib/networks/cluster-connect.ts), as that restarts CloudNet.
  */
 async function networkFor(
   networkId: string,
@@ -113,12 +118,14 @@ async function networkFor(
   const found = await NetworkModel.findById(networkId).select("_id").lean();
   if (!found) throw notFound("Network not found");
   if (waiting && !(waiting.network && found._id.equals(waiting.network))) throw addRefused("WAITING_OTHER_NETWORK");
-  const other = await NodeModel.exists({
+  // Revoked ones count: until they are removed they are peers of the others.
+  const others = await NodeModel.countDocuments({
     network: found._id,
-    state: { $in: ["pending", "active"] },
+    state: { $ne: "removed" },
     ...(waiting ? { _id: { $ne: waiting._id } } : {}),
   });
-  if (other) throw addRefused("NETWORK_HAS_NODE");
+  if (others >= CLUSTER_NODES_MAX) throw addRefused("NETWORK_FULL");
+  await assertInstallerFits(found._id.toString(), waiting?._id.toString());
   return found._id;
 }
 
@@ -142,9 +149,9 @@ function checkKind(kind: CloudnetKind): string {
  * node that were not used end now.
  *
  * Without `kind` the node is a servers node. With it, a CloudNet node in a
- * network the panel has, which no pending or active node is in. Node and
- * token are bound to the role (and the network), and a pending node of the
- * name with the other role is refused.
+ * network the panel has, which may have others. Node and token are bound to
+ * the role (and the network), and a pending node of the name with the other
+ * role is refused.
  */
 export async function addNode(
   name: string,
@@ -176,11 +183,7 @@ export async function addNode(
     try {
       node = await NodeModel.create({ name, createdBy: actorId, ...(network ? { role, network } : {}) });
     } catch (err) {
-      if ((err as { code?: number }).code === 11000) {
-        const index = (err as { keyPattern?: Record<string, unknown> }).keyPattern ?? {};
-        if ("network" in index) throw addRefused("NETWORK_HAS_NODE");
-        throw addRefused("NODE_BEING_ADDED");
-      }
+      if ((err as { code?: number }).code === 11000) throw addRefused("NODE_BEING_ADDED");
       throw err;
     }
   }
@@ -350,6 +353,12 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
     ...(request.hostname ? { hostname: request.hostname } : {}),
     ...(request.role === "cloudnet" ? { nodeRole: "cloudnet", networkId: String(taken.network ?? "") } : {}),
   });
+  if (taken.network) {
+    // A network's CloudNet version begins with its first node; the node's own word follows within a minute.
+    await pinAtEnrollment(taken.network.toString(), nodeId).catch((err) =>
+      console.warn("[nodes] A network's CloudNet version could not be noted:", err),
+    );
+  }
   const issuedAt = Date.now();
   return {
     nodeId,
@@ -402,6 +411,9 @@ export async function revokeNode(nodeId: string, actorId: string): Promise<void>
     nodeName: node.name,
     ...(node.keyFingerprint ? { keyFingerprint: node.keyFingerprint } : {}),
   });
+  if (roleOf(node) === "cloudnet") {
+    await forgetServicesOfNode(nodeId).catch((err) => console.warn("[nodes] The services of a revoked node are still remembered:", err));
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -484,14 +496,18 @@ export interface NodeRemoval {
 export async function removeNode(
   nodeId: string,
   actorId: string,
-  options: { leaveData: boolean },
+  options: { leaveData: boolean; leftCluster?: boolean },
 ): Promise<NodeRemoval> {
   const left = await leftOnNode(nodeId);
   const node = await NodeModel.findById(nodeId)
-    .select("name state role")
-    .lean<Pick<INode, "_id" | "name" | "state" | "role">>();
+    .select("name state role cluster")
+    .lean<Pick<INode, "_id" | "name" | "state" | "role" | "cluster">>();
   if (!node || node.state === "removed") throw notFound("Node not found");
   nodeId = node._id.toString();
+  // Its network's other nodes have it as a peer: they let go of it first (lib/networks/cluster-remove.ts).
+  if (node.cluster && !options.leftCluster) {
+    throw new HttpError(409, "This node is in its network's cluster: remove it in the network's Nodes tab", "NODE_IN_CLUSTER");
+  }
   if ((left.servers > 0 || left.backups > 0) && !options.leaveData) {
     throw new HttpError(
       409,
@@ -512,8 +528,10 @@ export async function removeNode(
     servers: left.servers,
     backups: left.backups,
   });
+  if (roleOf(node) === "cloudnet") {
+    return { ...left, uninstall: cloudnetUninstallCommand(), purge: cloudnetUninstallCommand({ purge: true }) };
+  }
   const url = panelUrl();
-  // The servers install's --uninstall is not for a CloudNet node (its own comes with #65).
   const command = (flags: string) => (url.ok && roleOf(node) === "servers" ? scriptCommand(url.url, flags) : null);
   return { ...left, uninstall: command("--uninstall"), purge: command("--uninstall --purge") };
 }

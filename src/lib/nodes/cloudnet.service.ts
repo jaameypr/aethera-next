@@ -17,6 +17,13 @@ import {
   type RestCall,
 } from "@/host/protocol/cloudnet";
 import { orderTimeoutMs, type OrderType } from "@/host/protocol/messages";
+import {
+  parseClusterConfigSpec,
+  parseWireguardSpec,
+  type ClusterConfigSpec,
+  type ClusterStatus,
+  type WireguardSpec,
+} from "@/host/protocol/cluster";
 import { badRequest, HttpError, notFound, publicErrorMessage } from "@/lib/api/errors";
 import { NODES_LOG_KEY } from "@/lib/constants/nodes";
 import { connectDB } from "@/lib/db/connection";
@@ -74,6 +81,7 @@ const HOST_CODES = new Set<HostErrorCode>([
   "REST_AUTH_FAILED",
   "TOO_LARGE",
   "REFUSED",
+  "RANGE_TAKEN",
   "NOT_FOUND",
   "NO_DISK_ROOM",
   "FILE_CUT_OFF",
@@ -84,6 +92,7 @@ const HOST_CODES = new Set<HostErrorCode>([
   "NOT_TEXT",
   "BACKUP_BUSY",
   "FILES_HELPER_MISSING",
+  "UPDATE_REFUSED",
 ]);
 
 /** Orders that did not reach a runner that answers, or that it could not take now. */
@@ -101,6 +110,7 @@ const REFUSED_BEFORE_ACTING = new Set([
   "TOO_MANY_PORTS",
   "OPEN_OUTSIDE_PANEL",
   "REFUSED",
+  "UPDATE_REFUSED",
   "WRONG_ROLE",
   "UNKNOWN_ORDER",
   "INVALID_NODE",
@@ -501,6 +511,43 @@ export function closeNodePort(nodeId: string, spec: unknown, actorId: string, si
     { type: "cloudnet.closePort", action: "NODE_PORT_CLOSED", verb: "closed" },
     signal,
   );
+}
+
+// ---------------------------------------------------------------------------
+// The cluster (#63)
+// ---------------------------------------------------------------------------
+
+/**
+ * A node's part in its network's cluster: what it has (its WireGuard key and
+ * peers, CloudNet's cluster entries, whether CloudNet runs), and the orders
+ * that set it. Who gives them (lib/networks/cluster-*.ts) writes the
+ * network's log, and takes every node, peer and address from one network.
+ * The specs are checked here as the node will check them, so a mistake of
+ * the panel ends here and not half way through a cluster.
+ */
+export async function nodeClusterStatus(nodeId: string): Promise<ClusterStatus> {
+  const node = await reachableNode(nodeId);
+  return oneAtATime(node.id, () => order<ClusterStatus>(node, "cloudnet.cluster", {}));
+}
+
+/** Sets the node's WireGuard to exactly these peers; null turns it off. */
+export async function setNodeWireguard(nodeId: string, spec: WireguardSpec | null): Promise<ClusterStatus> {
+  const args = spec === null ? { off: true } : parseWireguardSpec(spec);
+  const node = await reachableNode(nodeId);
+  return oneAtATime(node.id, () => order<ClusterStatus>(node, "cloudnet.wireguard", args));
+}
+
+/** Sets CloudNet's cluster entries on the node, from its next start on or (`restart`) at once; null: alone again, at once. */
+export async function setNodeClusterConfig(nodeId: string, spec: ClusterConfigSpec | null): Promise<void> {
+  const args = spec === null ? { local: true } : parseClusterConfigSpec(spec);
+  const node = await reachableNode(nodeId);
+  await oneAtATime(node.id, () => order(node, "cloudnet.clusterConfig", args));
+}
+
+/** Stops CloudNet on the node, and with it all its services. It stays stopped until its unit is started again. */
+export async function stopNodeCloudnet(nodeId: string): Promise<void> {
+  const node = await reachableNode(nodeId);
+  await oneAtATime(node.id, () => order(node, "cloudnet.stop", {}));
 }
 
 /** For tests: forgets the lines of the helper's orders. */

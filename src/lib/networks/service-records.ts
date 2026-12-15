@@ -2,6 +2,7 @@ import "server-only";
 
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
+import { NetworkModel } from "@/lib/db/models/network";
 import { NetworkServiceModel, type INetworkService } from "@/lib/db/models/network-service";
 import { canonicalId } from "./ids";
 import { serviceOf } from "./network-state";
@@ -62,6 +63,8 @@ export async function rememberStaticServices(networkId: string, services: readon
     return !record || record.task !== s.task || (s.nodeId !== null && record.nodeId !== s.nodeId);
   });
   if (changed.length === 0) return known;
+  // A read that began before the network was deleted ends here: nothing is kept for one that is gone.
+  if (!(await NetworkModel.exists({ _id: network }))) return [];
   await NetworkServiceModel.bulkWrite(
     changed.map((s) => ({
       updateOne: {
@@ -79,6 +82,16 @@ export async function rememberStaticServices(networkId: string, services: readon
     if ((err as { code?: unknown }).code !== 11000) throw err;
   });
   return listServiceRecords(networkId);
+}
+
+/**
+ * The node left its network, and the files of its static services with it:
+ * none of them can start on another node. One that another node has too is
+ * remembered again when it is seen there.
+ */
+export async function forgetServicesOfNode(nodeId: string): Promise<void> {
+  const node = canonicalId(nodeId);
+  if (node) await NetworkServiceModel.deleteMany({ node });
 }
 
 /**

@@ -69,7 +69,9 @@ export type HostErrorCode =
   /** Another backup or restore of the service is under way, the backup is being used, or the service still runs. */
   | "BACKUP_BUSY"
   /** The node has no files helper: it was installed before there was one. */
-  | "FILES_HELPER_MISSING";
+  | "FILES_HELPER_MISSING"
+  /** A cluster's range that holds an address or a network a CloudNet node uses already. */
+  | "RANGE_TAKEN";
 
 /**
  * What a refusal names besides its code, for a page that says it in its

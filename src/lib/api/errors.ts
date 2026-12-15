@@ -214,6 +214,7 @@ const CONFLICT_CODES = new Set<string>([
   "NOT_TEXT",
   "BACKUP_BUSY",
   "FILES_HELPER_MISSING",
+  "RANGE_TAKEN",
 ]);
 
 /**

@@ -389,6 +389,7 @@ export function NodesPanel({
   pollMs = 2_000,
   updateCommand: initialUpdateCommand = null,
   networks,
+  cloudnetUpdateCommand: initialCloudnetUpdateCommand = null,
 }: {
   initialLocal: LocalHostView;
   initialNodes: NodeView[];
@@ -401,6 +402,8 @@ export function NodesPanel({
   updateCommand?: string | null;
   /** The panel's networks, for the overview over the list; without them there is none. */
   networks?: OverviewNetworkRow[];
+  /** The same for a CloudNet node; null when the panel has no CloudNet runner either. */
+  cloudnetUpdateCommand?: string | null;
 }) {
   const { t } = useLocale();
   const [local, setLocal] = useState(initialLocal);
@@ -418,6 +421,7 @@ export function NodesPanel({
   const [restarting, setRestarting] = useState<NodeView | null>(null);
   const [restartBusy, setRestartBusy] = useState(false);
   const [updateCommand, setUpdateCommand] = useState(initialUpdateCommand);
+  const [cloudnetUpdateCommand, setCloudnetUpdateCommand] = useState(initialCloudnetUpdateCommand);
   const [updatingAll, setUpdatingAll] = useState(false);
   // "Empty this host": the host chosen, a run going on per host, and a tick that makes the rows ask again.
   const [emptying, setEmptying] = useState<EmptySource | null>(null);
@@ -439,11 +443,13 @@ export function NodesPanel({
           local: LocalHostView;
           nodes: NodeView[];
           updateCommand?: string | null;
+          cloudnetUpdateCommand?: string | null;
         };
         if (!mounted.current) return;
         setLocal(body.local);
         setNodes(body.nodes);
         if (body.updateCommand !== undefined) setUpdateCommand(body.updateCommand);
+        if (body.cloudnetUpdateCommand !== undefined) setCloudnetUpdateCommand(body.cloudnetUpdateCommand);
       } catch {
         if (!quiet) toast.error(t("admin.nodes.errors.load"));
       } finally {
@@ -598,7 +604,7 @@ export function NodesPanel({
         </div>
       )}
 
-      <RunnerBanner nodes={serversNodes} t={t} />
+      <RunnerBanner nodes={nodes} t={t} />
 
       {networks && <NodesOverview local={local} nodes={nodes} networks={networks} />}
 
@@ -717,9 +723,13 @@ export function NodesPanel({
                 {node.state !== "pending" && !isCloudnet(node) && (
                   <HostFigures capacity={node.capacity} serverCount={node.serverCount} className="mt-1" />
                 )}
-                <RunnerNote node={node} t={t} />
+                <RunnerNote node={node} byHand={isCloudnet(node) ? cloudnetUpdateCommand : null} t={t} />
               </div>
-              <RunnerUpdateButton node={node} updateCommand={updateCommand} onStarted={() => void load(true)} />
+              <RunnerUpdateButton
+                node={node}
+                updateCommand={isCloudnet(node) ? cloudnetUpdateCommand : updateCommand}
+                onStarted={() => void load(true)}
+              />
               {node.state === "active" && isCloudnet(node) && (
                 <>
                   <Button

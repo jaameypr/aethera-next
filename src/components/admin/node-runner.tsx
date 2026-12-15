@@ -18,7 +18,7 @@ import { useLocale } from "@/context/locale-context";
 import type { TFunction } from "@/lib/i18n/index";
 
 /** Whether the panel serves a node's runner (design 6.13), as the list says it. */
-export type RunnerSupportView = "current" | "update" | "too-old" | "too-new";
+export type RunnerSupportView = "current" | "update" | "newer" | "too-old" | "too-new";
 
 /** What of a node the runner's state is told from. */
 export interface RunnerNode {
@@ -58,14 +58,20 @@ export function RunnerBadge({ node, t }: { node: RunnerNode; t: TFunction }) {
   if (node.runnerSupport === "too-new") {
     return <StatusBadge variant="stopped">{t("admin.nodes.runner.tooNew")}</StatusBadge>;
   }
+  if (node.runnerSupport === "newer") {
+    return <StatusBadge variant="default">{t("admin.nodes.runner.tooNew")}</StatusBadge>;
+  }
   if (node.runnerSupport === "update") {
     return <StatusBadge variant="default">{t("admin.nodes.runner.available")}</StatusBadge>;
   }
   return null;
 }
 
-/** The line under a node that says what its runner needs, and why. */
-export function RunnerNote({ node, t }: { node: RunnerNode; t: TFunction }) {
+/**
+ * The line under a node that says what its runner needs, and why; after a
+ * failed update with the command that does it on the node (`byHand`), if any.
+ */
+export function RunnerNote({ node, byHand = null, t }: { node: RunnerNode; byHand?: string | null; t: TFunction }) {
   if (node.state !== "active") return null;
   const failed = node.update?.state === "failed";
   const hint =
@@ -73,7 +79,9 @@ export function RunnerNote({ node, t }: { node: RunnerNode; t: TFunction }) {
       ? t("admin.nodes.runner.tooOldHint")
       : node.runnerSupport === "too-new"
         ? t("admin.nodes.runner.tooNewHint")
-        : null;
+        : node.runnerSupport === "newer"
+          ? t("admin.nodes.runner.newerHint")
+          : null;
   if (!failed && !hint) return null;
   return (
     <div className="mt-1 space-y-1 text-xs">
@@ -86,6 +94,12 @@ export function RunnerNote({ node, t }: { node: RunnerNode; t: TFunction }) {
               : t("admin.nodes.runner.failedNoReason")}
           </span>
         </p>
+      )}
+      {failed && byHand && (
+        <>
+          <p className="text-muted-foreground">{t("admin.nodes.runner.failedByHand")}</p>
+          <CopyableField value={byHand} />
+        </>
       )}
       {hint && <p className="text-muted-foreground">{hint}</p>}
     </div>
@@ -100,12 +114,22 @@ export function RunnerUpdateButton({
   node,
   updateCommand,
   onStarted,
+  updateUrl = `/api/nodes/${node.id}/update`,
+  errorText,
+  label,
 }: {
   node: RunnerNode;
   updateCommand: string | null;
   onStarted: () => void;
+  /** Where the update is ordered; a network's Nodes tab has its own route. */
+  updateUrl?: string;
+  /** The text of a refusal, for a route whose codes have texts; else the API's own. */
+  errorText?: (body: Record<string, unknown>) => string;
+  /** The button's text, where "Update" alone would not say of what. */
+  label?: string;
 }) {
   const { t } = useLocale();
+  const text = label ?? t("admin.nodes.runner.update");
   const [busy, setBusy] = useState(false);
   const [byHand, setByHand] = useState(false);
   if (!needsUpdate(node)) return null;
@@ -117,10 +141,10 @@ export function RunnerUpdateButton({
     }
     setBusy(true);
     try {
-      const res = await fetch(`/api/nodes/${node.id}/update`, { method: "POST" });
+      const res = await fetch(updateUrl, { method: "POST" });
       if (!res.ok) {
-        const body = (await res.json().catch(() => null)) as { error?: string } | null;
-        throw new Error(body?.error ?? String(res.status));
+        const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+        throw new Error(errorText ? errorText(body) : typeof body.error === "string" ? body.error : String(res.status));
       }
       toast.success(t("admin.nodes.runner.started", { name: node.name }));
       onStarted();
@@ -136,12 +160,12 @@ export function RunnerUpdateButton({
       <Button
         variant="ghost"
         size="sm"
-        aria-label={`${t("admin.nodes.runner.update")} ${node.name}`}
+        aria-label={`${text} ${node.name}`}
         disabled={busy || node.update?.state === "running" || (!!node.updatesItself && !node.connected)}
         onClick={() => void start()}
       >
         {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <ArrowUpCircle className="mr-1 h-4 w-4" />}
-        {t("admin.nodes.runner.update")}
+        {text}
       </Button>
       <Dialog open={byHand} onOpenChange={(next) => !next && setByHand(false)}>
         <DialogContent>
