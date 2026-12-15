@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import mongoose from "mongoose";
 import type { ClusterConfigSpec, WireguardSpec } from "@/host/protocol/cluster";
+import type { NetworkState } from "@/lib/networks/state-types";
 import { FakeVms, type Vm } from "./fake-vms";
 import { activeCloudnetNode, networkFixture, setUpNetworkDb, type NetworkFixture } from "./fixture";
 
@@ -913,6 +914,125 @@ describe("a cluster that came apart", () => {
     // While they are apart each has its own: that says nothing yet.
     part(a, b);
     expect((await tab()).leftover).toEqual([]);
+  });
+});
+
+describe("the network's state", () => {
+  /** A new read, some seconds after the one before. */
+  const read = async () => {
+    const feed = globalThis.aetheraNetworkStates?.get(f.id);
+    if (feed) feed.readAt = 0;
+    return states.getNetworkState(f.id);
+  };
+  /** The next look at the cluster: the last one is old enough to tell who is silent. */
+  const look = async () => {
+    const feed = globalThis.aetheraNetworkStates!.get(f.id)!;
+    const looks = new Map([...feed.known.looks].map(([id, one]) => [id, { ...one, at: 0 }]));
+    feed.known = { ...feed.known, clusterDue: 0, looks };
+    return read();
+  };
+  const alive = (state: NetworkState) => state.nodes.map((n) => [n.name, n.cloudnetAlive]);
+  const lines = (state: NetworkState) => {
+    const name = (id: string) => state.nodes.find((n) => n.id === id)!.name.slice(-1);
+    return Object.fromEntries(state.links.map((one) => [one.nodes.map(name).sort().join(""), one.state]));
+  };
+  const askedOf = (one: Vm) => world.now.rests.filter((r) => r.node === one.id).map((r) => r.path.replace("/api/v3/", ""));
+
+  it("has every two nodes of the cluster, and none for one that is on its own", async () => {
+    const a = await vm("vm-a");
+    const b = await vm("vm-b");
+    expect((await read()).links).toEqual([]);
+    expect(await join(b)).toMatchObject({ state: "done" });
+    expect(lines(await read())).toEqual({ ab: "connected" });
+    const c = await vm("vm-c");
+    expect(lines(await read())).toEqual({ ab: "connected" });
+    // On its way in: it got its place, and is not connected yet.
+    c.cutOff = true;
+    expect(await join(c)).toMatchObject({ state: "failed", error: "CLUSTER_NO_HANDSHAKE" });
+    expect(lines(await read())).toEqual({ ab: "connected", ac: "joining", bc: "joining" });
+    c.cutOff = false;
+    expect(await join(c)).toMatchObject({ state: "done" });
+    const whole = await read();
+    expect(lines(whole)).toEqual({ ab: "connected", ac: "connected", bc: "connected" });
+    // A whole cluster is told by the one that is asked: no order for each of the others.
+    world.now.rests.length = 0;
+    await look();
+    expect([askedOf(a).includes("cluster"), askedOf(b), askedOf(c)]).toEqual([true, [], []]);
+    await revoke(b);
+    expect(lines(await read())).toEqual({ ac: "connected" });
+    a.online = c.online = false;
+    expect(lines(await read())).toEqual({ ac: "unknown" });
+  });
+
+  it("is told by the side the cluster goes on with, when the one that was asked is the one that is cut off", async () => {
+    const [a, b, c] = await cluster("vm-a", "vm-b", "vm-c");
+    b.services = [{ task: "Lobby" }];
+    expect(alive(await read())).toEqual([["vm-a", true], ["vm-b", true], ["vm-c", true]]);
+    expect(globalThis.aetheraNetworkStates!.get(f.id)!.known.answered).toBe(a.id);
+    world.now.cut(a, b);
+    world.now.cut(a, c);
+    await look();
+    const state = await look();
+    expect(alive(state)).toEqual([["vm-a", false], ["vm-b", true], ["vm-c", true]]);
+    expect(lines(state)).toEqual({ ab: "apart", ac: "apart", bc: "connected" });
+    expect(state.services.map((s) => [s.nodeId, s.old === true])).toEqual([[b.id, false]]);
+    // From then on one of them is asked, and needs no word of the others.
+    world.now.rests.length = 0;
+    await look();
+    expect(askedOf(a)).toEqual([]);
+    expect([askedOf(b).filter((path) => path === "cluster"), askedOf(c)].map((one) => one.length)).toEqual([1, 0]);
+
+    // The line is back and the split stays: the Nodes tab says the same.
+    world.now.mend(a, b);
+    world.now.mend(a, c);
+    expect(lines(await look())).toEqual({ ab: "apart", ac: "apart", bc: "connected" });
+    expect((await tab()).split).toEqual({ keep: ["vm-b", "vm-c"], restart: ["vm-a"] });
+    expect(await join(a)).toMatchObject({ state: "done" });
+    expect(lines(await look())).toEqual({ ab: "connected", ac: "connected", bc: "connected" });
+  });
+
+  it("is told by the one of two that started first, whichever was asked", async () => {
+    const [a, b] = await cluster("vm-a", "vm-b");
+    await read();
+    world.now.start(a);
+    part(a, b);
+    const state = await look();
+    expect(alive(state)).toEqual([["vm-a", false], ["vm-b", true]]);
+    expect(lines(state)).toEqual({ ab: "apart" });
+    expect((await tab()).split).toEqual({ keep: ["vm-b"], restart: ["vm-a"] });
+  });
+
+  it("still has a line between two whose CloudNets hear from each other while a runner is away, and none to one that is down", async () => {
+    const [, b] = await cluster("vm-a", "vm-b");
+    await read();
+    b.online = false;
+    expect(lines(await look())).toEqual({ ab: "connected" });
+    b.online = true;
+    await world.now.stop(b.id);
+    expect(lines(await look())).toEqual({ ab: "apart" });
+  });
+
+  it("is the cluster's, not that of a node beside it that is still on its own", async () => {
+    const [, b] = await cluster("vm-a", "vm-b");
+    b.services = [{ task: "Lobby" }];
+    // First by name, and it answers.
+    const alone = await vm("aa-new");
+    alone.services = [{ task: "Own" }];
+    states.forgetNetworkStates();
+    const state = await read();
+    expect(state.services.map((s) => s.task)).toEqual(["Lobby"]);
+    expect(lines(state)).toEqual({ ab: "connected" });
+  });
+
+  it("is the first node's while there is no cluster, also once that one is back", async () => {
+    const a = await vm("vm-b");
+    const b = await vm("vm-a");
+    a.services = [{ task: "First" }];
+    b.services = [{ task: "Second" }];
+    a.online = false;
+    await read();
+    a.online = true;
+    expect((await read()).services.map((s) => s.task)).toEqual(["First"]);
   });
 });
 

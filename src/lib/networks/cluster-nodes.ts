@@ -99,7 +99,7 @@ export async function clusterNodesOf(networkId: string): Promise<ClusterNode[]> 
 }
 
 /** In the cluster, or on its way out of it: the others have it as a peer and an entry. */
-export function isMember(node: ClusterNode): boolean {
+export function isMember(node: Pick<ClusterNode, "cluster">): boolean {
   return node.cluster !== null && node.cluster.state !== "joining";
 }
 
