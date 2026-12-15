@@ -2862,7 +2862,7 @@ export const en = {
     noNodesHint: "The console shows up here once a CloudNet node of this network is installed and online.",
     hints: {
       tasksSetup:
-        "This command asks questions on the node's own console, so it was not sent. Make the task with single commands instead; fill in what is in angle brackets:",
+        "This command asks questions on the node's own console, so it was not sent. Make the task with single commands instead, in this order; fill in what is in angle brackets. The address public is for a proxy only:",
       shutdown:
         "This command would end CloudNet on the node, so it was not sent. To restart it, use Restart CloudNet under Admin → Nodes.",
       shutdownAsk:
@@ -2890,6 +2890,49 @@ export const en = {
       failed: "The command could not be sent.",
       failedCode: "The command could not be sent ({code}).",
       network: "The panel did not answer. The command may have been sent: check the output before you send it again.",
+    },
+  },
+  // CloudNet (#57): the first proxy and lobby of a network, and the console's notes about who can reach what.
+  networkFirstSteps: {
+    title: "First steps: a proxy and a lobby",
+    intro:
+      "With these commands players can join your network. Insert puts a command into the console, where you send it with Enter. Go from top to bottom and wait for each answer.",
+    parts: {
+      proxy: "1. The proxy, where players join",
+      lobby: "2. The lobby, where they land",
+      start: "3. Start both",
+    },
+    steps: {
+      proxyCreate:
+        "Creates the task Proxy with Velocity. A task tells CloudNet which kind of server to start; keep the names Proxy and Lobby, as CloudNet sends new players from one to the other.",
+      proxyMemory: "Gives the proxy 256 MB of memory, enough for a small network.",
+      proxyAddress: "Lets players reach the proxy from outside. Only a proxy may have this address.",
+      proxyTemplate: "Creates the proxy's template: the files every new proxy starts with.",
+      proxyVersion: "Puts the newest Velocity into this template.",
+      lobbyCreate: "Creates the task Lobby for a Minecraft server.",
+      lobbyMemory: "Gives the lobby 1024 MB of memory.",
+      lobbyTemplate:
+        "Creates the lobby's template, set up to accept players from the proxy. It has to come before the next command.",
+      lobbyVersion:
+        "Puts Paper into this template. Use the Minecraft version you want to play; the command version list paper shows them all.",
+      lobbyStart: "Keeps one lobby running. CloudNet starts it as soon as the downloads are done, which can take a few minutes.",
+      proxyStart:
+        "Keeps one proxy running. The command service list shows when both run; then players can join at the node's address.",
+    },
+    otherPort: "Only if you chose another port than 25565 for players when you installed the node: put it in place of <port>.",
+    warning:
+      "Never give the address public to the lobby or any other game server, nor to the node itself in its config.json. A server behind a proxy believes the proxy who a player is, so whoever reaches it directly can join under any name, as an operator too.",
+    notes: {
+      proxyTask: "Players can only reach a proxy from outside once its task has the address public. This command sets it:",
+      serverTask:
+        "For players to come to this server through a proxy, it needs CloudNet's template for it. Create it with this command before you install a version:",
+      installRuns:
+        "The download goes on in the background and can take a few minutes; CloudNet does not say here when it is done. Do not start a service by hand before that. Services that minServiceCount keeps running wait for it by themselves.",
+      publicProxy: "The address counts for proxies that are started from now on. One that already runs keeps its old address.",
+      publicServer:
+        "Careful, this task is not a proxy. A server behind a proxy believes the proxy who a player is, so whoever reaches it directly can join under any name, as an operator too. Take the address back, then restart what was started meanwhile:",
+      publicUnknown:
+        "Only a proxy may have an address that others can reach. A game server believes the proxy who a player is, so whoever reaches it directly can join under any name, as an operator too. If this task is not a proxy, take the address back.",
     },
   },
 } as const;

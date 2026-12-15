@@ -5,11 +5,12 @@ import { CONSOLE_COMMAND_MAX, consoleCommandProblem, isRestCommand } from "@/hos
 import { HttpError, INTERNAL_ERROR, INTERNAL_ERROR_TEXT } from "@/lib/api/errors";
 import { ProjectLogModel } from "@/lib/db/models/project-log";
 import { cloudnetCommand } from "./cloudnet-client";
-import { consoleNoteFor, dialogHintFor, type ConsoleNoteId, type DialogHint } from "./console-dialogs";
+import { consoleNoteFor, dialogHintFor, opensTask, type ConsoleNote, type DialogHint } from "./console-dialogs";
 import { consoleAnswer } from "./console-text";
 import { assertNetworkPermission, type NetworkAccess } from "./network-access";
 import { logNetworkAction } from "./network-log";
 import { nodeOfNetwork, type NetworkNodeRow } from "./network-nodes";
+import { getNetworkState } from "./network-state";
 
 /**
  * The commands of a network's node console (#57). A CloudNet console is code
@@ -36,7 +37,7 @@ import { nodeOfNetwork, type NetworkNodeRow } from "./network-nodes";
 
 export type ConsoleOutcome =
   /** `cut`: it was longer than what is shown (consoleAnswer). */
-  | { kind: "lines"; lines: string[]; cut?: true; note?: ConsoleNoteId }
+  | { kind: "lines"; lines: string[]; cut?: true; note?: ConsoleNote }
   | { kind: "hint"; hint: DialogHint }
   /** It was sent, and the panel does not know whether it has ended. */
   | { kind: "unknown" };
@@ -222,7 +223,7 @@ async function send(
       if (!node.online) throw offline();
       sent = true;
     });
-    const note = consoleNoteFor(command);
+    const note = await noteFor(access, command);
     const answer = consoleAnswer(lines);
     return { kind: "lines", lines: answer.lines, ...(answer.cut ? { cut: true } : {}), ...(note ? { note } : {}) };
   } catch (err) {
@@ -242,6 +243,20 @@ async function send(
     // panel cannot read: it may have run, or run still. Never sent again.
     if (code === undefined) console.warn("[networks] The end of a console command is not known:", err);
     return { kind: "unknown" };
+  }
+}
+
+/**
+ * What the page says under this command's answer. The network's tasks are
+ * asked for only where they tell a proxy from a server. The command has run
+ * by now, so whatever goes wrong here costs no more than the note.
+ */
+async function noteFor(access: NetworkAccess, command: string): Promise<ConsoleNote | null> {
+  try {
+    return consoleNoteFor(command, opensTask(command) ? (await getNetworkState(access.id)).tasks : []);
+  } catch (err) {
+    console.warn("[networks] What to say about a console command could not be found out:", err);
+    return null;
   }
 }
 

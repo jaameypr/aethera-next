@@ -115,7 +115,8 @@ export function consoleWords(command: string): string[] {
   return splitCommand(command).map((word) => word.normalize("NFKC").toUpperCase().toLowerCase());
 }
 
-function splitCommand(command: string): string[] {
+/** The words of a command as they were typed, split the same way. */
+export function splitCommand(command: string): string[] {
   return command
     .replace(/^[\s/]+/u, "")
     .split(/\s+/u)
