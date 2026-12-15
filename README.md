@@ -95,6 +95,11 @@ Pack-driven servers resolve Minecraft version, loader, and loader version automa
 - Move a server, or empty a whole host, with its backups; checked before the switch, the old copy kept until you confirm
 - Update runners from the panel, remove nodes cleanly, and move the panel itself to another machine
 
+### 🕸️ Networks (CloudNet)
+- Run a whole Minecraft network, with a proxy, lobbies and game modes whose servers come and go by themselves, on machines of its own (see [Networks](#networks-cloudnet-on-other-machines))
+- Live diagrams of who plays where and what runs on which machine; console, logs, files and backups of its servers, and the templates they are made from
+- Several machines as one network, joined over WireGuard; CloudNet is updated from the panel
+
 ### 🛡️ Admin Panel
 - **User management** — create, enable/disable, and manage users
 - **Role management** — define custom roles with granular permission sets
@@ -228,6 +233,31 @@ A node is another Linux machine with Docker whose servers the panel runs through
 **Updating runners.** Runner and panel carry the same version. The panel serves runners of its own version and the release before it; any other runner stays connected, its servers keep running, and it is shown as "Update needed" (or "Newer than this panel": then update the panel). Always update the panel first, then the runners: **Admin → Nodes → Update** on a node, or **Update all runners**. The runner pulls the panel's runner image by its digest and replaces its own container through a short-lived helper; no server stops, and if the new runner does not reach the panel, the old one runs again and the page says why. A runner is updated only while no backup, restore, move or run of "empty this host" touches its node: replacing it would cut them off. **Update all runners** leaves such nodes out and says why. By hand on the node, as root: the install command with `--update` instead of `--token` (`curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --update`). The panel never takes a runner back to an older version, nor to another build of the version it has; that is done by hand, if at all. If an update was cut off half-way and the node shows a stopped container `aethera-runner-old` (or none named `aethera-runner`), run that `--update` command on the node: it finds the runner under either name and puts it right.
 
 **Removing a node.** **Admin → Nodes → Remove**. While servers or backups are on the node, move them first (Empty this host), or tick "leave their data on that machine": they then stay in the panel, marked as on a removed node, and can only be deleted. The node's key is revoked, and the page shows two commands to run on the machine as root: `--uninstall` removes the runner, its key and its servers' containers (their files and backups stay), `--uninstall --purge` also deletes the data and backup folders the runner was given. Both ask before they remove anything (`--yes` skips the question). **Revoke** alone cuts a node off at once and for good, without removing it from the list.
+
+### Networks: CloudNet on other machines
+
+A network is one Minecraft network run by [CloudNet](https://cloudnetservice.eu/) 4: a proxy that players join, and services behind it, which are *static* (they keep their world) or *rotating* (made from a template, gone when they stop). CloudNet runs on Linux machines of its own; the panel installs it there, watches it and works with it through a runner in its CloudNet role. Docker has no part in it, and such a machine runs no Docker servers.
+
+**What it needs.** The panel's https address (`APP_PUBLIC_URL`), and per node a fresh 64-bit Debian 12 or newer, or Ubuntu 22.04 or newer, with systemd and at least 4 GB of free disk space. CloudNet 4 runs its services on Java 25, which the install brings, so game versions that need an older Java do not run in a network.
+
+**Creating one.** **Networks → Create network**: a name, its first node, and one command to run on that machine as root. The command holds a token that works once and for 15 minutes. It checks the machine first and changes nothing when it refuses; what it does is undone when it fails. It installs CloudNet and the runner, each as a user of its own, asks for the Minecraft EULA, and turns ufw on with two ports open: SSH and the proxy's (25565, or `--proxy-port`). Adding a node needs the global permission `nodes.manage`. The page of a new network then shows the console commands that make a first proxy and a first lobby.
+
+**Who may do what.** A network has its own members, apart from projects: its owner, admins, managers (services, console, files, templates, backups, players) and viewers (look only). A global admin who is no member has no way in. **Files, templates and the node console are as good as running programs on the network's machines**: whoever may place a plugin there can do all that CloudNet's user can. Give these rights only to people you trust with those machines.
+
+**Ports.** Only SSH and the proxy's port are open. CloudNet's own ports and its servers are not: a server behind the proxy believes what the proxy says about a player, so anyone who reached it directly could be anyone. Further ports can be opened and closed on the **Nodes** tab, with `nodes.manage`, and each change is logged.
+
+**Templates, files, backups.** What you change in a template applies to services made from it afterwards. Static services have their files and backups on their page; a backup is made while the service runs, and a restore stops it, puts the files in place and starts it again. Backups lie on the node that has the service, where CloudNet itself cannot read them, and the network's **Backups** tab can limit how many of each service are kept. Download the ones you must not lose: they are gone with their machine.
+
+**Several nodes.** Add a second node on the **Nodes** tab, run its command, then **Connect**. The nodes get private addresses and talk over WireGuard. Before you connect:
+
+- UDP port 51820 must get through from node to node. The install's own firewall is taken care of, but a provider's firewall in front of the machines is yours to open.
+- CloudNet restarts on the nodes that take part, which ends their services and disconnects their players. Pick a quiet moment.
+- CloudNet does not copy templates or static services between nodes. **Copy to the other nodes** in the Templates tab sends a template there. A static service has to stay on the node that has its files: the panel ties loose static tasks to the first node when the second one joins, and names those that are tied to none.
+- A node that was cut off for longer stays apart when it is back. The Nodes tab says so, and **Connect** joins it again.
+
+**Updating.** Always the panel first, then the runners (**Update runner** on the Nodes tab or on Admin → Nodes), then CloudNet (**Update CloudNet** on the Nodes tab). A panel supports the CloudNet versions it names there and installs no other. An update of CloudNet goes from node to node and stops every service on each; worlds are saved first, and a node whose new version does not answer goes back to the one before. By hand on a node, as root: the install command with `--role cloudnet --update` instead of the token.
+
+**Removing.** A node of several is removed on the network's **Nodes** tab: it takes no new services, its services end, the others let it in no more, and then its key is revoked. The last one is removed there or on Admin → Nodes. Then run the uninstall command the page shows on the machine, as root: `--role cloudnet --uninstall` takes off CloudNet, the runner, their users and their firewall rules, and keeps CloudNet's data and the backups, readable by root only; with `--purge` those go as well. A network can be deleted once it has no nodes any more. If a machine was taken over, **Revoke** it: the other nodes drop it at once. Then look through tasks, groups and templates on the others, since a node of a cluster can change them.
 
 ### Upgrading from 1.3.0
 
