@@ -223,7 +223,7 @@ function Notes({ backup }: { backup: BackupRow }) {
       {state === "missing" && <p className="text-xs text-warning">{t("networkBackups.missing")}</p>}
       {state === "ready" && saved === "unconfirmed" && <p className="text-xs text-warning">{t("networkBackups.saved.unconfirmed")}</p>}
       {state === "ready" && (saved === "stopped" || saved === "none") && <p className={quiet}>{t(`networkBackups.saved.${saved}`)}</p>}
-      {state === "ready" && skipped > 0 && <p className={quiet}>{t("networkBackups.skipped", { count: skipped })}</p>}
+      {state === "ready" && skipped > 0 && <p className={quiet}>{t(skipped === 1 ? "networkBackups.skippedOne" : "networkBackups.skipped", { count: skipped })}</p>}
       {state === "ready" && cut > 0 && <p className="text-xs text-warning">{t("networkBackups.cut", { count: cut })}</p>}
       {restore?.state === "running" && <p className="text-xs text-info">{t("networkBackups.restored.running")}</p>}
       {restore?.state === "done" && (
