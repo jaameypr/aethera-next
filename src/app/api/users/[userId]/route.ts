@@ -46,7 +46,7 @@ export const PATCH = withPermission("admin.users", async (req: NextRequest, { se
 export const DELETE = withPermission("admin.users", async (_req: NextRequest, { session, params }) => {
   try {
     const checked = await assertMayManageUser(session.userId, params.userId, "delete");
-    await deleteUser(params.userId, checked);
+    await deleteUser(params.userId, session.userId, checked);
     return Response.json({ success: true });
   } catch (error) {
     return errorResponse(error);
