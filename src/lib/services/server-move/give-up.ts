@@ -9,11 +9,23 @@ import { HttpError } from "@/lib/api/errors";
 import { settleKeys } from "@/lib/services/port-reservations";
 import { checkPermission } from "@/lib/services/permission-check";
 import type { MoveView } from "@/lib/moves/types";
-import { givingUp, moves, moveTiming, sleep } from "./state";
+import { failOrders } from "@/lib/nodes/outbox";
+import { isConnected } from "@/lib/nodes/presence";
+import { cleanupTurn, givingUp, moves, moveTiming, sleep } from "./state";
 import { messageOf, NO_REASON } from "./failures";
 import { archiveReferenced, hostName, hostOf, reachable, targetFolder, serverToHost, syncLater, switchBackups } from "./hosts";
 import { againOnTarget, portsAfter, syncHosts } from "./routing";
-import { holdMoveNames, clearMark, audit, awaitsConfirmation, latestMove, leftOn, markedOn, waitGivable } from "./record";
+import {
+  holdMoveNames,
+  clearMark,
+  audit,
+  awaitsConfirmation,
+  latestMove,
+  leftOn,
+  markedOn,
+  waitedFor,
+  waitGivable,
+} from "./record";
 import { leftArchives, leftOnTarget } from "./cleanup";
 import { viewOf } from "./view";
 
@@ -262,15 +274,37 @@ async function copiesOnTarget(move: IServerMove): Promise<string[]> {
  * (waitGivable) are no longer owed, and what each would have done is left
  * where it is and listed on the move for an admin to look at there. Nothing
  * is removed, and the move's state stays as it is.
+ *
+ * A try of them may have begun while the host was still there: its order
+ * would wait for the host, and be carried out once it is back. So the orders
+ * a host that is gone has not taken fail first, which ends such a try, and
+ * the cleanups are given up in a turn of their own (cleanupTurn).
  */
 export async function giveUpWait(serverId: string, userId: string): Promise<MoveView> {
   await connectDB();
   if (!(await checkPermission(userId, "nodes.manage"))) throw new HttpError(403, "Forbidden");
+  const asked = await latestMove(serverId);
+  if (!asked) throw nothingWaits();
+  for (const cleanup of waitGivable(asked)) {
+    const host = waitedFor(asked, cleanup)!;
+    if (!isConnected(host)) failOrders(host, "The node cannot be reached");
+  }
+  const end = await cleanupTurn(asked._id.toString(), moveTiming.giveUpWaitMs);
+  if (!end) throw new HttpError(409, "The move changed meanwhile; try again", NOTHING_TO_GIVE_UP);
+  try {
+    return await giveUpWaiting(serverId, userId);
+  } finally {
+    end();
+  }
+}
+
+const nothingWaits = () =>
+  new HttpError(409, "No cleanup of the move waits for a host that cannot be reached", NOTHING_TO_GIVE_UP);
+
+async function giveUpWaiting(serverId: string, userId: string): Promise<MoveView> {
   const move = await latestMove(serverId);
   const given = move ? waitGivable(move) : [];
-  if (!move || !given.length) {
-    throw new HttpError(409, "No cleanup of the move waits for a host that cannot be reached", NOTHING_TO_GIVE_UP);
-  }
+  if (!move || !given.length) throw nothingWaits();
   const at = new Date();
   const entries = [];
   for (const cleanup of given) entries.push({ cleanup, ...(await leftBy(move, cleanup)), at, by: userId });
