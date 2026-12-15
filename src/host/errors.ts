@@ -43,6 +43,8 @@ export type HostErrorCode =
   | "OPEN_OUTSIDE_PANEL"
   /** The root helper of a CloudNet node did not answer. */
   | "HELPER_UNREACHABLE"
+  /** The runner's line to the root helper was taken: the order was not sent, so nothing changed. */
+  | "HELPER_BUSY"
   /** CloudNet's REST API on the node did not answer. */
   | "CLOUDNET_UNREACHABLE"
   /** CloudNet's REST API did not take the runner's credentials. */
@@ -148,3 +150,10 @@ export class JobInputError extends Error {
     this.name = "JobInputError";
   }
 }
+
+/**
+ * What a runner without HELPER_BUSY said for an order it did not send (it used
+ * HELPER_UNREACHABLE): the panel reads that text as HELPER_BUSY.
+ */
+export const HELPER_NOT_SENT_TEXT =
+  "The CloudNet helper is still at work on an earlier request, so this one was not sent: try again in a minute";

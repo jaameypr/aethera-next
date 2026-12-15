@@ -322,7 +322,7 @@ describe("the CloudNet runner's orders", () => {
     // Its connection never closes. The next order waits its 40 s, and is not sent.
     const second = h["cloudnet.ports"]!({}).catch((e: unknown) => e);
     await vi.advanceTimersByTimeAsync(HELPER_ASK_MAX_MS);
-    expect(await second).toMatchObject({ code: "HELPER_UNREACHABLE", message: expect.stringMatching(/still at work/) });
+    expect(await second).toMatchObject({ code: "HELPER_BUSY", message: expect.stringMatching(/still at work/) });
     expect(asked).toHaveLength(1);
     // One at 70 s goes at 90 s, when the hold ends, with what is left of its 40 s.
     await vi.advanceTimersByTimeAsync(30_000);
@@ -351,7 +351,7 @@ describe("the CloudNet runner's orders", () => {
     await vi.advanceTimersByTimeAsync(HELPER_ASK_MAX_MS - 1);
     closes[0]();
     await vi.advanceTimersByTimeAsync(0);
-    expect(await late).toMatchObject({ code: "HELPER_UNREACHABLE", message: expect.stringMatching(/still at work.*not sent/) });
+    expect(await late).toMatchObject({ code: "HELPER_BUSY", message: expect.stringMatching(/still at work.*not sent/) });
     expect(asked.map((a) => a.r)).toEqual([{ verb: "openPort", port: 25570, proto: "tcp" }]);
     // The next goes at once; one whose turn comes with exactly 15 s left goes too.
     expect(await h["cloudnet.ports"]!({})).toEqual(LIST);

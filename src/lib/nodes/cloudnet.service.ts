@@ -1,7 +1,7 @@
 import "server-only";
 
 import mongoose from "mongoose";
-import { HostError, type HostErrorCode } from "@/host/errors";
+import { HELPER_NOT_SENT_TEXT, HostError, type HostErrorCode } from "@/host/errors";
 import { ProtocolError } from "@/host/protocol/check";
 import {
   parsePortSpec,
@@ -65,6 +65,7 @@ const HOST_CODES = new Set<HostErrorCode>([
   "TOO_MANY_PORTS",
   "OPEN_OUTSIDE_PANEL",
   "HELPER_UNREACHABLE",
+  "HELPER_BUSY",
   "CLOUDNET_UNREACHABLE",
   "REST_AUTH_FAILED",
   "TOO_LARGE",
@@ -92,6 +93,8 @@ const REFUSED_BEFORE_ACTING = new Set([
   "INVALID_NODE",
   "NOT_ACTIVE",
   "BUSY",
+  // The runner's line to its helper was taken: not sent.
+  "HELPER_BUSY",
 ]);
 
 interface CloudnetNode {
@@ -145,6 +148,18 @@ async function reachableNode(nodeId: string): Promise<CloudnetNode> {
   return node;
 }
 
+/**
+ * An older runner says "not sent" with HELPER_UNREACHABLE, which also means
+ * "no answer, outcome unknown": by its text it is HELPER_BUSY, as a newer
+ * runner says it.
+ */
+function readOrderError(err: unknown): unknown {
+  if (err instanceof OrderError && err.code === "HELPER_UNREACHABLE" && (err.detail ?? err.message) === HELPER_NOT_SENT_TEXT) {
+    return new OrderError(err.message, "HELPER_BUSY", err.detail);
+  }
+  return err;
+}
+
 /** What a failed order is to the caller: the node's refusal, the node away, or its own message. */
 function fromOrder(node: CloudnetNode, err: unknown): Error {
   if (!(err instanceof OrderError)) return err instanceof Error ? err : new Error(String(err));
@@ -162,7 +177,7 @@ async function order<T>(node: CloudnetNode, type: OrderType, args: unknown): Pro
   try {
     return (await sendOrder(node.id, type, args as Record<string, unknown>, orderTimeoutMs(type, args))) as T;
   } catch (err) {
-    throw fromOrder(node, err);
+    throw fromOrder(node, readOrderError(err));
   }
 }
 
@@ -301,7 +316,8 @@ async function audited<T>(
   let answer: T;
   try {
     answer = (await sendOrder(node.id, type, args as Record<string, unknown>, orderTimeoutMs(type, args))) as T;
-  } catch (err) {
+  } catch (raw) {
+    const err = readOrderError(raw);
     const code = err instanceof OrderError ? err.code : "FAILED";
     if (err instanceof OrderError && REFUSED_BEFORE_ACTING.has(code)) {
       await outcome({ result: "refused", error: code });

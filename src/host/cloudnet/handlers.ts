@@ -1,5 +1,5 @@
 import os from "node:os";
-import { HostError, type HostErrorCode } from "../errors";
+import { HELPER_NOT_SENT_TEXT, HostError, type HostErrorCode } from "../errors";
 import { ProtocolError } from "../protocol/check";
 import {
   parsePortSpec,
@@ -118,8 +118,7 @@ export function createCloudnetHandlers(d: {
   // back first, and goes out only with enough of it left: otherwise it is
   // refused unsent, so its outcome is known (nothing changed).
   let free: Promise<void> = Promise.resolve();
-  const notSent = () =>
-    new HostError("HELPER_UNREACHABLE", "The CloudNet helper is still at work on an earlier request, so this one was not sent: try again in a minute");
+  const notSent = () => new HostError("HELPER_BUSY", HELPER_NOT_SENT_TEXT);
   async function ask(r: HelperRequest): Promise<HelperAnswer & { ok: true }> {
     const { maxMs, sendMinMs } = askLimits(r);
     const until = Date.now() + maxMs;

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { AlertTriangle, Loader2, Lock, Plus, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -34,6 +34,7 @@ const ERROR_CODES = new Set([
   "NOT_OPENED",
   "TOO_MANY_PORTS",
   "HELPER_UNREACHABLE",
+  "HELPER_BUSY",
   "HOST_UNREACHABLE",
   "WRONG_ROLE",
   "OPEN_OUTSIDE_PANEL",
@@ -88,6 +89,8 @@ export function NodePortsDialog({
   const [busy, setBusy] = useState<string | null>(null);
   const [checked, setChecked] = useState(false);
   const url = node ? (portsUrl ?? `/api/nodes/${node.id}/ports`) : null;
+  // Ends with the dialog (or its node): a read still in the node's line would count toward its cap.
+  const life = useRef<AbortController | null>(null);
 
   /**
    * Reads the list. After a change (`keepError`), a failure leaves the
@@ -96,19 +99,22 @@ export function NodePortsDialog({
   const load = useCallback(
     async (keepError = false) => {
       if (!url) return;
+      const signal = life.current?.signal;
       setLoading(true);
       try {
-        const res = await fetch(url);
+        const res = await fetch(url, { signal });
         const body = (await res.json().catch(() => ({}))) as PortListView & Failure;
+        if (signal?.aborted) return;
         if (!res.ok) {
           if (!keepError) setError(portFailureText(body, t, t("admin.nodes.ports.errors.load")));
           return;
         }
         setList(body);
       } catch {
+        if (signal?.aborted) return;
         if (!keepError) setError(t("admin.nodes.ports.errors.load"));
       } finally {
-        setLoading(false);
+        if (!signal?.aborted) setLoading(false);
       }
     },
     [url, t],
@@ -121,9 +127,13 @@ export function NodePortsDialog({
       setPort("");
       setProto("tcp");
       setChecked(false);
+      life.current = null;
       return;
     }
+    const controller = new AbortController();
+    life.current = controller;
     void load();
+    return () => controller.abort();
   }, [node, load]);
 
   const problem = portProblem(port, t);

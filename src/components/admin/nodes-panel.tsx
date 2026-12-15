@@ -406,6 +406,8 @@ export function NodesPanel({
   const [editing, setEditing] = useState<NodeView | null>(null);
   const [armed, setArmed] = useState(false);
   const [revokeBusy, setRevokeBusy] = useState(false);
+  // The ports of the node are being closed in the revoke dialog: the revoke waits for that.
+  const [closingPorts, setClosingPorts] = useState(false);
   const [removing, setRemoving] = useState<NodeView | null>(null);
   const [portsOf, setPortsOf] = useState<NodeView | null>(null);
   const [restarting, setRestarting] = useState<NodeView | null>(null);
@@ -521,10 +523,16 @@ export function NodesPanel({
     setRestartBusy(true);
     try {
       const res = await fetch(`/api/nodes/${restarting.id}/cloudnet/restart`, { method: "POST" });
-      const body = (await res.json().catch(() => ({}))) as { error?: string; outcome?: string };
+      const body = (await res.json().catch(() => ({}))) as { error?: string; code?: string; outcome?: string };
       if (!res.ok) {
+        // Refused for the node's line (the panel's or the runner's): nothing was sent, in the user's language.
+        const busy = body.code === "BUSY" || body.code === "HELPER_BUSY";
         toast.error(
-          body.outcome === "unknown" ? t("admin.nodes.cloudnet.restartUnknown") : (body.error ?? t("admin.nodes.errors.restart")),
+          body.outcome === "unknown"
+            ? t("admin.nodes.cloudnet.restartUnknown")
+            : busy
+              ? t("admin.nodes.cloudnet.restartBusy")
+              : (body.error ?? t("admin.nodes.errors.restart")),
         );
         return;
       }
@@ -868,7 +876,8 @@ export function NodesPanel({
             </p>
           )}
           {revoking && isCloudnet(revoking) ? (
-            <CloudnetResidue node={revoking} />
+            // A pending node may never have had CloudNet installed: nothing is left to say there.
+            revoking.state !== "pending" && <CloudnetResidue node={revoking} onClosingChange={setClosingPorts} />
           ) : (
             <p className="text-sm text-muted-foreground">{t("admin.nodes.revokeMoves")}</p>
           )}
@@ -891,7 +900,7 @@ export function NodesPanel({
             <Button
               variant="destructive"
               className={cn(armed && "animate-glow")}
-              disabled={revokeBusy}
+              disabled={revokeBusy || closingPorts}
               onClick={() => (armed ? void revoke() : setArmed(true))}
             >
               {revokeBusy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <ShieldOff className="mr-1 h-4 w-4" />}
