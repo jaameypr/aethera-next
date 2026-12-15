@@ -130,6 +130,26 @@ describe("a file of a server", () => {
     expect(await s.exists("mine.yml")).toBe(false);
   });
 
+  it.each([
+    ["the folder itself", "."],
+    ["no path", ""],
+    ["a path back up to the folder", "config/.."],
+    ["the folder itself, said with a slash", "./"],
+  ])("is never the server's folder itself: a remove of %s is refused, and nothing goes", async (_what, itself) => {
+    const s = await seed({ "a.yml": "a: 1", "world/level.dat": "w" });
+
+    const refused = await host.files.remove(s.server, itself).then(
+      () => null,
+      (err: unknown) => err as { code?: unknown; reason?: unknown; message?: unknown },
+    );
+    expect(refused?.code).toBe("REFUSED");
+    expect(refused?.reason).toBe("SERVER_FOLDER_ITSELF");
+    expect(String(refused?.message)).toMatch(/server's folder itself cannot be removed/);
+
+    expect(await s.content("a.yml")).toBe("a: 1");
+    expect(await s.content("world/level.dat")).toBe("w");
+  });
+
   it("cannot be reached in a folder whose name only starts like the server's", async () => {
     const s = await seed({ "a.yml": "a: 1" });
     const sibling = `${s.dir}-old`;

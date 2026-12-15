@@ -1,12 +1,15 @@
 import "server-only";
 
+import path from "node:path";
+
 import { connectDB } from "@/lib/db/connection";
 import { ServerModel } from "@/lib/db/models/server";
 import { hostFor, serverRef, type Host, type ServerRef } from "@/lib/hosts";
 import { assertNotMoving, whileWriting } from "@/lib/services/server-move-gate";
 import type { FileNode } from "@/host/types";
 import { TEXT_FILE_MAX_BYTES } from "@/host/limits";
-import { badRequest } from "@/lib/api/errors";
+import { HttpError, badRequest } from "@/lib/api/errors";
+import { SERVER_FOLDER_ITSELF, SERVER_FOLDER_ITSELF_TEXT } from "@/host/rules/server-folder";
 import { HostError } from "@/host/errors";
 import { isOnline } from "@/lib/nodes/presence";
 import { NODE_UNREACHABLE_MESSAGE } from "@/lib/nodes/remote-host";
@@ -98,10 +101,25 @@ export async function writeFile(
   });
 }
 
+/**
+ * Whether `filepath` names the server's folder itself ("", ".", "config/..",
+ * "/"). A backslash counts as a slash here: refused once too often is a name
+ * nobody gives a file.
+ */
+function namesServerFolder(filepath: string): boolean {
+  const normal = path.posix.normalize(filepath.replace(/\\/g, "/")).replace(/\/+$/, "");
+  return normal === "" || normal === ".";
+}
+
 export async function deleteFile(
   serverId: string,
   filepath: string,
 ): Promise<void> {
+  // Refused here before any host is asked: a runner of before would remove
+  // the whole folder, the server's world with it.
+  if (namesServerFolder(filepath)) {
+    throw new HttpError(400, SERVER_FOLDER_ITSELF_TEXT, SERVER_FOLDER_ITSELF);
+  }
   await whileWriting(serverId, async () => {
     const { host, ref } = await filesOf(serverId);
     await host.files.remove(ref, filepath);

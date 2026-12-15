@@ -219,6 +219,27 @@ describe("reading and writing a server's files", () => {
 
     await expect(svc.deleteFile(server.id, "nothing.txt")).resolves.toBeUndefined();
   });
+
+  // Refused by the panel itself, with a code the page says in its words,
+  // before any host is asked: a node's runner of before would remove the
+  // whole folder.
+  it.each([".", "", "world/..", "./", "world/../."])(
+    "never deletes the server's folder itself, named %j",
+    async (itself) => {
+      const server = await seedServer({ "a.txt": "a", "world/level.dat": "w" });
+
+      const refused = await svc.deleteFile(server.id, itself).then(
+        () => null,
+        (err: unknown) => err as { statusCode?: unknown; code?: unknown; message?: unknown },
+      );
+      expect(refused?.statusCode).toBe(400);
+      expect(refused?.code).toBe("SERVER_FOLDER_ITSELF");
+      expect(String(refused?.message)).toMatch(/server's folder itself cannot be removed/);
+
+      expect(await server.content("a.txt")).toBe("a");
+      expect(await server.content("world/level.dat")).toBe("w");
+    },
+  );
 });
 
 describe("moving a server's files", () => {

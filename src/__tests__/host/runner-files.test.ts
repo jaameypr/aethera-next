@@ -227,6 +227,13 @@ describe("file orders", () => {
     await expect(stat(path.join(dir, "stolen.txt"))).rejects.toThrow();
   });
 
+  it.each([".", "", "config/..", "./"])("refuse to remove the server's folder itself, named %j", async (itself) => {
+    const s = await seed({ "config/a.toml": "a = 1", "world/level.dat": "w" });
+    expect(await refusal(handlers["files.remove"]({ server: s.server, path: itself }))).toBe("REFUSED");
+    expect(await readFile(path.join(s.dir, "config", "a.toml"), "utf-8")).toBe("a = 1");
+    expect(await readFile(path.join(s.dir, "world", "level.dat"), "utf-8")).toBe("w");
+  });
+
   it("remove a link as the link it is, and nothing behind it", async () => {
     const { server, dir, outside } = await linked();
     await handlers["files.remove"]({ server, path: "linked" });
