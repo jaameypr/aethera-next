@@ -4,11 +4,13 @@ import { parseRestCall, type RestAnswer } from "@/host/protocol/cloudnet";
 import {
   parseClusterConfigSpec,
   parseClusterStatus,
+  parseWireguardOrder,
   parseWireguardSpec,
   rangeTaken,
   type ClusterConfigSpec,
   type ClusterStatus,
   type CloudnetUnitState,
+  type PeerName,
   type WireguardSpec,
 } from "@/host/protocol/cluster";
 import { json } from "./fake-cluster";
@@ -20,7 +22,8 @@ import { json } from "./fake-cluster";
  * when it was started, connects to the others only then, and only to those
  * that know it, are its WireGuard peers both ways and have its cluster id;
  * the helper takes no entry for a node that is no peer, and no range its
- * machine uses.
+ * machine uses. A CloudNet that lost another without a word goes on calling
+ * it READY, with the last snapshot it got.
  */
 
 interface Run {
@@ -50,15 +53,21 @@ export interface Vm {
   broken: boolean;
   /** Its WireGuard packets get nowhere (a wrong endpoint). */
   cutOff: boolean;
+  /** How far its clock is off. */
+  clock: number;
+  /** Tasks only this one has. */
+  ownTasks: string[];
 }
 
 export interface Order {
   node: string;
-  what: "status" | "wireguard" | "config" | "stop" | "rest";
+  what: "status" | "wireguard" | "keep" | "config" | "stop" | "rest";
   spec?: unknown;
 }
 
 let starts = 0;
+/** Moves with every look at a cluster, as a snapshot does every second. */
+let seconds = 0;
 
 export class FakeVms {
   readonly vms = new Map<string, Vm>();
@@ -66,6 +75,8 @@ export class FakeVms {
   /** The cluster's tasks, which its nodes share. */
   tasks: { name: string; staticServices: boolean; associatedNodes: string[] }[] = [];
   readonly rests: { node: string; method: string; path: string; body?: unknown }[] = [];
+  /** The lines that are cut between two, with the second it happened. */
+  private readonly cuts: { ends: [Vm, Vm]; at: number }[] = [];
 
   add(id: string, ownName: string): Vm {
     const vm: Vm = {
@@ -82,6 +93,8 @@ export class FakeVms {
       services: [],
       broken: false,
       cutOff: false,
+      clock: 0,
+      ownTasks: [],
     };
     this.vms.set(id, vm);
     this.start(vm);
@@ -90,10 +103,26 @@ export class FakeVms {
 
   isOnline = (id: string): boolean => this.vms.get(id)?.online ?? false;
 
+  /** Nothing goes through between the two any more, and neither was told. */
+  cut(a: Vm, b: Vm): void {
+    this.cuts.push({ ends: [a, b], at: seconds });
+  }
+
+  /** The line is back. CloudNet has noticed the cut by then: the two do not see each other, and stay that way. */
+  mend(a: Vm, b: Vm): void {
+    this.cuts.splice(0);
+    a.run?.connected.delete(b);
+    b.run?.connected.delete(a);
+  }
+
+  private cutAt(a: Vm, b: Vm): number | null {
+    return this.cuts.find(({ ends }) => ends.includes(a) && ends.includes(b))?.at ?? null;
+  }
+
   /** The peers of one machine that have it as a peer too, where the packets get through. */
   tunnels(vm: Vm): Vm[] {
     const has = (a: Vm, b: Vm) => a.wireguard?.peers.some((p) => p.publicKey === b.key && p.address === b.wireguard?.address);
-    return [...this.vms.values()].filter((o) => o !== vm && !o.cutOff && !vm.cutOff && has(vm, o) && has(o, vm));
+    return [...this.vms.values()].filter((o) => o !== vm && !o.cutOff && !vm.cutOff && this.cutAt(vm, o) === null && has(vm, o) && has(o, vm));
   }
 
   start(vm: Vm): void {
@@ -177,13 +206,36 @@ export class FakeVms {
       throw new HostError("RANGE_TAKEN", `${wish.range} holds addresses this machine uses already`);
     }
     vm.wireguard = wish;
+    this.lose(vm);
+    return this.status(id);
+  };
+
+  /** No peer but these any more, as the order that shuts a revoked one out has it. */
+  keep = async (id: string, peers: PeerName[]): Promise<ClusterStatus> => {
+    this.orders.push({ node: id, what: "keep", spec: peers });
+    const vm = this.reach(id);
+    if (vm.wireguard) {
+      const stays = vm.wireguard.peers.filter((p) => peers.some((one) => one.publicKey === p.publicKey && one.address === p.address));
+      vm.wireguard = { ...vm.wireguard, peers: stays };
+      if (vm.config) vm.config.spec = { ...vm.config.spec, nodes: vm.config.spec.nodes.filter((n) => stays.some((p) => p.address === n.address)) };
+      this.lose(vm);
+    }
+    return this.status(id);
+  };
+
+  /** The order `cloudnet.wireguard`, as the panel gives it. */
+  wireguardOrder = async (id: string, args: unknown): Promise<ClusterStatus> => {
+    const order = parseWireguardOrder(JSON.parse(JSON.stringify(args)));
+    return order && "keep" in order ? this.keep(id, order.keep) : this.wireguard(id, order);
+  };
+
+  private lose(vm: Vm): void {
     for (const one of this.vms.values()) {
       if (one === vm || !vm.run?.connected.has(one) || this.tunnels(vm).includes(one)) continue;
       vm.run.connected.delete(one);
       one.run?.connected.delete(vm);
     }
-    return this.status(id);
-  };
+  }
 
   config = async (id: string, spec: ClusterConfigSpec | null): Promise<void> => {
     this.orders.push({ node: id, what: "config", spec });
@@ -219,17 +271,26 @@ export class FakeVms {
     if (call.path === "/api/v3/cluster") {
       const away = [...run.known].filter(([known]) => !cluster.some((o) => o.run.id === known));
       const said = (uniqueId: string, host: string) => ({ uniqueId, listeners: [{ host, port: 1410 }], properties: {} });
+      seconds += 1;
+      const snapshot = (o: Vm & { run: Run }) => ({
+        creationTime: 1_800_000_000_000 + o.clock + (this.cutAt(vm, o) ?? seconds) * 1000,
+        startupMillis: o.run.startedAt + o.clock,
+        drain: o.run.drain,
+      });
+      const head = cluster.reduce((first, o) => (o.run.startedAt < first.run.startedAt ? o : first));
       return json({
         nodes: [
-          ...cluster.map((o) => ({ node: said(o.run.id, o.run.listener), state: "READY", local: o === vm, nodeInfoSnapshot: { drain: o.run.drain } })),
-          ...away.map(([known, host]) => ({ node: said(known, host), state: "UNAVAILABLE", local: false, nodeInfoSnapshot: null })),
+          ...cluster.map((o) => ({ node: said(o.run.id, o.run.listener), state: "READY", head: o === head, local: o === vm, nodeInfoSnapshot: snapshot(o) })),
+          ...away.map(([known, host]) => ({ node: said(known, host), state: "UNAVAILABLE", head: false, local: false, nodeInfoSnapshot: null })),
         ],
       });
     }
     if (call.path === "/api/v3/service") {
       return json({ services: cluster.flatMap((o) => o.services.map((s, i) => service(o.run, s, i + 1))) });
     }
-    if (call.path === "/api/v3/task") return json({ tasks: this.tasks });
+    if (call.path === "/api/v3/task") {
+      return json({ tasks: [...this.tasks, ...vm.ownTasks.map((name) => ({ name, staticServices: false, associatedNodes: [] }))] });
+    }
     const [, named, rest] = /^\/api\/v3\/cluster\/([^/]+)\/(drain|command)$/.exec(call.path) ?? [];
     const target = cluster.find((o) => o.run.id === named);
     if (!target) return json({ title: "Not Found" }, 404);

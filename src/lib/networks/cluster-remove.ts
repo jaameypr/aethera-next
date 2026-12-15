@@ -3,7 +3,7 @@ import "server-only";
 import { HttpError } from "@/lib/api/errors";
 import { nodeClusterStatus, setNodeWireguard, stopNodeCloudnet } from "@/lib/nodes/cloudnet.service";
 import { removeNode } from "@/lib/nodes/node.service";
-import { clusterSeenBy, setDraining } from "./cluster-cloudnet";
+import { clusterLiveAt, setDraining } from "./cluster-cloudnet";
 import { startJob, type JobHandle } from "./cluster-job";
 import type { LeavingService, RemovalView } from "./cluster-types";
 import {
@@ -133,7 +133,7 @@ async function drained(networkId: string, nodes: ClusterNode[], node: ClusterNod
   const { cloudnetId } = node.cluster!;
   if (!cloudnetId) return true;
   const by = speaker(nodes, node)!;
-  const seen = await at(by, () => clusterSeenBy(by.id));
+  const seen = await at(by, () => clusterLiveAt(by.id));
   if (!seen.some((one) => one.cloudnetId === cloudnetId && one.ready)) {
     // On its own: the others do not know its services, so nothing would say when they are gone.
     // And CloudNet answers an order to drain a node it does not reach as if it were done.

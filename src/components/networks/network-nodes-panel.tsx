@@ -135,6 +135,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
       }
       toast.success(t("networks.nodes.revokedToast", { name: revoking.name }));
       closeRevoke();
+      void cluster.reload();
       await load(true);
     } catch {
       setRevokeError(t("networks.nodes.errors.revoke"));
@@ -398,6 +399,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                 </DialogTitle>
                 <DialogDescription>{t("networks.nodes.revokeDesc")}</DialogDescription>
               </DialogHeader>
+              {revoking && several && <p className="text-sm text-muted-foreground">{t("networkCluster.stillIn.note")}</p>}
               {revoking && (
                 <CloudnetResidue node={revoking} portsUrl={`/api/networks/${networkKey}/nodes/${revoking.id}/ports`} />
               )}

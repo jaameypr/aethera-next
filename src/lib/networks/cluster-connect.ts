@@ -5,7 +5,7 @@ import { CLOUDNET_NODE_ID } from "@/host/protocol/cloudnet";
 import { inRange, rangeTaken, type ClusterStatus } from "@/host/protocol/cluster";
 import { HttpError } from "@/lib/api/errors";
 import { cloudnetIdentity, forgetCloudnetIdentities } from "./cloudnet-client";
-import { clusterSeenBy, tieStatics } from "./cluster-cloudnet";
+import { clusterLiveAt, tieStatics } from "./cluster-cloudnet";
 import { startJob, type JobHandle } from "./cluster-job";
 import {
   at,
@@ -51,11 +51,18 @@ import { claimAddress, claimRange, rangeOf } from "./cluster-range";
  *              run. The static tasks of the second node's partner are tied to
  *              it, as their files are only there
  *   node       the node itself starts again, and connects to them
- *   whole      every node sees every other one
+ *   whole      every node hears from every other one
  *
  * CloudNet's listener goes from 127.0.0.1 to an address only WireGuard's
  * interface has, and the firewall denies what no rule allows: there is no
  * moment at which it can be reached from outside.
+ *
+ * Connecting is also what heals a cluster whose nodes lost each other
+ * (cluster-whole.ts): the one that is connected again restarts, the others
+ * run on and take it in. CloudNet has a setting that makes the nodes try
+ * again by themselves (cloudnet.max.node.disconnect.millis). It is left as it
+ * is, off: with it they say READY of each other again while both stay the
+ * head, and a fault nobody sees is worse than one the Nodes tab names.
  */
 
 /** How often another range is tried when a node does not take the one chosen. */
@@ -149,8 +156,8 @@ async function connect(networkId: string, nodeId: string, job: JobHandle): Promi
   let apart: string[] = [];
   const whole = await until(CLUSTER_WAITS.wholeMs, async () => {
     const missing = new Set<string>();
-    for (const one of all) {
-      const ready = new Set((await clusterSeenBy(one.id)).filter((seen) => seen.ready).map((seen) => seen.cloudnetId));
+    for (const seen of await Promise.all(all.map((one) => clusterLiveAt(one.id)))) {
+      const ready = new Set(seen.filter((one) => one.ready).map((one) => one.cloudnetId));
       for (const other of all) if (!ready.has(other.cluster!.cloudnetId!)) missing.add(other.name);
     }
     apart = [...missing];
@@ -250,8 +257,7 @@ async function shakeHands(node: ClusterNode, others: ClusterNode[], range: strin
 /**
  * Gives every member the peers and the entries of the cluster once more,
  * without a restart: after an endpoint changed, and for one that was away
- * when a node left. Those that are away again stay marked. A revoked node is
- * named to nobody, so the others let it in no more.
+ * when a node left. Those that are away again stay marked.
  */
 export async function applyCluster(networkId: string, actorId: string): Promise<void> {
   if (!(await clusterNodesOf(networkId)).some(isActiveMember)) throw new ClusterProblem("CLUSTER_NOT_IN_ONE", "The network has no cluster");
