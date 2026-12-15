@@ -20,7 +20,7 @@ import { isHostError } from "@/host/errors";
 import type { Host, TransferFor } from "@/host/types";
 import { hostFor, isLocalHost, LOCAL_HOST_ID, onHost, placeLocation, recordPath } from "@/lib/hosts";
 import { isOnline } from "@/lib/nodes/presence";
-import { isOpenTo, isRemovedNode } from "@/lib/nodes/node.service";
+import { isOpenTo, isRemovedNode, isServersNode } from "@/lib/nodes/node.service";
 import { findPortUse } from "@/lib/services/port-check.service";
 import { logAction } from "@/lib/services/project.service";
 import {
@@ -113,10 +113,15 @@ async function hostName(id: string): Promise<string> {
   return node?.name ?? id;
 }
 
-/** "local" or the id of a node that is not revoked. */
+/** "local" or the id of a servers node that is not revoked (a CloudNet node has no servers). */
 async function knownHost(value: unknown, what: string): Promise<string> {
   if (value === LOCAL_HOST_ID) return LOCAL_HOST_ID;
-  if (typeof value !== "string" || !/^[a-f0-9]{24}$/.test(value) || (await isRemovedNode(value))) {
+  if (
+    typeof value !== "string" ||
+    !/^[a-f0-9]{24}$/.test(value) ||
+    (await isRemovedNode(value)) ||
+    !(await isServersNode(value))
+  ) {
     throw badRequest(`${what} is not a host`);
   }
   return value;

@@ -10,9 +10,10 @@ import { render, screen, cleanup } from "@testing-library/react";
 
 const user = vi.hoisted(() => ({ permissions: [] as { name: string; allow: boolean }[] }));
 const nav = vi.hoisted(() => ({ pathname: "/dashboard" }));
-const getModuleSidebarItems = vi.hoisted(() =>
-  vi.fn(async () => [{ moduleId: "wiki", label: "Wiki", type: "docker" as const }]),
-);
+type SidebarModule = { moduleId: string; label: string; type: "docker" | "code"; exposure: "public" | "internal" | "none" };
+const WIKI: SidebarModule = { moduleId: "wiki", label: "Wiki", type: "docker", exposure: "public" };
+const modules = vi.hoisted(() => ({ items: [] as SidebarModule[] }));
+const getModuleSidebarItems = vi.hoisted(() => vi.fn(async () => modules.items));
 
 vi.mock("@/lib/auth/guards", () => ({ requireSession: async () => ({ userId: "u1" }) }));
 vi.mock("@/lib/services/user.service", () => ({
@@ -101,6 +102,7 @@ beforeAll(() => {
 });
 beforeEach(() => {
   nav.pathname = "/dashboard";
+  modules.items = [WIKI];
   vi.clearAllMocks();
 });
 afterEach(cleanup);
@@ -116,8 +118,10 @@ describe("the admin links", () => {
     [["admin.roles"], ["/admin/roles"]],
     [["admin.users"], ["/admin", "/admin/users"]],
     [["admin.system"], ["/admin", "/admin/audit-log"]],
+    // No page belongs to admin.mail: it is not let into the admin area at all.
     [["admin.mail"], []],
-    [["admin.mail", "module.access"], ["/admin/modules"]],
+    [["admin.mail", "module.access"], []],
+    [["admin.system", "module.access"], ["/admin", "/admin/modules", "/admin/audit-log"]],
     [["module.access"], []],
   ])("offer %j only %j", async (names, links) => {
     await shell(...names);
@@ -162,5 +166,51 @@ describe("the module links", () => {
     await shell(permission);
     expect(getModuleSidebarItems).not.toHaveBeenCalled();
     expect(document.querySelector('a[href="/api/modules/wiki/launch"]')).toBeNull();
+  });
+});
+
+describe("the link of a module without a UI of its own", () => {
+  // No page answers at /modules/<id>; /api/modules/<id>/launch opens a public UI only.
+  const CODE: SidebarModule = { moduleId: "stats", label: "Stats", type: "code", exposure: "none" };
+  const INTERNAL: SidebarModule = { moduleId: "db", label: "Database", type: "docker", exposure: "internal" };
+
+  /** Every link the shell offers for a module: the sidebar's and the palette's. */
+  function moduleHrefs(moduleId: string): string[] {
+    const aside = [...document.querySelector("aside")!.querySelectorAll("a")].map((a) => a.getAttribute("href")!);
+    const palette = [...screen.getByTestId("palette").querySelectorAll("li")].map((li) => li.textContent!);
+    return [...aside, ...palette].filter((href) => href.includes(`/${moduleId}`));
+  }
+
+  it.each([
+    [["admin.system", "module.access"], ["/admin/modules/stats", "/admin/modules/stats"]],
+    [["admin.users", "module.access"], ["/admin/modules/stats", "/admin/modules/stats"]],
+    [["nodes.manage", "module.access"], ["/admin/modules/stats", "/admin/modules/stats"]],
+    [["*"], ["/admin/modules/stats", "/admin/modules/stats"]],
+    // Admin → Modules is in the admin area, which module.access alone does not open.
+    [["module.access"], []],
+    [["admin.mail", "module.access"], []],
+  ])("goes for %j to %j: its entry on Admin → Modules, or nowhere", async (names, links) => {
+    modules.items = [CODE];
+    await shell(...names);
+    expect(moduleHrefs("stats")).toEqual(links);
+  });
+
+  it("is the same for a container module whose UI is not public", async () => {
+    modules.items = [INTERNAL, WIKI];
+    await shell("module.access");
+    expect(moduleHrefs("db")).toEqual([]);
+    expect(moduleHrefs("wiki")).toEqual(["/api/modules/wiki/launch", "/api/modules/wiki/launch"]);
+
+    cleanup();
+    await shell("admin.system", "module.access");
+    expect(moduleHrefs("db")).toEqual(["/admin/modules/db", "/admin/modules/db"]);
+  });
+
+  it("never points to /modules/<id>, and shows no modules' heading with nothing to link", async () => {
+    modules.items = [CODE, INTERNAL];
+    await shell("module.access");
+    const hrefs = [...document.querySelectorAll("a")].map((a) => a.getAttribute("href")!);
+    expect(hrefs.filter((href) => href.startsWith("/modules/"))).toEqual([]);
+    expect(screen.queryByText("Modules")).toBeNull();
   });
 });

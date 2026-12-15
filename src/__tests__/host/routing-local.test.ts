@@ -145,7 +145,11 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  for (const routing of made.splice(0)) routing.stop();
+  const routings = made.splice(0);
+  for (const routing of routings) routing.stop();
+  // A refresh an event started may still be running (a test ends once it has begun): it holds the
+  // routing lock of the process and writes in dir. Let it end before dir goes and the next test starts.
+  await Promise.allSettled(routings.map((routing) => routing.refresh()));
   for (const key of SUBNET_KEYS) {
     if (envBefore[key] === undefined) delete process.env[key];
     else process.env[key] = envBefore[key];
@@ -388,12 +392,15 @@ describe("local routing", () => {
     docker.emit({ action: "create", labels: { "aethera.type": "router" } });
     serverOn(docker, "p1", "bravo", 0);
     docker.emit({ action: "create", labels: serverLabels("p1", "bravo") });
-    await vi.waitFor(async () => expect(await mappings()).toHaveProperty(["bravo.play.test"]));
+    // The file is written before the refresh has told its state: wait for the state, not the file.
+    await vi.waitFor(async () => {
+      expect(await mappings()).toHaveProperty(["bravo.play.test"]);
+      expect((await routing.status()).routes).toEqual([
+        { name: "alpha", live: true },
+        { name: "bravo", live: true },
+      ]);
+    });
     expect(refreshes).toBe(before + 1);
-    expect((await routing.status()).routes).toEqual([
-      { name: "alpha", live: true },
-      { name: "bravo", live: true },
-    ]);
 
     // At most once a second: two more events within it make one refresh, later.
     docker.emit({ action: "destroy", labels: serverLabels("p1", "bravo") });
@@ -421,11 +428,17 @@ describe("local routing", () => {
     serverOn(docker, "p1", "bravo", 0);
     docker.containers.delete("aethera-mc-p1-alpha");
     docker.reopen();
-    await vi.waitFor(async () => expect(Object.keys(await mappings())).toEqual(["bravo.play.test"]), { timeout: 3000 });
-    expect((await routing.status()).routes).toEqual([
-      { name: "alpha", live: false, reason: "no-container" },
-      { name: "bravo", live: true },
-    ]);
+    // The file is written before the refresh has told its state: wait for the state, not the file.
+    await vi.waitFor(
+      async () => {
+        expect(Object.keys(await mappings())).toEqual(["bravo.play.test"]);
+        expect((await routing.status()).routes).toEqual([
+          { name: "alpha", live: false, reason: "no-container" },
+          { name: "bravo", live: true },
+        ]);
+      },
+      { timeout: 3000 },
+    );
   });
 
   it("opens no event stream without a domain, opens one when a domain is set and closes it when it goes (#92)", async () => {

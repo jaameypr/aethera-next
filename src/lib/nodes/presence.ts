@@ -7,7 +7,7 @@ import { failOrders, OrderError, reachable, sendOrder } from "./outbox";
 import { endStreamsOf } from "./streams";
 import { forgetRunner, noteRunner, runnerFactsOf, servedNode } from "./runner-support";
 import type { NodeCapacity } from "@/lib/db/models/node";
-import { PROTOCOL_UNNAMED, type RunnerVersion } from "@/host/protocol/messages";
+import { PROTOCOL_UNNAMED, type NodeRole, type RunnerVersion } from "@/host/protocol/messages";
 
 /**
  * Whether a runner is there: every request it makes with a session counts
@@ -19,8 +19,9 @@ import { PROTOCOL_UNNAMED, type RunnerVersion } from "@/host/protocol/messages";
  *
  * A runner that opened a new session (it started, or lost its connection)
  * is compared with the panel's records once it calls with it: whoever
- * registered with onNodeConnected is called. A node that goes offline fails
- * the orders waiting for it and ends its streams at once.
+ * registered with onNodeConnected for the node's role is called (servers
+ * work for servers nodes only, unless a hook says otherwise). A node that
+ * goes offline fails the orders waiting for it and ends its streams at once.
  *
  * A node whose runner the panel does not serve (too old or too new, see
  * runner-support.ts) is connected but not online: nothing is given to it but
@@ -33,6 +34,11 @@ const ASK_EVERY_MS = 60_000;
 const OFFLINE_CHECK_MS = 5_000;
 
 type ConnectedHook = (nodeId: string) => void | Promise<void>;
+/** A hook and the roles of the nodes it is called for. */
+interface Registered {
+  hook: ConnectedHook;
+  roles: readonly NodeRole[];
+}
 /** What a runner said of itself, and what the panel had on record before. */
 type VersionHook = (
   nodeId: string,
@@ -46,7 +52,7 @@ interface State {
   pollers: Map<string, ReturnType<typeof setInterval>>;
   /** Nodes with a new session that has not called yet. */
   fresh: Set<string>;
-  hooks: Set<ConnectedHook>;
+  connectHooks: Set<Registered>;
   versionHooks: Set<VersionHook>;
   watchdog: ReturnType<typeof setInterval> | null;
 }
@@ -61,22 +67,29 @@ function state(): State {
     written: new Map(),
     pollers: new Map(),
     fresh: new Set(),
-    hooks: new Set(),
+    connectHooks: new Set(),
     versionHooks: new Set(),
     watchdog: null,
   });
   // A state from before this module had these (a dev reload).
   s.fresh ??= new Set();
-  s.hooks ??= new Set();
+  s.connectHooks ??= new Set();
   s.versionHooks ??= new Set();
   s.watchdog ??= null;
   return s;
 }
 
-/** `hook` is called for every node whose runner connected anew. */
-export function onNodeConnected(hook: ConnectedHook): () => void {
-  state().hooks.add(hook);
-  return () => state().hooks.delete(hook);
+/**
+ * `hook` is called for every node of `roles` (servers nodes unless it says
+ * otherwise) whose runner connected anew.
+ */
+export function onNodeConnected(
+  hook: ConnectedHook,
+  options: { roles?: readonly NodeRole[] } = {},
+): () => void {
+  const entry: Registered = { hook, roles: [...(options.roles ?? ["servers"])] };
+  state().connectHooks.add(entry);
+  return () => state().connectHooks.delete(entry);
 }
 
 /** `hook` is called with what a node's runner says of itself, each time it is asked. */
@@ -177,11 +190,12 @@ export async function askHardening(nodeId: string): Promise<void> {
   );
 }
 
-async function ask(nodeId: string): Promise<void> {
+async function ask(nodeId: string, role: NodeRole): Promise<void> {
   const [version, capacity, hardening] = await Promise.allSettled([
     sendOrder(nodeId, "node.version", {}),
     sendOrder(nodeId, "node.capacity", {}),
-    sendOrder(nodeId, "node.hardening", {}),
+    // A servers order: a CloudNet runner makes no servers' containers and refuses it (WRONG_ROLE).
+    role === "servers" ? sendOrder(nodeId, "node.hardening", {}) : Promise.resolve(null),
   ]);
   const set: Record<string, unknown> = {};
   const $unset: Record<string, 1> = {};
@@ -196,6 +210,8 @@ async function ask(nodeId: string): Promise<void> {
     set.runnerProtocol = protocol;
     if (said.image) set.runnerImage = said.image;
     else $unset.runnerImage = 1;
+    // The CloudNet version a CloudNet runner says (the one its install pinned).
+    if (said.cloudnetVersion) set.cloudnetVersion = said.cloudnetVersion;
     // A version it answers outranks what it said at its session (the same, but with its image).
     if (runnerFactsOf(nodeId)?.version === said.version) noteRunner(nodeId, { ...said, protocol });
   }
@@ -219,16 +235,21 @@ async function ask(nodeId: string): Promise<void> {
   }
 }
 
-/** A runner connected: ask it now, and every minute while it stays. */
-export function connected(nodeId: string): void {
+/**
+ * A runner connected: ask it now, and every minute while it stays. `role` is
+ * the node's, as its record says (the runner routes read it with the session).
+ */
+export function connected(nodeId: string, role: NodeRole = "servers"): void {
   const s = state();
   if (s.fresh.delete(nodeId)) {
     // Its streams ended with its last connection.
     endStreamsOf(nodeId, "The node connected again");
     // A runner the panel does not serve is not compared: nothing is asked of
-    // it until it is updated (a new runner opens a new session).
-    const hooks = servedNode(nodeId) ? [...s.hooks] : [];
-    if (!hooks.length && s.hooks.size) {
+    // it until it is updated (a new runner opens a new session). Only the
+    // hooks for the node's role are called.
+    const forRole = [...s.connectHooks].filter((entry) => entry.roles.includes(role)).map((entry) => entry.hook);
+    const hooks = servedNode(nodeId) ? forRole : [];
+    if (!hooks.length && forRole.length) {
       console.warn(`[nodes] Node ${nodeId} connected with a runner this panel does not serve: it is not given work until it is updated.`);
     }
     for (const hook of hooks) {
@@ -240,7 +261,7 @@ export function connected(nodeId: string): void {
   watch();
   if (s.pollers.has(nodeId)) return;
   const run = () =>
-    void ask(nodeId).catch((err) => console.warn("[nodes] Could not ask a node for its capacity:", err));
+    void ask(nodeId, role).catch((err) => console.warn("[nodes] Could not ask a node for its capacity:", err));
   const timer = setInterval(() => {
     if (!isConnected(nodeId)) {
       wentOffline(nodeId);

@@ -237,12 +237,14 @@ export function watchMoves(): void {
   const s = moves();
   if (!s.watching) {
     s.watching = true;
-    onNodeConnected(() =>
-      settleMoves()
-        .then((open) => {
-          if (open) scheduleSettle();
-        })
-        .catch((err) => console.error("[move] Settling moves failed:", err)),
+    onNodeConnected(
+      () =>
+        settleMoves()
+          .then((open) => {
+            if (open) scheduleSettle();
+          })
+          .catch((err) => console.error("[move] Settling moves failed:", err)),
+      { roles: ["servers"] },
     );
   }
   void settleMoves()

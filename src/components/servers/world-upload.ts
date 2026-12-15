@@ -1,7 +1,15 @@
 import { toast } from "sonner";
-import { followInToast, type FollowedJob, type FollowRetry, type RestoreToastText } from "@/components/backups/follow-job";
-import { finishAgain, uploadToServer, type ServerUploadOptions } from "@/lib/utils/server-upload";
-import { TRIES_WITHOUT_PROGRESS, defaultWaitMs, uploadErrorText } from "@/lib/utils/upload-chunked";
+import {
+  followEndTexts,
+  followInToast,
+  offerAgain,
+  type FollowedJob,
+  type FollowRetry,
+  type RestoreToastText,
+  type ToastAction,
+} from "@/components/backups/follow-job";
+import { discardUpload, finishAgain, uploadToServer, type ServerUploadOptions } from "@/lib/utils/server-upload";
+import { TRIES_WITHOUT_PROGRESS, UploadError, defaultWaitMs, uploadErrorText } from "@/lib/utils/upload-chunked";
 
 /** What the one toast of a world upload says, from the first piece to the restored world. */
 export interface WorldUploadText extends RestoreToastText {
@@ -13,6 +21,8 @@ export interface WorldUploadText extends RestoreToastText {
   uploadFailed: string;
   /** The button on a failed restore that puts the world, which the panel keeps, in place again. */
   tryAgain: string;
+  /** The button beside it that has the panel let go of the world it keeps. */
+  discard: string;
   /** The panel's refusals and the upload's own failures, in the user's language. */
   errorText: (err: unknown) => string;
 }
@@ -32,9 +42,12 @@ export function worldUploadText(t: Translate): WorldUploadText {
     failed: t("servers.create.worldUploadRestoreFailed"),
     failedHint: t("servers.create.worldRestoreClearHint"),
     noRoom: t("servers.backups.restoreNoRoom"),
+    noRoomCow: t("servers.backups.restoreNoRoomCow"),
     uploadFailed: t("servers.create.worldUploadFailed"),
     tryAgain: t("servers.create.worldTryAgain"),
+    discard: t("servers.create.worldDiscard"),
     unknown: t("servers.create.unknownError"),
+    followEnded: followEndTexts(t),
     errorText: (err) => uploadErrorText(err, t, t("servers.create.unknownError")),
   };
 }
@@ -55,10 +68,19 @@ function converting(text: WorldUploadText, id: string): ServerUploadOptions["onF
   };
 }
 
+/** The buttons on a toast of a world the panel keeps: put it in place again, or let it go. */
+function keptWorld(serverId: string, uploadId: string, text: WorldUploadText, id: string): [ToastAction, ToastAction] {
+  return [
+    { label: text.tryAgain, onClick: () => void putInPlaceAgain(serverId, uploadId, text, id) },
+    { label: text.discard, onClick: () => void discardUpload(serverId, uploadId) },
+  ];
+}
+
 /**
  * Follows the restore that puts the world in place. One that fails offers to
  * try again: the panel keeps the upload of a world whose restore failed, and
- * converts and restores it once more without sending it again.
+ * converts and restores it once more without sending it again. Or to let it
+ * go, which the panel otherwise does only with its sweep, after a day.
  */
 function followWorld(
   serverId: string,
@@ -67,21 +89,30 @@ function followWorld(
   text: WorldUploadText,
   id: string,
 ): Promise<boolean> {
-  return followInToast(restoreJobId, text, id, worldFollow, {
-    label: text.tryAgain,
-    onClick: () => void putInPlaceAgain(serverId, uploadId, text, id),
-  });
+  const [again, discard] = keptWorld(serverId, uploadId, text, id);
+  return followInToast(restoreJobId, text, id, worldFollow, again, discard);
 }
 
-/** Has the panel put the world it keeps in place again, in the same toast. Says whether it is in place. */
+/**
+ * Has the panel put the world it keeps in place again, in the same toast.
+ * Says whether it is in place. When the panel still keeps it after that (the
+ * server has a world now, maybe left by the restore that failed: the user
+ * clears the folder first), the toast offers it once more.
+ */
 async function putInPlaceAgain(serverId: string, uploadId: string, text: WorldUploadText, id: string): Promise<boolean> {
   let restoreJobId: string;
   try {
     // The toast that offered it goes on as any: no button, and gone in a while once it has ended.
-    toast.message(text.converting(0), { id, duration: undefined, action: undefined });
+    toast.message(text.converting(0), { id, duration: undefined, action: undefined, cancel: undefined });
     restoreJobId = restoreJobOf(await finishAgain(serverId, uploadId, {}, { onFinishing: converting(text, id) }));
   } catch (err) {
-    toast.error(`${text.uploadFailed}: ${text.errorText(err)}`, { id });
+    const said = `${text.uploadFailed}: ${text.errorText(err)}`;
+    if (err instanceof UploadError && err.kept) {
+      const hint = err.code === "SERVER_HAS_WORLD" && text.failedHint ? ` ${text.failedHint}` : "";
+      toast.error(`${said.replace(/\.+$/, "")}.${hint}`, { id, ...offerAgain(...keptWorld(serverId, uploadId, text, id)) });
+    } else {
+      toast.error(said, { id });
+    }
     return false;
   }
   return followWorld(serverId, uploadId, restoreJobId, text, id);

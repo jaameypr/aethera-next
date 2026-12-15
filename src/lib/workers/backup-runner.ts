@@ -13,6 +13,7 @@ import {
   isLocalHost,
   LOCAL_HOST_ID,
   localBackupPath,
+  panelStore,
   placeLocation,
   recordPath,
   type BackupPlace,
@@ -485,6 +486,11 @@ async function afterCreate(jobId: string, failure: string | null): Promise<void>
 const RESTARTED = "Server restarted while backup was in progress";
 const NEVER_STARTED = "The panel restarted before the job started. Nothing was done.";
 const HAND_OVER_STOPPED = "The panel restarted while the file was put in place. The upload can be finished again.";
+/** A hand-over whose staged file is gone: it was put in place, or refused for good, just before the panel stopped. */
+export const HAND_OVER_UNKNOWN =
+  "The panel restarted just as the file was put in place, and the upload is gone. " +
+  "Look in the server's files whether it is there; upload it again if it is not.";
+const HAND_OVER_UNKNOWN_CODE = "HAND_OVER_UNKNOWN";
 
 /**
  * When this process started. A job is started by the process that made it,
@@ -558,6 +564,46 @@ async function repairBackupLeftUnfinished(backup: {
   return done.modifiedCount === 1;
 }
 
+/**
+ * Whether the upload a hand-over's job names is gone from the panel's store:
+ * a finish of it would find nothing. One the job does not name, or that
+ * cannot be looked for, is not gone: the browser may try.
+ */
+async function stagedGone(payload: unknown): Promise<boolean> {
+  const { actorId, uploadId } = (payload ?? {}) as { actorId?: unknown; uploadId?: unknown };
+  if (typeof actorId !== "string" || typeof uploadId !== "string") return false;
+  try {
+    return (await panelStore().pieceUploads.get(actorId, uploadId)) === null;
+  } catch (err) {
+    console.warn(`[backup-runner] Could not look for the upload ${uploadId} of a hand-over the panel stopped in:`, err);
+    return false;
+  }
+}
+
+/**
+ * The hand-overs of uploads the panel stopped in end in an error. One whose
+ * staged file is still there may be finished again: the browser finishes it
+ * and starts a new one. One whose staged file is gone was put in place, or
+ * refused for good, just before the panel stopped: another finish would find
+ * nothing, so none is offered, and the user is told to look.
+ */
+async function resetHandOvers(): Promise<void> {
+  const stuck = {
+    type: "upload:finish",
+    $or: [{ status: "running" }, { status: "pending", createdAt: { $lt: processStart() } }],
+  };
+  const jobs = await AsyncJobModel.find(stuck).select("_id payload").lean();
+  for (const job of jobs) {
+    const gone = await stagedGone(job.payload);
+    await AsyncJobModel.updateOne(
+      { _id: job._id, ...stuck },
+      gone
+        ? { status: "error", error: HAND_OVER_UNKNOWN, result: { canRetry: false, code: HAND_OVER_UNKNOWN_CODE } }
+        : { status: "error", error: HAND_OVER_STOPPED, result: { canRetry: true } },
+    );
+  }
+}
+
 export async function resetStuckJobs(): Promise<void> {
   await connectDB();
 
@@ -568,15 +614,13 @@ export async function resetStuckJobs(): Promise<void> {
     console.error("[backup-runner] Repairing backups left unfinished failed:", err);
   }
 
-  // The hand-over of an upload the panel stopped in: its staged file is still
-  // there, so the browser may finish it again and start a new one.
-  await AsyncJobModel.updateMany(
-    {
-      type: "upload:finish",
-      $or: [{ status: "running" }, { status: "pending", createdAt: { $lt: processStart() } }],
-    },
-    { status: "error", error: HAND_OVER_STOPPED, result: { canRetry: true } },
-  );
+  // The hand-overs of uploads the panel stopped in. Never in the way of the
+  // rest: one left running is ended below as any running job is.
+  try {
+    await resetHandOvers();
+  } catch (err) {
+    console.error("[backup-runner] Resetting the hand-overs of uploads failed:", err);
+  }
 
   // A job that waited to be started when the panel stopped: nobody starts it
   // any more, and left "pending" it would hold every update back (it counts

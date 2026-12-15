@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { z } from "zod";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
-import { restoreInToast } from "@/components/backups/follow-job";
+import { followEndTexts, restoreInToast } from "@/components/backups/follow-job";
 import { uploadWorldInToast, worldUploadText } from "@/components/servers/world-upload";
 import {
   Check,
@@ -1513,6 +1513,8 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
             archiveChanged: t("servers.backups.archiveChanged"),
             notCompleted: t("servers.backups.notCompleted"),
             noRoom: t("servers.backups.restoreNoRoom"),
+            noRoomCow: t("servers.backups.restoreNoRoomCow"),
+            followEnded: followEndTexts(t),
           });
         }
 
@@ -1531,6 +1533,8 @@ export function CreateServerWizard({ projectKey, blueprintId, blueprintHost, blu
             archiveChanged: t("servers.backups.archiveChanged"),
             notCompleted: t("servers.backups.notCompleted"),
             noRoom: t("servers.backups.restoreNoRoom"),
+            noRoomCow: t("servers.backups.restoreNoRoomCow"),
+            followEnded: followEndTexts(t),
           });
         }
 

@@ -7,6 +7,7 @@
     "build": "next build",
     "build:host": "tsc -p src/host/tsconfig.json",
     "build:runtime": "node scripts/build-runtime.mjs",
+    "build:cloudnet-runner": "node scripts/build-cloudnet-runner.mjs",
     "start": "next start",
     "lint": "eslint",
     "test": "vitest run",

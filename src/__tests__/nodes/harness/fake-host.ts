@@ -1,6 +1,8 @@
 import { HostError } from "@/host/errors";
+import { FIREWALL_OFF } from "@/host/firewall/status";
 import type {
   ContainerMetrics,
+  FirewallState,
   Host,
   HostContainerEvent,
   LogLine,
@@ -92,9 +94,16 @@ export function fakeHost(name = "node") {
     restartRouter: async (): Promise<RoutingState> => routing.status(),
   };
 
+  /** What the node's firewall sync applied last: a test sets `state`. */
+  const firewall = {
+    state: FIREWALL_OFF as FirewallState,
+    status: async (): Promise<FirewallState> => firewall.state,
+  };
+
   const host: Host = {
     id: "local",
     routing,
+    firewall,
     containers: {
       async deploy(server, spec) {
         for (const [id, c] of containers) {
@@ -265,6 +274,7 @@ export function fakeHost(name = "node") {
   return {
     host,
     routing,
+    firewall,
     containers,
     stopped,
     started,

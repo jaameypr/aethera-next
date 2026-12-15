@@ -1,0 +1,350 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
+import { MongoMemoryServer } from "mongodb-memory-server";
+import mongoose from "mongoose";
+import { NextRequest } from "next/server";
+import { generateKeyPair, signBytes, type KeyPair } from "@/host/protocol/keys";
+import { sha256Hex } from "@/host/protocol/codec";
+import { statement } from "@/host/protocol/messages";
+import { HttpError } from "@/lib/api/errors";
+
+// Adding a CloudNet node, and its enrollment: the install token is bound to
+// the node's role (and its network), and only a runner of that role enrolls
+// with it. A runner of the other role is refused and told why; the token
+// stays good for the right runner (the admin ran the wrong installer).
+
+let mongo: MongoMemoryServer;
+let nodes: typeof import("@/lib/nodes/node.service");
+let setup: typeof import("@/lib/nodes/setup");
+let limits: typeof import("@/lib/nodes/limits");
+let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
+let NetworkModel: typeof import("@/lib/db/models/network").NetworkModel;
+let InstallTokenModel: typeof import("@/lib/db/models/install-token").InstallTokenModel;
+let ProjectLogModel: typeof import("@/lib/db/models/project-log").ProjectLogModel;
+type Handler = (req: NextRequest, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
+let enrollRoute: Handler;
+
+const admin = new mongoose.Types.ObjectId().toString();
+const SHA_A = "a".repeat(64);
+const SHA_B = "0123456789abcdef".repeat(4);
+const envBefore = process.env.AETHERA_CLOUDNET_RUNNER;
+
+beforeAll(async () => {
+  await mongoose.disconnect();
+  global.mongooseConnection = { conn: null, promise: null };
+  mongo = await MongoMemoryServer.create();
+  process.env.MONGODB_URI = mongo.getUri();
+  process.env.JWT_SECRET = "test-jwt-secret-that-is-long-enough-for-hmac-256";
+  await (await import("@/lib/db/connection")).connectDB();
+  nodes = await import("@/lib/nodes/node.service");
+  setup = await import("@/lib/nodes/setup");
+  limits = await import("@/lib/nodes/limits");
+  NodeModel = (await import("@/lib/db/models/node")).NodeModel;
+  NetworkModel = (await import("@/lib/db/models/network")).NetworkModel;
+  InstallTokenModel = (await import("@/lib/db/models/install-token")).InstallTokenModel;
+  ProjectLogModel = (await import("@/lib/db/models/project-log")).ProjectLogModel;
+  await NodeModel.syncIndexes();
+  await NetworkModel.syncIndexes();
+  await InstallTokenModel.syncIndexes();
+  enrollRoute = (await import("@/app/api/runner/enroll/route")).POST as Handler;
+});
+
+afterAll(async () => {
+  if (envBefore === undefined) delete process.env.AETHERA_CLOUDNET_RUNNER;
+  else process.env.AETHERA_CLOUDNET_RUNNER = envBefore;
+  await mongoose.disconnect();
+  await mongo.stop();
+});
+
+beforeEach(async () => {
+  await NodeModel.deleteMany({});
+  await NetworkModel.deleteMany({});
+  await InstallTokenModel.deleteMany({});
+  await ProjectLogModel.deleteMany({});
+  limits.resetRateLimits();
+});
+
+afterEach(() => {
+  delete process.env.AETHERA_CLOUDNET_RUNNER;
+});
+
+let ip = 0;
+function enrollBody(token: string, key: KeyPair, role?: "servers" | "cloudnet") {
+  return {
+    token,
+    publicKey: key.publicKey,
+    proof: signBytes(key.privateKeyPem, statement("enroll", sha256Hex(token), key.publicKey)),
+    runnerVersion: "1.4.0",
+    ...(role ? { role } : {}),
+  };
+}
+
+async function enroll(token: string, role?: "servers" | "cloudnet", key = generateKeyPair()) {
+  const res = await enrollRoute(
+    new NextRequest("https://panel.example.com/api/runner/enroll", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-forwarded-for": `10.1.0.${(ip++ % 250) + 1}` },
+      body: JSON.stringify(enrollBody(token, key, role)),
+    }),
+    { params: Promise.resolve({}) },
+  );
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+}
+
+const refusals = () =>
+  ProjectLogModel.find({ action: "NODE_ENROLL_REFUSED" })
+    .lean()
+    .then((logs) => logs.map((l) => l.details));
+
+async function status(p: Promise<unknown>): Promise<{ status: number; message: string }> {
+  try {
+    await p;
+  } catch (err) {
+    if (err instanceof HttpError) return { status: err.statusCode, message: err.message };
+    throw err;
+  }
+  return { status: 0, message: "" };
+}
+
+/** The code of a refusal, which the "Add node" dialog says in the user's language. */
+async function refusal(p: Promise<unknown>): Promise<string | undefined> {
+  try {
+    await p;
+  } catch (err) {
+    if (err instanceof HttpError) return err.code;
+    throw err;
+  }
+  return undefined;
+}
+
+const cloudnet = (network: { id: string } | { name: string; key: string }) => ({ role: "cloudnet" as const, network });
+
+describe("adding a CloudNet node", () => {
+  it("makes its network and binds node and token to role and network", async () => {
+    const added = await nodes.addNode("lobby-1", admin, cloudnet({ name: "Main", key: "main" }));
+    expect(added.role).toBe("cloudnet");
+    const network = await NetworkModel.findOne({ key: "main" }).lean();
+    expect(added.networkId).toBe(network?._id.toString());
+    const node = await NodeModel.findById(added.nodeId).lean();
+    expect(node).toMatchObject({ name: "lobby-1", state: "pending", role: "cloudnet" });
+    expect(node?.network?.toString()).toBe(added.networkId);
+    const token = await InstallTokenModel.findOne({ tokenHash: sha256Hex(added.token) }).lean();
+    expect(token).toMatchObject({ role: "cloudnet" });
+    expect(token?.network?.toString()).toBe(added.networkId);
+    expect(await ProjectLogModel.countDocuments({ action: "NETWORK_CREATED" })).toBe(1);
+  });
+
+  it("joins a free network it is given", async () => {
+    const { createNetwork } = await import("@/lib/networks/network.service");
+    const net = await createNetwork("Main", "main", admin);
+    const added = await nodes.addNode("lobby-1", admin, cloudnet({ id: net.id }));
+    expect(added.networkId).toBe(net.id);
+    // The same pending node again: a new token, in the same network.
+    const again = await nodes.addNode("lobby-1", admin, cloudnet({ id: net.id }));
+    expect(again.nodeId).toBe(added.nodeId);
+    expect(await InstallTokenModel.countDocuments({ expiresAt: { $gt: new Date() } })).toBe(1);
+  });
+
+  it("refuses a network that has a node: more come with clusters", async () => {
+    const first = await nodes.addNode("lobby-1", admin, cloudnet({ name: "Main", key: "main" }));
+    const refused = await status(nodes.addNode("lobby-2", admin, cloudnet({ id: first.networkId! })));
+    expect(refused).toEqual({ status: 409, message: "This network has a node; more come with clusters" });
+    expect(await refusal(nodes.addNode("lobby-2", admin, cloudnet({ id: first.networkId! })))).toBe("NETWORK_HAS_NODE");
+    expect(await NodeModel.countDocuments()).toBe(1);
+  });
+
+  it("takes away the network it made when the node cannot be made (B-M-1)", async () => {
+    // A second add of the same name, at the same time: the name's index refuses this one.
+    const race = Object.assign(new Error("E11000 duplicate key error"), { code: 11000, keyPattern: { name: 1 } });
+    const create = vi.spyOn(NodeModel, "create").mockRejectedValueOnce(race);
+    try {
+      expect(await refusal(nodes.addNode("lobby-1", admin, cloudnet({ name: "Main", key: "main" })))).toBe(
+        "NODE_BEING_ADDED",
+      );
+    } finally {
+      create.mockRestore();
+    }
+    expect(await NetworkModel.countDocuments()).toBe(0);
+    expect(await NodeModel.countDocuments()).toBe(0);
+    // The key is free again.
+    const added = await nodes.addNode("lobby-1", admin, cloudnet({ name: "Main", key: "main" }));
+    expect(added.networkId).toBeTruthy();
+
+    // A network it did not make stays.
+    const { createNetwork } = await import("@/lib/networks/network.service");
+    const spare = await createNetwork("Spare", "spare", admin);
+    const failing = vi.spyOn(NodeModel, "create").mockRejectedValueOnce(new Error("The database went away"));
+    try {
+      await expect(nodes.addNode("lobby-2", admin, cloudnet({ id: spare.id }))).rejects.toThrow("The database went away");
+    } finally {
+      failing.mockRestore();
+    }
+    expect(await NetworkModel.exists({ _id: spare.id })).toBeTruthy();
+  });
+
+  it("refuses a network it does not know, and a key that is taken, and leaves no node", async () => {
+    expect((await status(nodes.addNode("lobby-1", admin, cloudnet({ id: new mongoose.Types.ObjectId().toString() })))).status).toBe(404);
+    await nodes.addNode("lobby-1", admin, cloudnet({ name: "Main", key: "main" }));
+    expect((await status(nodes.addNode("lobby-2", admin, cloudnet({ name: "Other", key: "main" })))).status).toBe(409);
+    expect(await refusal(nodes.addNode("lobby-2", admin, cloudnet({ name: "Other", key: "main" })))).toBe(
+      "NETWORK_KEY_TAKEN",
+    );
+    expect(await NodeModel.countDocuments()).toBe(1);
+  });
+
+  it("refuses a name that waits for its install with the other role", async () => {
+    await nodes.addNode("berlin", admin);
+    expect(await status(nodes.addNode("berlin", admin, cloudnet({ name: "Main", key: "main" })))).toEqual({
+      status: 409,
+      message: "A node of this name waits for its install as a servers node: remove it first",
+    });
+    // Nothing was made for the refused one: no network either.
+    expect(await NetworkModel.countDocuments()).toBe(0);
+
+    await nodes.addNode("lobby-1", admin, cloudnet({ name: "Main", key: "main" }));
+    expect(await status(nodes.addNode("lobby-1", admin))).toEqual({
+      status: 409,
+      message: "A node of this name waits for its install as a cloudnet node: remove it first",
+    });
+    expect(await refusal(nodes.addNode("lobby-1", admin))).toBe("WAITING_OTHER_ROLE");
+    expect(await refusal(nodes.addNode("berlin", admin, cloudnet({ name: "Main", key: "main" })))).toBe(
+      "WAITING_OTHER_ROLE",
+    );
+  });
+
+  it("refuses to move a waiting CloudNet node to another network", async () => {
+    await nodes.addNode("lobby-1", admin, cloudnet({ name: "Main", key: "main" }));
+    const refused = await status(nodes.addNode("lobby-1", admin, cloudnet({ name: "Other", key: "other" })));
+    expect(refused.status).toBe(409);
+    expect(await refusal(nodes.addNode("lobby-1", admin, cloudnet({ name: "Other", key: "other" })))).toBe(
+      "WAITING_OTHER_NETWORK",
+    );
+    expect(await NetworkModel.countDocuments()).toBe(1);
+  });
+
+  it("adds a servers node without a role as before", async () => {
+    const added = await nodes.addNode("berlin", admin);
+    expect(added).toMatchObject({ role: "servers", networkId: null });
+    expect((await InstallTokenModel.findOne().lean())?.role).toBe("servers");
+  });
+
+  it("takes a waiting node from before roles as a servers node (H4)", async () => {
+    const { insertedId } = await NodeModel.collection.insertOne({
+      name: "old",
+      state: "pending",
+      createdBy: new mongoose.Types.ObjectId(admin),
+      createdAt: new Date(),
+      allowedProjects: null,
+    });
+    const added = await nodes.addNode("old", admin);
+    expect(added.nodeId).toBe(insertedId.toString());
+    expect((await status(nodes.addNode("old", admin, cloudnet({ name: "Main", key: "main" })))).status).toBe(409);
+  });
+});
+
+describe("enrolling with a token bound to a role", () => {
+  it("enrolls a CloudNet runner with a CloudNet token: its node is a CloudNet node in its network", async () => {
+    const added = await nodes.addNode("lobby-1", admin, cloudnet({ name: "Main", key: "main" }));
+    const { status: code, body } = await enroll(added.token, "cloudnet");
+    expect(code).toBe(200);
+    expect(body).toMatchObject({ nodeId: added.nodeId, nodeName: "lobby-1", role: "cloudnet" });
+    const node = await NodeModel.findById(added.nodeId).lean();
+    expect(node).toMatchObject({ state: "active", role: "cloudnet" });
+    expect(node?.network?.toString()).toBe(added.networkId);
+  });
+
+  it("refuses a servers runner with a CloudNet token, tells it why, and keeps the token for the right runner", async () => {
+    const added = await nodes.addNode("lobby-1", admin, cloudnet({ name: "Main", key: "main" }));
+    const wrong = await enroll(added.token);
+    expect(wrong).toEqual({ status: 403, body: { error: "This token is for a cloudnet node" } });
+    expect(await refusals()).toEqual([
+      expect.objectContaining({ nodeId: added.nodeId, nodeName: "lobby-1", reason: "role", by: "runner" }),
+    ]);
+    expect((await InstallTokenModel.findOne().lean())?.usedAt).toBeUndefined();
+    expect((await NodeModel.findById(added.nodeId).lean())?.state).toBe("pending");
+
+    expect((await enroll(added.token, "cloudnet")).status).toBe(200);
+  });
+
+  it("refuses a CloudNet runner with a servers token, and keeps the token", async () => {
+    const added = await nodes.addNode("berlin", admin);
+    expect(await enroll(added.token, "cloudnet")).toEqual({
+      status: 403,
+      body: { error: "This token is for a servers node" },
+    });
+    expect((await refusals())[0]).toMatchObject({ reason: "role" });
+    expect((await enroll(added.token, "servers")).status).toBe(200);
+    expect((await NodeModel.findById(added.nodeId).lean())?.role).toBe("servers");
+  });
+
+  it("takes a token from before roles as one for a servers node (H4)", async () => {
+    const node = await NodeModel.collection.insertOne({
+      name: "old",
+      state: "pending",
+      createdBy: new mongoose.Types.ObjectId(admin),
+      createdAt: new Date(),
+      allowedProjects: null,
+    });
+    // A token as the panel makes them: 32 bytes, base64url.
+    const token = Buffer.alloc(32, 7).toString("base64url");
+    await InstallTokenModel.collection.insertOne({
+      tokenHash: sha256Hex(token),
+      node: node.insertedId,
+      nodeName: "old",
+      createdBy: new mongoose.Types.ObjectId(admin),
+      createdAt: new Date(),
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+    expect((await enroll(token, "cloudnet")).status).toBe(403);
+    expect((await refusals())[0]).toMatchObject({ reason: "role" });
+    expect((await enroll(token)).status).toBe(200);
+  });
+
+  it("keeps the reasons of a used and of an expired token, whatever the runner's role", async () => {
+    const used = await nodes.addNode("lobby-1", admin, cloudnet({ name: "Main", key: "main" }));
+    expect((await enroll(used.token, "cloudnet")).status).toBe(200);
+    expect(await enroll(used.token, "cloudnet")).toEqual({ status: 403, body: { error: "Enrollment refused" } });
+    expect((await enroll(used.token)).status).toBe(403);
+
+    const late = await nodes.addNode("lobby-2", admin, cloudnet({ name: "Other", key: "other" }));
+    await InstallTokenModel.updateOne({ tokenHash: sha256Hex(late.token) }, { expiresAt: new Date(Date.now() - 1000) });
+    expect(await enroll(late.token, "cloudnet")).toEqual({ status: 403, body: { error: "Enrollment refused" } });
+    expect((await enroll(late.token)).status).toBe(403);
+
+    expect((await refusals()).map((d) => d.reason)).toEqual(["used", "used", "expired", "expired"]);
+  });
+});
+
+describe("the CloudNet runner a panel installs", () => {
+  it("is read from AETHERA_CLOUDNET_RUNNER", () => {
+    process.env.AETHERA_CLOUDNET_RUNNER = `1.4.0 ${SHA_A} ${SHA_B}`;
+    expect(setup.cloudnetRunner()).toEqual({ version: "1.4.0", sha256: { amd64: SHA_A, arm64: SHA_B } });
+    process.env.AETHERA_CLOUDNET_RUNNER = `1.4.0-rc.1 ${SHA_A} ${SHA_B}\n`;
+    expect(setup.cloudnetRunner()?.version).toBe("1.4.0-rc.1");
+  });
+
+  it.each([
+    ["missing", undefined],
+    ["empty", ""],
+    ["a short sha", `1.4.0 ${SHA_A.slice(1)} ${SHA_B}`],
+    ["an upper-case sha", `1.4.0 ${SHA_A.toUpperCase()} ${SHA_B}`],
+    ["three words that are not a pin", "release with words"],
+    ["two words", `1.4.0 ${SHA_A}`],
+    ["four words", `1.4.0 ${SHA_A} ${SHA_B} ${SHA_A}`],
+    ["a version that is not one", `v1.4 ${SHA_A} ${SHA_B}`],
+    ["two spaces between", `1.4.0  ${SHA_A} ${SHA_B}`],
+  ])("is null when it is %s", (_what, value) => {
+    if (value === undefined) delete process.env.AETHERA_CLOUDNET_RUNNER;
+    else process.env.AETHERA_CLOUDNET_RUNNER = value;
+    expect(setup.cloudnetRunner()).toBeNull();
+  });
+
+  it("gives the CloudNet install command, with the proxy's port unless it is 25565", () => {
+    const url = "https://panel.example.com";
+    expect(setup.cloudnetInstallCommand(url, "TOKEN", 25565)).toBe(
+      "curl -fsSL https://panel.example.com/api/nodes/install.sh | sudo sh -s -- --token TOKEN --role cloudnet",
+    );
+    expect(setup.cloudnetInstallCommand(url, "TOKEN", 25570)).toBe(
+      "curl -fsSL https://panel.example.com/api/nodes/install.sh | sudo sh -s -- --token TOKEN --role cloudnet --proxy-port 25570",
+    );
+  });
+});

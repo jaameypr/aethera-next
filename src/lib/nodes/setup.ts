@@ -1,5 +1,13 @@
 import "server-only";
 
+import {
+  CLOUDNET_NODE_PORT,
+  CLOUDNET_REST_PORT,
+  PORT_MIN,
+  PROXY_PORT_DEFAULT,
+  WIREGUARD_PORT,
+} from "@/host/protocol/cloudnet";
+
 /**
  * What the panel needs before it can add a node: an https address runners
  * can reach it at (APP_PUBLIC_URL; a runner talks to nothing else), and the
@@ -40,6 +48,71 @@ export function nodeSetup(): NodeSetup {
   const image = runnerImage();
   if (!image) return { ready: false, reason: "no-runner-image" };
   return { ready: true, panelUrl: address.url, runnerImage: image };
+}
+
+// ---------------------------------------------------------------------------
+// CloudNet nodes
+// ---------------------------------------------------------------------------
+
+/**
+ * The CloudNet runner a release panel installs: its version and the SHA-256
+ * of its single executable for each architecture, as the release wrote them
+ * into AETHERA_CLOUDNET_RUNNER ("<version> <sha256-amd64> <sha256-arm64>").
+ * A build without one (an edge or development build) cannot add CloudNet
+ * nodes: only a release has a signed executable.
+ */
+export interface CloudnetRunnerPin {
+  version: string;
+  sha256: { amd64: string; arm64: string };
+}
+
+const RUNNER_VERSION = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/;
+const RUNNER_VERSION_MAX = 64;
+const SHA256_HEX = /^[a-f0-9]{64}$/;
+
+/** The pinned CloudNet runner; null when the value is missing or anything but the exact form. */
+export function cloudnetRunner(): CloudnetRunnerPin | null {
+  const raw = process.env.AETHERA_CLOUDNET_RUNNER;
+  if (typeof raw !== "string") return null;
+  const parts = raw.trim().split(" ");
+  if (parts.length !== 3) return null;
+  const [version, amd64, arm64] = parts;
+  if (version.length > RUNNER_VERSION_MAX || !RUNNER_VERSION.test(version)) return null;
+  if (!SHA256_HEX.test(amd64) || !SHA256_HEX.test(arm64)) return null;
+  return { version, sha256: { amd64, arm64 } };
+}
+
+export type CloudnetSetup =
+  | { ready: true; panelUrl: string; runner: CloudnetRunnerPin }
+  | { ready: false; reason: "missing" | "not-https" | "no-cloudnet-runner" };
+
+/** What the panel needs before it can add a CloudNet node: its https address and a pinned CloudNet runner. */
+export function cloudnetSetup(): CloudnetSetup {
+  const address = panelUrl();
+  if (!address.ok) return { ready: false, reason: address.reason };
+  const runner = cloudnetRunner();
+  if (!runner) return { ready: false, reason: "no-cloudnet-runner" };
+  return { ready: true, panelUrl: address.url, runner };
+}
+
+/**
+ * Whether the panel refuses `port` on a CloudNet node before it asks the
+ * node: every port below 1024, CloudNet's node and REST ports, and the
+ * WireGuard port. The node also refuses its SSH ports, which only it knows.
+ */
+export function isPanelReservedPort(port: number): boolean {
+  return port < PORT_MIN || port === CLOUDNET_NODE_PORT || port === CLOUDNET_REST_PORT || port === WIREGUARD_PORT;
+}
+
+/** A port a CloudNet node's proxy may listen on: a whole number from 1024 to 65535 the panel does not reserve. */
+export function isProxyPort(port: unknown): port is number {
+  return typeof port === "number" && Number.isInteger(port) && port <= 65535 && !isPanelReservedPort(port);
+}
+
+/** The command that installs a CloudNet node: its token, its role, and its proxy's port unless it is 25565. */
+export function cloudnetInstallCommand(url: string, token: string, proxyPort: number): string {
+  const proxy = proxyPort === PROXY_PORT_DEFAULT ? "" : ` --proxy-port ${proxyPort}`;
+  return scriptCommand(url, `--token ${token} --role cloudnet${proxy}`);
 }
 
 /** The install script of this panel, run on a node as root with `flags`. */

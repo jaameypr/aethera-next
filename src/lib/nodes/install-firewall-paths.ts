@@ -24,6 +24,8 @@ export const FIREWALL_PATHS = {
   SSHD_FALLBACK: "/usr/sbin/sshd",
   /** There when the kernel has IPv6, as ufw asks for it. */
   KERNEL_IPV6: "/proc/sys/net/ipv6",
-  /** The kernel's process files, where --firewall looks for the SSH session it runs in. */
+  /** The kernel's process files, where --firewall looks for the SSH session it runs in, and the sync for dockerd's arguments. */
   PROC_DIR: "/proc",
+  /** Docker's daemon settings, where the sync looks whether Docker's userland proxy is off. */
+  DOCKER_DAEMON_JSON: "/etc/docker/daemon.json",
 } as const;

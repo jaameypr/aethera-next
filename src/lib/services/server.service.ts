@@ -31,7 +31,7 @@ import {
 import { toContainerSpec } from "@/host/container-spec";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { assertServerEnv } from "@/lib/docker/reserved-env";
-import { containerHoldsDroppedEnv, containerLacksHardening, keepIfCurrent } from "@/lib/docker/kept-container";
+import { containerHoldsDroppedEnv, keepIfCurrent } from "@/lib/docker/kept-container";
 import { holdLifecycleOp, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-ops";
 import { isContainerNotFound, syncServerStatus } from "@/lib/docker/status-sync";
 import { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS } from "@/lib/docker/server-state";
@@ -56,6 +56,7 @@ import {
   parseAllowedImages,
 } from "@/host/rules/images";
 import { assertHostReachable, isHostReachable } from "@/lib/nodes/server-guards";
+import { leaveNodeListSoon } from "@/lib/nodes/leave-list";
 import { isRemovedNode, placementFor } from "@/lib/nodes/node.service";
 import { assertProxyKindKnown, prepareRoute, proxyKindsAfterDeploy } from "@/lib/routing/proxy";
 import { hostRouting, lastRoutingState } from "@/lib/routing/routes-sync";
@@ -81,6 +82,7 @@ import {
   withServerNamesLock,
 } from "@/lib/services/server-folders.service";
 import { assertNotRestoring } from "@/lib/services/server-restore";
+import { takeKeptPack, type TakenPack } from "@/lib/services/pack-uploads.service";
 import { assertNoMoveLeft, assertNotMoving, SERVER_MOVING, SERVER_MOVING_MESSAGE } from "@/lib/services/server-move-gate";
 import { logTailLines } from "@/host/limits";
 import {
@@ -95,6 +97,7 @@ import {
   syncAfterChange,
 } from "@/lib/routing/server-routing.service";
 import { ROUTER_PORT } from "@/host/rules/routing";
+import { HARDENED_LABEL } from "@/host/rules/hardening";
 import { restartPlanInfo, type RestartPlanInfo } from "@/lib/servers/restart-plan";
 
 /** One line from the end of a server's log. */
@@ -408,16 +411,21 @@ export async function createServer(
     const uploadId = data.packReference.mrpackUploadId;
     const packs = panelStore().packs;
     let opened = false;
+    let pack: TakenPack | null = null;
     try {
       // Streamed from the panel's store into the server's folder (on a node:
       // in checked pieces, as work the panel does itself, which may take a
-      // transfer slot kept for it). Only a pack the creating user uploaded.
-      const pack = await packs.open(uploadId, actorId);
+      // transfer slot kept for it). Only a pack the creating user uploaded,
+      // taken in the user's turn: a new upload of theirs meanwhile does not
+      // let go of it.
+      pack = await takeKeptPack(actorId, uploadId);
       if (!pack) throw new Error(`No uploaded .mrpack file with the id ${uploadId}`);
       opened = true;
-      await hostFor(server).files.uploadStream(serverRef(server), "pack.mrpack", pack, { panelWork: true });
+      await hostFor(server).files.uploadStream(serverRef(server), "pack.mrpack", pack.stream, { panelWork: true });
       await packs.remove(uploadId, actorId).catch(() => {});
+      pack.release();
     } catch (err) {
+      pack?.release();
       if (!server.host) {
         // On this machine the server is created all the same, and the
         // panel's copy, which waited for this server only, goes.
@@ -566,6 +574,12 @@ export async function updateServer(
   }
   if (patch.rconPort != null && !isPortNumber(patch.rconPort)) {
     throw badRequest("A port must be a whole number between 1 and 65535");
+  }
+  // One port is never published twice (as for a name's game port, server-routing).
+  const gameAfter = patch.port ?? server.port;
+  const rconAfter = patch.rconPort !== undefined ? patch.rconPort : server.rconPort;
+  if (touchesPorts && rconAfter != null && rconAfter === gameAfter) {
+    throw badRequest("The game port and the RCON port must differ");
   }
   const routed = !!server.route?.name;
   const before = publishedPorts({ port: server.port, rconPort: server.rconPort, routed });
@@ -741,16 +755,22 @@ function nodeWentAway(server: { host?: string | null }, err: unknown): boolean {
   return !isLocalHost(server) && errorCode(err) === "HOST_UNREACHABLE";
 }
 
-/** A stop that failed: an error, unless the node went away meanwhile (see nodeWentAway). */
+/**
+ * A stop that failed: an error, unless the node went away meanwhile (see
+ * nodeWentAway). In error, the server is off its node's start list at once,
+ * without waiting for the node (leave-list): the caller throws the stop's
+ * own error next, and still holds the server.
+ */
 async function storeStopFailure(serverId: string, server: IServer, err: unknown): Promise<void> {
   if (nodeWentAway(server, err)) {
     console.warn(`[server] The node of ${serverId} went away during a stop; it stays stopping until the node is back`);
     return;
   }
-  await ServerModel.updateOne(
+  const failed = await ServerModel.updateOne(
     { _id: serverId, status: "stopping" },
     { $set: { status: "error", containerStatus: errorText(err, "stop failed") } },
   );
+  if (failed.modifiedCount) leaveNodeListSoon(server);
 }
 
 function notifyDiscord(
@@ -955,7 +975,7 @@ async function _executeStartServer(
     // Docker could not publish the port: something took it since the server
     // was given it. Said as the page says it, not in Docker's words.
     const portInUse = saysPortInUse(errorText(err, ""));
-    await ServerModel.updateOne(
+    const failed = await ServerModel.updateOne(
       { _id: serverId, status: "starting" },
       {
         $set: {
@@ -964,6 +984,9 @@ async function _executeStartServer(
         },
       },
     );
+    // A kept container whose start failed is kept, with its id: off its
+    // node's start list, so a boot does not start it (#121).
+    if (failed.modifiedCount) leaveNodeListSoon(server);
     if (portInUse) {
       throw new HttpError(409, `Port ${server.port} is already in use on the host`, PORT_IN_USE);
     }
@@ -1254,11 +1277,14 @@ async function _executeVersionUpdateAndStart(
 ): Promise<void> {
   const from = claimed.resolvedMinecraftVersion ?? null;
 
-  const fail = (reason: string) =>
-    ServerModel.updateOne(
+  // As a start's failure: off the node's start list too.
+  const fail = async (reason: string) => {
+    const failed = await ServerModel.updateOne(
       { _id: serverId, status: "starting" },
       { $set: { status: "error", containerStatus: reason } },
     );
+    if (failed.modifiedCount) leaveNodeListSoon(claimed);
+  };
 
   let result: Awaited<ReturnType<typeof deployContainer>>;
   let fresh: IServer | null;
@@ -1687,9 +1713,10 @@ export interface ServerStatusInfo {
    */
   autopauseRefused: boolean;
   /**
-   * Its host hardens its servers' containers, and its container was made
+   * Its host hardens its servers' containers, and its container runs, made
    * before (no hardened label): Docker's own restarts start it as it is, the
-   * panel's next start or restart makes it anew, hardened.
+   * panel's next start or restart makes it anew, hardened. False for a
+   * stopped server: its next start makes its kept container anew anyway.
    */
   hardeningPending: boolean;
   /** A restart that is planned for later (see scheduled-restart.service). */
@@ -1767,11 +1794,15 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
         : false,
     // Its container lacks the hardened label while its host hardens: made
     // before. Docker's own restarts (a crash, a reboot) start it as it is;
-    // the panel's next start or restart makes it anew, hardened.
+    // the panel's next start or restart makes it anew, hardened. Told from
+    // the look the sync took (no second inspect), and only while it runs: a
+    // stopped server's kept container is made anew by the panel's next start.
     hardeningPending:
-      hardens && observed.kind === "present" && !!server.containerId
-        ? await containerLacksHardening(server, server.containerId)
-        : false,
+      hardens &&
+      observed.kind === "present" &&
+      observed.running &&
+      !!server.containerId &&
+      observed.labels[HARDENED_LABEL] !== "true",
     autopauseRefused: hardens && serverEnablesAutopause(server),
     scheduledRestart: restartPlanInfo(server.scheduledRestart),
     hostReachable: isHostReachable(server),

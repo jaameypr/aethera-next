@@ -53,6 +53,7 @@ import {
   removeCopies,
   putBackNowOrOwe,
   restartOnSource,
+  portsHeldByOthers,
   removeServerContainers,
   leftOnTarget,
   setAsideOnTarget,
@@ -229,6 +230,8 @@ export async function revertMove(serverId: string, userId: string, body: unknown
   // As for a move (planMove): one port is never published twice.
   if (asked !== undefined && asked === server.rconPort) throw badRequest("The game port cannot be the server's RCON port");
   const back = name ? undefined : (asked ?? move.previousPort ?? server.port);
+  // Also a port the move remembers: the RCON port may have been set to it since.
+  if (back !== undefined && back === server.rconPort) throw badRequest("The game port cannot be the server's RCON port");
   // A PROXY switch set on the target, or still on in the source's folder (which
   // a deploy on the target did not touch), is turned off by its first deploy on the source.
   const owed = [...proxyKindsOn(server), ...(move.previousProxySetUp ? [move.previousProxySetUp] : []), ...(move.previousProxyStillOn ?? [])];
@@ -267,6 +270,8 @@ export async function revertMove(serverId: string, userId: string, body: unknown
           error: 1,
           errorCode: 1,
           errorParams: 1,
+          // A list from an earlier going back is stale for this one.
+          portsLeftOut: 1,
           ...(now ? {} : { targetRoute: 1 }),
           ...(asked !== undefined ? {} : { backPort: 1 }),
         },
@@ -333,7 +338,11 @@ export async function revertStep(move: IServerMove): Promise<void> {
       await switchBackups(move, "back");
       await syncHosts(move);
       // Without a port another server reserved there meanwhile: not started on it (revertStarting).
-      await save(move, { step: "revertRestoring", ...(switched.leftOut.length ? { portsLeftOut: switched.leftOut } : {}) });
+      await save(
+        move,
+        { step: "revertRestoring", ...(switched.leftOut.length ? { portsLeftOut: switched.leftOut } : {}) },
+        switched.leftOut.length ? {} : { $unset: { portsLeftOut: 1 } },
+      );
       return;
     }
     case "revertRestoring":
@@ -359,9 +368,11 @@ export async function revertStep(move: IServerMove): Promise<void> {
     }
     case "revertStarting": {
       let error: string | undefined;
-      const portTaken = !!move.ranAtRevert && !!move.portsLeftOut?.length;
+      // Asked now: the note from the switch may be lost or stale.
+      const taken = move.ranAtRevert ? await portsHeldByOthers(move.serverId) : [];
+      const portTaken = taken.length > 0;
       if (portTaken) {
-        error = `Back on the source, but not started there: a port of it is another server's there now (${move.portsLeftOut!.join(", ")})`;
+        error = `Back on the source, but not started there: a port of it is another server's there now (${taken.join(", ")})`;
       } else if (move.ranAtRevert) {
         try {
           await startForMove(move.serverId.toString(), id, actor);

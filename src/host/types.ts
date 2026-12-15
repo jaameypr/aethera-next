@@ -67,6 +67,29 @@ export interface HostRouting {
   restartRouter(): Promise<RoutingState>;
 }
 
+// ---------------------------------------------------------------------------
+// The node's firewall
+// ---------------------------------------------------------------------------
+
+/**
+ * What the node's firewall sync applied last (its status.json): whether
+ * Aethera's block is in force, the ports it lets in, the SSH ports the
+ * firewall keeps open, when it applied the list (UTC) and why it last refused
+ * or failed.
+ */
+export interface FirewallState {
+  on: boolean;
+  ports: { port: number; proto: "tcp" | "udp" }[];
+  sshPorts: number[];
+  appliedAt: string | null;
+  error: string | null;
+}
+
+export interface HostFirewall {
+  /** What the sync applied last; off where it never ran. It changes nothing. */
+  status(): Promise<FirewallState>;
+}
+
 /** Something that keeps delivering until it is stopped. */
 export interface StreamHandle {
   stop(): void;
@@ -535,11 +558,15 @@ export interface HostBackups {
    * Stores a whole archive that arrives as one stream: a download of
    * `owner`'s, under `id` (a UUID the caller chose), in the import folder.
    * Refused (REFUSED) when the disk has not room for `size` bytes and the
-   * margin a disk keeps; TOO_LARGE past what an upload may hold.
+   * margin a disk keeps, or when what the owner's uploads and downloads have
+   * still to bring would pass what one upload may hold; TOO_LARGE past what
+   * an upload may hold, or past `size`. With `grows` (a download that said no
+   * size), `size` is the most it may bring: room is asked for as it arrives,
+   * a step at a time, and it fails (REFUSED) where there is none.
    */
   stageStream(
     stream: ReadableStream<Uint8Array>,
-    by: { owner: string; id: string; size: number },
+    by: { owner: string; id: string; size: number; grows?: boolean },
   ): Promise<{ staged: string }>;
   /**
    * The downloads of `owner` in the import folder that are not imported (yet),
@@ -734,6 +761,7 @@ export interface Host {
   system: HostSystem;
   transfer: HostTransfer;
   routing: HostRouting;
+  firewall: HostFirewall;
 }
 
 // ---------------------------------------------------------------------------
@@ -812,6 +840,19 @@ export interface PieceUploads {
   open(owner: string, uploadId: string): Promise<ReadableStream<Uint8Array>>;
   /** The staged file's plain name in its folder (for the backup worker). */
   fileName(owner: string, uploadId: string): string;
+  /**
+   * Counts an upload that has arrived whole as open from now on, as a piece
+   * that arrived now would: one kept for another finish after a hand-over
+   * that took long. One that has not arrived whole, or is gone, is left as
+   * it is.
+   */
+  touch(owner: string, uploadId: string): Promise<void>;
+  /**
+   * Runs `work` in the owner's turn: the one every first piece, admit and
+   * letting go of a kept file of that owner's takes, in every store. `work`
+   * may not wait for an upload's turn.
+   */
+  inOwnerTurn<T>(owner: string, work: () => Promise<T>): Promise<T>;
   /** Removing what is gone is fine. */
   remove(owner: string, uploadId: string): Promise<void>;
   /** Removes uploads older than `maxAgeMs`, finished or not. Says how many files. */

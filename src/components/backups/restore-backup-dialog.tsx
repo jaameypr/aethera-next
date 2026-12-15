@@ -19,7 +19,7 @@ import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { useLocale } from "@/context/locale-context";
-import { restoreAndFollow, type FollowedJob } from "@/components/backups/follow-job";
+import { FollowError, followEndTexts, restoreAndFollow, type FollowedJob } from "@/components/backups/follow-job";
 import { backupReason } from "@/components/backups/backup-reason";
 import {
   Dialog,
@@ -146,7 +146,11 @@ export function RestoreBackupDialog({
       onRestored?.();
     } catch (err) {
       const message =
-        err instanceof Error && err.message ? backupReason(err.message, t) : t("backupDialogs.restore.errorRestore");
+        err instanceof FollowError
+          ? followEndTexts(t)[err.reason]
+          : err instanceof Error && err.message
+            ? backupReason(err.message, t)
+            : t("backupDialogs.restore.errorRestore");
       setFailure(message);
       toast.error(message);
     } finally {

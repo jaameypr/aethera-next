@@ -255,14 +255,32 @@ interface PrepareForm {
   leftovers: Record<string, boolean>;
 }
 
+/**
+ * What the viewer may open besides this page (admin.system gives neither):
+ * Admin → Nodes with nodes.manage, and the servers canAccessServer lets them
+ * open (serversOpenTo). Only those are linked; a link must not end on
+ * /unauthorized or a 404.
+ */
+export interface PanelMoveViewer {
+  canManageNodes: boolean;
+  /** The keys of the projects the viewer owns or is a member of. */
+  projects: readonly string[];
+  /** The ids of the servers the viewer was given on their own (server.access). */
+  servers: readonly string[];
+}
+
+const NO_VIEWER: PanelMoveViewer = { canManageNodes: false, projects: [], servers: [] };
+
 function ChecksCard({
   prepare,
   way,
   onWay,
+  viewer,
 }: {
   prepare: PrepareView;
   way: MoveServersWay;
   onWay: (way: MoveServersWay) => void;
+  viewer: PanelMoveViewer;
 }) {
   const { t } = useLocale();
   const { jobsRunning, localServers, serverMovesPending } = prepare.checks;
@@ -296,13 +314,21 @@ function ChecksCard({
               <ul className="flex flex-wrap gap-1.5">
                 {localServers.map((s) => (
                   <li key={s.id}>
-                    <Link
-                      href={`/projects/${s.projectKey}/servers/${s.id}`}
-                      className="focus-ring inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-foreground hover:bg-accent"
-                    >
-                      {s.name}
-                      <span className="font-mono text-muted-foreground">{s.projectKey}</span>
-                    </Link>
+                    {viewer.projects.includes(s.projectKey) || viewer.servers.includes(s.id) ? (
+                      <Link
+                        href={`/projects/${s.projectKey}/servers/${s.id}`}
+                        className="focus-ring inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-foreground hover:bg-accent"
+                      >
+                        {s.name}
+                        <span className="font-mono text-muted-foreground">{s.projectKey}</span>
+                      </Link>
+                    ) : (
+                      // Neither in its project nor given it: its page would be a 404 for the viewer.
+                      <span className="inline-flex items-center gap-1 rounded-md border border-border px-2 py-0.5 text-xs text-foreground">
+                        {s.name}
+                        <span className="font-mono text-muted-foreground">{s.projectKey}</span>
+                      </span>
+                    )}
                   </li>
                 ))}
               </ul>
@@ -323,12 +349,14 @@ function ChecksCard({
               {way === "nodes" && (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-destructive">{t(`${K}.checks.wayNodesBlocked`)}</span>
-                  <Button asChild variant="outline" size="sm" className="h-7">
-                    <Link href="/admin/nodes">
-                      {t(`${K}.checks.wayNodesLink`)}
-                      <ArrowRight className="h-3.5 w-3.5" />
-                    </Link>
-                  </Button>
+                  {viewer.canManageNodes && (
+                    <Button asChild variant="outline" size="sm" className="h-7">
+                      <Link href="/admin/nodes">
+                        {t(`${K}.checks.wayNodesLink`)}
+                        <ArrowRight className="h-3.5 w-3.5" />
+                      </Link>
+                    </Button>
+                  )}
                 </div>
               )}
             </>
@@ -560,10 +588,12 @@ function PrepareSection({
   prepare,
   busy,
   onPrepare,
+  viewer,
 }: {
   prepare: PrepareView;
   busy: boolean;
   onPrepare: (request: PrepareRequest) => Promise<boolean>;
+  viewer: PanelMoveViewer;
 }) {
   const { t } = useLocale();
   const [form, setForm] = useState<PrepareForm>({ way: "nodes", addressMode: "same", url: "", leftovers: {} });
@@ -586,7 +616,12 @@ function PrepareSection({
 
   return (
     <div className="space-y-6">
-      <ChecksCard prepare={prepare} way={way} onWay={(next) => setForm((f) => ({ ...f, way: next }))} />
+      <ChecksCard
+        prepare={prepare}
+        way={way}
+        onWay={(next) => setForm((f) => ({ ...f, way: next }))}
+        viewer={viewer}
+      />
       <ModulesCard prepare={prepare} />
       <TravelsCard
         prepare={prepare}
@@ -1156,7 +1191,14 @@ function ReportSection({
 // The page
 // ---------------------------------------------------------------------------
 
-export function PanelMovePanel({ pollMs = 10_000 }: { pollMs?: number }) {
+/** `viewer`: what else the viewer may open, linked only then (none unless said). */
+export function PanelMovePanel({
+  pollMs = 10_000,
+  viewer = NO_VIEWER,
+}: {
+  pollMs?: number;
+  viewer?: PanelMoveViewer;
+}) {
   const { t } = useLocale();
   const [view, setView] = useState<PanelMoveView | null>(null);
   /** Why the view could not be loaded, while there is none to show. */
@@ -1301,7 +1343,12 @@ export function PanelMovePanel({ pollMs = 10_000 }: { pollMs?: number }) {
               onEnd={endMove}
             />
           ) : (
-            <PrepareSection prepare={view.prepare} busy={busy === "prepare"} onPrepare={prepareMove} />
+            <PrepareSection
+              prepare={view.prepare}
+              busy={busy === "prepare"}
+              onPrepare={prepareMove}
+              viewer={viewer}
+            />
           )}
         </div>
       )}

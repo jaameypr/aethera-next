@@ -3,7 +3,7 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import { HostError } from "@/host/errors";
-import { uploadMaxBytes } from "@/host/limits";
+import { downloadStep, uploadMaxBytes } from "@/host/limits";
 import { IMPORT_FOLDER } from "@/host/paths";
 import type { OpenUploadLimits } from "@/host/types";
 import { badRequest, HttpError, ImportLimitError } from "@/lib/api/errors";
@@ -28,11 +28,12 @@ import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
  * their records' sizes), their uploads in pieces from the first piece until
  * they are removed (by the size each declared, whether it arrived or not,
  * open or idle, being imported or not), and their downloads from the start
- * until their import has ended (by the size the download said, or the room
- * that was left; a staged download whose import a restart ended, by its
- * file). Each counts at least IMPORT_MIN_BYTES, so the limit also bounds how
- * many there are. A declared size is not trusted: an upload is never let
- * grow past it, a download is stopped when it brings more.
+ * until their import has ended (by the size the download said; one that said
+ * none, by what it has taken so far, a step ahead of what has arrived; a
+ * staged download whose import a restart ended, by its file). Each counts at
+ * least IMPORT_MIN_BYTES, so the limit also bounds how many there are. A
+ * declared size is not trusted: an upload is never let grow past it, a
+ * download is stopped when it brings more.
  *
  * Uploads in pieces, downloads and the imports of either that run share the
  * open uploads a user may have (OPEN_UPLOADS_PER_USER): a user cannot start
@@ -41,9 +42,12 @@ import { sanitizeBackupFilename } from "@/lib/utils/backup-paths";
  * Whether a new upload or download fits is decided in the user's turn, one
  * after the other, and what it takes is counted before the turn is given
  * on: two at once cannot both be let in on the same room. The limit is
- * checked when an upload starts (each piece at offset 0) and when a download
- * starts: one that was let in is not stopped by a lower limit set while it
- * runs.
+ * checked when an upload starts (each piece at offset 0), when a download
+ * starts, and again each time a download of no said size takes another step:
+ * that one is stopped midway (IMPORT_LIMIT) where the limit leaves it no more
+ * room, be it lowered meanwhile or taken by the user's other imports. An
+ * upload, or a download that said its size, once let in is not stopped by a
+ * lower limit set while it runs.
  */
 
 const GiB = 1024 * 1024 * 1024;
@@ -416,9 +420,10 @@ function openDownload(owner: string): Promise<Download> {
 }
 
 /**
- * Takes room for a download in the user's turn: the size it said, or all
- * the room that is left (at most what an upload may hold) when it said none.
- * Says what the download is told when it brings more than that.
+ * Takes room for a download in the user's turn: the size it said; or, when
+ * it said none, a step of the room that is left (downloadStep), and more as
+ * it arrives (growDownload), up to what an upload may hold. Says what the
+ * download is told when it brings more than it may.
  */
 function sizeDownload(download: Download, declared: number | undefined): Promise<() => Error> {
   return inTurn(ownerTurns, download.owner, async () => {
@@ -426,17 +431,42 @@ function sizeDownload(download: Download, declared: number | undefined): Promise
     const pastMax = () => new HostError("TOO_LARGE", `A download may be at most ${formatBytes(max)}`);
     if (declared !== undefined && declared > max) throw pastMax();
     const { used, limit } = await assertRoom(download.owner, declared ?? 0, download.id);
-    const room = limit - used;
-    download.bytes = declared ?? Math.min(room, max);
     if (declared !== undefined) {
+      download.bytes = declared;
       return () => new HostError("TOO_LARGE", "The download is larger than it said it would be");
     }
-    return max < room ? pastMax : () => new ImportLimitError(limit, used);
+    download.bytes = Math.min(limit - used, max, downloadStep());
+    return pastMax;
   });
 }
 
-/** The stream, passed on until it has brought more than `max` bytes; then it fails with `tooMuch()`. */
-function heldTo(stream: ReadableStream<Uint8Array>, max: number, tooMuch: () => Error) {
+/**
+ * Takes more of the user's room for a download that said no size, in the
+ * user's turn, once `arrived` bytes have come: what has arrived and a step
+ * more, at most the room that is left and what an upload may hold. Refused
+ * (ImportLimitError) when what has arrived takes the user past the limit.
+ */
+function growDownload(download: Download, arrived: number): Promise<void> {
+  return inTurn(ownerTurns, download.owner, async () => {
+    const { used, limit } = await assertRoom(download.owner, arrived, download.id);
+    const more = Math.min(uploadMaxBytes(), arrived + downloadStep(), limit - used);
+    download.bytes = Math.max(download.bytes, more);
+  });
+}
+
+/** A download that takes the user's room as it arrives: what it has taken, and how it takes more. */
+interface Growing {
+  taken(): number;
+  grow(arrived: number): Promise<void>;
+}
+
+/**
+ * The stream, passed on until it has brought more than `max` bytes; then it
+ * fails with `tooMuch()`. With `growing`, a piece that brings it past what it
+ * has taken is passed on once it has taken more; refused that, the stream
+ * fails with the refusal.
+ */
+function heldTo(stream: ReadableStream<Uint8Array>, max: number, tooMuch: () => Error, growing?: Growing) {
   const reader = stream.getReader();
   let arrived = 0;
   const held = new ReadableStream<Uint8Array>(
@@ -453,6 +483,15 @@ function heldTo(stream: ReadableStream<Uint8Array>, max: number, tooMuch: () => 
           controller.error(tooMuch());
           return;
         }
+        if (growing && arrived > growing.taken()) {
+          try {
+            await growing.grow(arrived);
+          } catch (err) {
+            await reader.cancel().catch(() => {});
+            controller.error(err);
+            return;
+          }
+        }
         controller.enqueue(value);
       },
       cancel: (reason) => reader.cancel(reason),
@@ -466,10 +505,11 @@ function heldTo(stream: ReadableStream<Uint8Array>, max: number, tooMuch: () => 
  * Imports the archive of a Paperview share, as a job, and says the job. A
  * user at the limit, or with as many uploads open as they may have, is
  * refused before Paperview is asked. The download takes the size it says
- * (refused if that would take the user past the limit), or else all the
- * room that is left, and is stopped as soon as it brings more. What it
- * takes, and its place among the user's open uploads, are held until its
- * import has ended; then its staged file is gone.
+ * (refused if that would take the user past the limit) and is stopped as
+ * soon as it brings more. One that says none takes the user's room and the
+ * disk's a step at a time as it arrives, and is stopped where it may take no
+ * more. What it takes, and its place among the user's open uploads, are held
+ * until its import has ended; then its staged file is gone.
  */
 export async function importFromUrl(owner: string, url: unknown): Promise<{ jobId: string; status: string }> {
   if (typeof url !== "string" || url.length < 1 || url.length > URL_MAX_CHARS) {
@@ -487,14 +527,23 @@ export async function importFromUrl(owner: string, url: unknown): Promise<{ jobI
       throw err;
     }
 
-    const held = heldTo(source.body, download.bytes, tooMuch);
+    const unsized = source.size === undefined;
+    // The most it may bring: what it said, or what an upload may hold.
+    const most = unsized ? uploadMaxBytes() : download.bytes;
+    const held = heldTo(
+      source.body,
+      most,
+      tooMuch,
+      unsized ? { taken: () => download.bytes, grow: (arrived) => growDownload(download, arrived) } : undefined,
+    );
     const backups = getLocalHost().backups;
-    // The disk is asked for what the download took: the size it said, or
-    // the room it may fill when it said none. It cannot bring more.
+    // The disk is asked for the size the download said; for one that said
+    // none, for its bytes as they arrive. It cannot bring more.
     const { staged } = await backups.stageStream(held.stream, {
       owner,
       id: download.id,
-      size: download.bytes,
+      size: most,
+      ...(unsized ? { grows: true } : {}),
     });
     // From here on it takes what it brought.
     download.bytes = held.arrived();
