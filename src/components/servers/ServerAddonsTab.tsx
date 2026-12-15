@@ -9,7 +9,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { EmptyState } from "@/components/ui/empty-state";
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
-import { uploadToServer, type UploadPurpose } from "@/lib/utils/server-upload";
+import { uploadPercent, uploadToServer, type UploadPurpose } from "@/lib/utils/server-upload";
 import { UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
 
 interface AddonEntry {
@@ -163,8 +163,8 @@ function AddonSection({
                 )}
                 {isUploading
                   ? finishing
-                    ? t("servers.addons.uploadFinishing", { percent: uploadProgress })
-                    : `${uploadProgress}%`
+                    ? t("servers.addons.uploadFinishing", { percent: uploadPercent(uploadProgress ?? 0, true) })
+                    : `${uploadPercent(uploadProgress ?? 0, false)}%`
                   : t("servers.addons.uploading")}
               </span>
             </Button>
@@ -190,7 +190,7 @@ function AddonSection({
           <div
             data-testid="upload-bar"
             className="h-full rounded-full bg-brand transition-all duration-200 ease-out"
-            style={{ width: `${Math.round((finishing ? 50 : 0) + (uploadProgress ?? 0) / 2)}%` }}
+            style={{ width: `${uploadPercent(uploadProgress ?? 0, finishing)}%` }}
           />
         </div>
       )}

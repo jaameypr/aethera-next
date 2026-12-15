@@ -30,6 +30,16 @@ export interface ServerUploadOptions {
   finishWaitMs?: (attempt: number) => number;
 }
 
+/**
+ * How far an upload is on its whole way, from 0 to 100: its pieces sent are
+ * the first half (`percent` of them while `finishing` is false), putting the
+ * file in place the second (`percent` of the job's progress). Full only once
+ * the file is there; the bar and the text beside it say the same.
+ */
+export function uploadPercent(percent: number, finishing: boolean): number {
+  return Math.round((finishing ? 50 : 0) + percent / 2);
+}
+
 /** How many hand-overs are started in all while each ends in an error another finish may mend. */
 const FINISHES = 5;
 

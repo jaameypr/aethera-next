@@ -166,7 +166,7 @@ describe("an add-on chosen to upload", () => {
     await waitFor(() => expect(held).toHaveLength(1));
     expect(queryByLabelText("Cancel upload")).toBeTruthy();
     await letGo(held[0]);
-    await waitFor(() => expect(getByText("finishing… 0%")).toBeTruthy());
+    await waitFor(() => expect(getByText("finishing… 50%")).toBeTruthy());
     expect(queryByLabelText("Cancel upload")).toBeNull();
     await act(async () => open());
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("cool.jar uploaded"));
@@ -176,19 +176,22 @@ describe("an add-on chosen to upload", () => {
     let answer!: () => void;
     finishGate = new Promise<void>((resolve) => (answer = resolve));
     jobAt = 40;
-    const { container, getByTestId } = render(<ServerAddonsTab serverId="s1" modLoader="fabric" />);
+    const { container, getByTestId, getByText } = render(<ServerAddonsTab serverId="s1" modLoader="fabric" />);
     await choose(container, new File(["x"], "cool.jar"));
     await waitFor(() => expect(held).toHaveLength(1));
     const bar = () => getByTestId("upload-bar").style.width;
     expect(bar()).toBe("0%");
 
-    // Every piece is there, and the hand-over to the server's host has not started.
+    // Every piece is there, and the hand-over to the server's host has not
+    // started: the text beside the bar says what it shows.
     await letGo(held[0]);
     await waitFor(() => expect(requests.some((r) => r.url.endsWith("/finish"))).toBe(true));
     expect(bar()).toBe("50%");
+    expect(getByText("50%")).toBeTruthy();
 
     await act(async () => answer());
     await waitFor(() => expect(bar()).toBe("70%"));
+    expect(getByText("finishing… 70%")).toBeTruthy();
 
     jobAt = null;
     await waitFor(() => expect(toast.success).toHaveBeenCalledWith("cool.jar uploaded"));
