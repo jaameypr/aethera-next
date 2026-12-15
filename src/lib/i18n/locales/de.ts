@@ -1474,6 +1474,12 @@ export const de = {
         "Der Container dieses Servers wurde mit Umgebungsvariablen gebaut, die das Panel nicht mehr erlaubt; über sie könnte darin Code als root laufen. Der nächste Neustart oder Start baut ihn ohne sie neu.",
       autopauseHardened:
         "Dieser Server startet nicht: Auf seinem Host ist die Server-Härtung an, und die Autopause des Images (ENABLE_AUTOPAUSE) funktioniert damit nicht. Entferne ENABLE_AUTOPAUSE aus seinen Umgebungsvariablen und starte ihn dann.",
+      portsTaken:
+        "Dieser Server startet nicht: Ein anderer Server auf seinem Host hat seinen Port reserviert ({ports}). Gib einem der beiden einen anderen Port und starte ihn dann.",
+      portsTakenRunning:
+        "Dieser Server läuft, startet aber nicht wieder: Ein anderer Server auf seinem Host hat seinen Port reserviert ({ports}). Gib einem der beiden vor seinem nächsten Start einen anderen Port.",
+      portReserved:
+        "Dieser Server startet nicht: Ein anderer Server auf seinem Host hat einen seiner Ports reserviert. Gib einem der beiden einen anderen Port und starte ihn dann.",
       proxyKindUnknown:
         "Dieser Server startet nicht: Das Panel kann nicht erkennen, welche Software er nutzt, und in seinem Ordner kann noch mehr als ein PROXY-Schalter früherer Loader an sein. Schalte diese Schalter im Ordner des Servers aus (der PROXY-Eintrag in seiner Paper-, Fabric- oder NeoForge-Konfiguration) oder mach ihn zu einem Server eines Typs, den das Panel kennt (Vanilla, Spigot, Paper, Purpur, Fabric, Quilt, Forge oder NeoForge, kein Pack, dessen Loader es nicht lesen kann), und starte ihn dann.",
       autopauseHardenedRunning:
@@ -1505,6 +1511,7 @@ export const de = {
       fieldImage: "Image",
       alreadyRunning: "Server läuft bereits",
       mustBeRunning: "Server muss laufen",
+      portsTakenHeldBack: "Gib ihm zuerst einen anderen Port: Ein anderer Server hat seinen Port reserviert.",
       autopauseHeldBack: "Entferne zuerst ENABLE_AUTOPAUSE: Auf seinem Host ist die Server-Härtung an.",
       streaming: "Streaming…",
       reconnecting: "Verbindung wird wiederhergestellt…",

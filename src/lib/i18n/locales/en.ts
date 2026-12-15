@@ -1464,6 +1464,12 @@ export const en = {
         "This server's container was made with environment variables the panel no longer allows; through them, code could run as root in it. Its next restart or start builds it anew without them.",
       autopauseHardened:
         "This server does not start: server hardening is on for its host, and the image's autopause (ENABLE_AUTOPAUSE) does not work with it. Remove ENABLE_AUTOPAUSE from its environment variables, then start it.",
+      portsTaken:
+        "This server does not start: another server on its host reserves its port ({ports}). Give one of the two another port, then start it.",
+      portsTakenRunning:
+        "This server runs, but it does not start again: another server on its host reserves its port ({ports}). Give one of the two another port before its next start.",
+      portReserved:
+        "This server does not start: another server on its host reserves a port of it. Give one of the two another port, then start it.",
       proxyKindUnknown:
         "This server does not start: the panel cannot tell which software it runs, and its folder may still have more than one PROXY switch on from earlier loaders. Turn those switches off in the server's folder (the PROXY entry in its Paper, Fabric or NeoForge configuration), or make it a server of a type the panel knows (Vanilla, Spigot, Paper, Purpur, Fabric, Quilt, Forge or NeoForge, not a pack whose loader it cannot read), then start it.",
       autopauseHardenedRunning:
@@ -1495,6 +1501,7 @@ export const en = {
       fieldImage: "Image",
       alreadyRunning: "Server is already running",
       mustBeRunning: "Server must be running",
+      portsTakenHeldBack: "Give it another port first: another server reserves its port.",
       autopauseHeldBack: "Remove ENABLE_AUTOPAUSE first: server hardening is on for its host.",
       streaming: "Streaming…",
       reconnecting: "Reconnecting…",

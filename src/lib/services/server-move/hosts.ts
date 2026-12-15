@@ -12,7 +12,7 @@ import { isOnline } from "@/lib/nodes/presence";
 import { isRemovedNode } from "@/lib/nodes/node.service";
 import { syncAutonomy } from "@/lib/nodes/alone";
 import { folderKeyOf, isFolderKeyTaken } from "@/lib/services/server-folders.service";
-import { isPortKeyTaken, keysOn, portTakenRefusal } from "@/lib/services/port-reservations";
+import { isPortKeyTaken, keysHeldByOthers, keysOn, keysSharedFromBefore, portTakenRefusal } from "@/lib/services/port-reservations";
 import type { PublishedPort } from "@/host/rules/ports";
 
 /** The hosts a move runs on, and the records (the server's, its backups') put on one of them. */
@@ -81,7 +81,9 @@ export function toHost(id: string, more: { set?: Record<string, unknown>; unset?
  * failure) when `ports.taken` is "refuse": the move's own switch to the
  * target, which then fails before it. A switch back to a host the server was
  * on ("without") goes all the same, without that key, and says so: it must
- * not be stuck where it cannot stay.
+ * not be stuck where it cannot stay. There it goes without a port it shares
+ * with another server from before keys existed too, and that is no port
+ * taken from it: neither reserves such a port, and both start.
  */
 export async function serverToHost(
   filter: Record<string, unknown>,
@@ -91,7 +93,11 @@ export async function serverToHost(
   ports: { list: readonly PublishedPort[]; taken: "refuse" | "without" } = { list: [], taken: "refuse" },
 ): Promise<{ matchedCount: number; leftOut: string[] }> {
   let folderKey: string | undefined = folderKeyOf({ projectKey: move.projectKey, identifier: move.identifier, host: id });
-  const asked = keysOn(id, ports.list);
+  let asked = keysOn(id, ports.list);
+  if (ports.taken === "without") {
+    const shared = new Set(await keysSharedFromBefore(filter._id as string, asked));
+    asked = asked.filter((key) => !shared.has(key));
+  }
   let keys = asked;
   for (;;) {
     const update = toHost(
@@ -114,10 +120,7 @@ export async function serverToHost(
         continue;
       }
       if (keys.length && isPortKeyTaken(err) && ports.taken === "without") {
-        const others = await ServerModel.find({ _id: { $ne: filter._id as string }, portKeys: { $in: keys } })
-          .select("portKeys")
-          .lean<{ portKeys?: string[] }[]>();
-        const held = new Set(others.flatMap((other) => other.portKeys ?? []));
+        const held = new Set(await keysHeldByOthers(filter._id as string, keys));
         const free = keys.filter((key) => !held.has(key));
         console.warn(
           `[move] A port of server ${String(filter._id)} on ${id} is another server's now ` +

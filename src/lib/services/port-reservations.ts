@@ -5,7 +5,7 @@ import { connectDB } from "@/lib/db/connection";
 import { ServerModel, type IServer, type IServerMoveMark } from "@/lib/db/models/server";
 import { HttpError } from "@/lib/api/errors";
 import { LOCAL_HOST_ID } from "@/lib/hosts";
-import { portKey, publishedPorts, type PublishedPort } from "@/host/rules/ports";
+import { PORT_RESERVED, portKey, publishedPorts, type PublishedPort } from "@/host/rules/ports";
 
 /**
  * The ports a server reserves on its hosts.
@@ -39,6 +39,13 @@ import { portKey, publishedPorts, type PublishedPort } from "@/host/rules/ports"
  * Every write that works its keys out from what it read pins what it read
  * (keyedAs), so a change made meanwhile is not overwritten with keys that do
  * not fit it.
+ *
+ * A start holds its server to its ports (reserveForStart): one that another
+ * server reserves is not taken from it. Servers stored before keys existed
+ * may share a port of their host, and their owner runs one at a time: such a
+ * port is reserved by neither, until one of them is the only one. No write
+ * that leaves a port as it is gives it to one of them (keysForChange,
+ * writeKeys, serverToHost): the other one would not start any more.
  */
 
 export const PORT_IN_USE = "PORT_IN_USE";
@@ -138,6 +145,125 @@ export function serverChanged(): HttpError {
 
 type Stored = Keyed & { _id: mongoose.Types.ObjectId; portKeys?: string[]; move?: IServerMoveMark | null };
 
+/** Of `keys`, those another server than `serverId` reserves. */
+export async function keysHeldByOthers(
+  serverId: string | mongoose.Types.ObjectId,
+  keys: readonly string[],
+): Promise<string[]> {
+  if (keys.length === 0) return [];
+  const others = await ServerModel.find({ _id: { $ne: serverId }, portKeys: { $in: [...keys] } })
+    .select("portKeys")
+    .lean<{ portKeys?: string[] }[]>();
+  const held = new Set(others.flatMap((other) => other.portKeys ?? []));
+  return keys.filter((key) => held.has(key));
+}
+
+/**
+ * Of `keys`, those another server than `serverId` publishes too without
+ * reserving them: ports the two share from before keys existed (a port given
+ * since is checked against every server's settings, see port-check).
+ */
+export async function keysSharedFromBefore(
+  serverId: string | mongoose.Types.ObjectId,
+  keys: readonly string[],
+): Promise<string[]> {
+  if (keys.length === 0) return [];
+  const ports = [...new Set(keys.map((key) => Number(/:(\d{1,5})\/(?:tcp|udp)$/.exec(key)?.[1])))];
+  const others = await ServerModel.find({
+    _id: { $ne: serverId },
+    $or: [{ port: { $in: ports } }, { rconPort: { $in: ports } }, { "move.port": { $in: ports } }],
+  })
+    .select(KEYED_FIELDS)
+    .lean<Stored[]>();
+  const shared = new Set(
+    others.flatMap((other) => portKeysOf(other).filter((key) => !other.portKeys?.includes(key))),
+  );
+  return keys.filter((key) => shared.has(key));
+}
+
+/**
+ * The keys a write that changes a server's settings gives it: those of
+ * `ports`, what it publishes on its host after the write. A port it gains is
+ * always among them (the database refuses the write when another server
+ * reserves it). One it has already and does not reserve (another server does,
+ * or shares it from before keys existed) stays as it is: a save that does not
+ * touch it neither takes it nor is refused over it.
+ */
+export async function keysForChange(server: Stored, ports: readonly PublishedPort[]): Promise<string[]> {
+  const keys = keysOn(server.host, ports);
+  const had = new Set(keysOn(server.host, ownPorts(server)));
+  const lacking = keys.filter((key) => had.has(key) && !server.portKeys?.includes(key));
+  const left = new Set([
+    ...(await keysHeldByOthers(server._id, lacking)),
+    ...(await keysSharedFromBefore(server._id, lacking)),
+  ]);
+  return keys.filter((key) => !left.has(key));
+}
+
+const numbersOf = (keys: readonly string[]) => keys.map((key) => Number(/:(\d{1,5})\//.exec(key)![1]));
+
+/** The refusal (409, PORT_RESERVED) of a start, by the ports it wants. Says which, never whose. */
+function portReservedRefusal(keys: readonly string[]): HttpError {
+  const ports = numbersOf(keys);
+  return new HttpError(
+    409,
+    `${ports.length > 1 ? `Ports ${ports.join(", ")} are` : `Port ${ports[0]} is`} reserved by another server ` +
+      `on this host: give one of the two another port`,
+    PORT_RESERVED,
+  );
+}
+
+/**
+ * The ports of its own that another server of the host reserves, while it
+ * does not move: it is not started until one of the two has another port.
+ * For its page; nothing is asked of the database for a server that reserves
+ * what it publishes.
+ */
+export async function portsTakenFrom(server: Stored): Promise<number[]> {
+  if (server.move) return [];
+  const lacking = keysOn(server.host, ownPorts(server)).filter((key) => !server.portKeys?.includes(key));
+  return numbersOf(await keysHeldByOthers(server._id, lacking));
+}
+
+/**
+ * Sees to it, before a server starts, that the ports it is about to publish
+ * are its own. One that another server reserves refuses the start (409
+ * PORT_RESERVED): the server came back from a move without it, and the port
+ * was given to another one meanwhile. One that nobody reserves becomes its
+ * own now (a server stored before keys existed); one it shares from before
+ * keys existed with another server is left as it is: both start as ever, and
+ * Docker says when the other one runs.
+ */
+export async function reserveForStart(serverId: string | mongoose.Types.ObjectId): Promise<void> {
+  // Once more when the record or a key changed between the look and the write.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const server = await ServerModel.findById(serverId).select(KEYED_FIELDS).lean<Stored>();
+    if (!server) return;
+    const lacking = keysOn(server.host, ownPorts(server)).filter((key) => !server.portKeys?.includes(key));
+    if (lacking.length === 0) return;
+    const held = await keysHeldByOthers(server._id, lacking);
+    if (held.length > 0) throw portReservedRefusal(held);
+    const shared = new Set(await keysSharedFromBefore(server._id, lacking));
+    const free = lacking.filter((key) => !shared.has(key));
+    if (free.length === 0) return;
+    try {
+      const written = await ServerModel.updateOne(asRead(server), { $addToSet: { portKeys: { $each: free } } });
+      if (written.matchedCount > 0) return;
+    } catch (err) {
+      if (!isPortKeyTaken(err)) throw err;
+    }
+  }
+}
+
+/** The filter that finds a server's record only with the ports, the host and the mark it was read with. */
+function asRead(server: Stored): Record<string, unknown> {
+  return {
+    _id: server._id,
+    ...keyedAs(server),
+    ...(server.move ? { "move.id": server.move.id } : { move: null }),
+  };
+}
+
 const KEYED_FIELDS = "host port rconPort route move portKeys";
 
 /**
@@ -209,9 +335,9 @@ async function retryNow(): Promise<void> {
 /**
  * Sets a server's keys to what its record holds ports by now: after its
  * move's mark went (and the keys it held on both hosts with it). Nothing
- * while a mark is on: the keys only grow then. A key another server holds
- * (two servers that shared a port from before keys existed) is left out and
- * said in the log.
+ * while a mark is on: the keys only grow then. A key another server holds,
+ * and one of a port another server publishes too from before keys existed, is
+ * left out and said in the log.
  *
  * Never fails. When it cannot set the keys (the database away for a moment,
  * the record changing all the time), it is tried again after portRetry.ms,
@@ -302,25 +428,34 @@ export async function unmark(
 
 /**
  * Writes the keys a server is to have, pinned to the record as it was read.
- * A key another server holds is left out (and said).
+ * A key another server holds, and one the two share from before keys
+ * existed, is left out (and said).
  */
 async function writeKeys(server: Stored, wanted: string[]): Promise<"done" | "changed"> {
-  const filter = {
-    _id: server._id,
-    ...keyedAs(server),
-    ...(server.move ? { "move.id": server.move.id } : { move: null }),
-  };
+  const filter = asRead(server);
   const held = await ServerModel.find({ _id: { $ne: server._id }, portKeys: { $in: wanted } })
     .select("portKeys projectKey identifier")
     .lean<{ portKeys?: string[]; projectKey: string; identifier: string }[]>();
   const others = new Set(held.flatMap((other) => other.portKeys ?? []));
-  const keys = wanted.filter((key) => !others.has(key));
-  if (keys.length < wanted.length) {
+  if (others.size > 0) {
     console.warn(
       `[ports] Server ${String(server._id)} does not reserve ${wanted.filter((key) => others.has(key)).join(", ")}: ` +
         `another server (${held.map((o) => `${o.projectKey}/${o.identifier}`).join(", ")}) has it. Nothing else was changed.`,
     );
   }
+  const shared = new Set(
+    await keysSharedFromBefore(
+      server._id,
+      wanted.filter((key) => !others.has(key) && !server.portKeys?.includes(key)),
+    ),
+  );
+  if (shared.size > 0) {
+    console.warn(
+      `[ports] Server ${String(server._id)} does not reserve ${[...shared].join(", ")}: ` +
+        "another server publishes it too, from before ports were reserved. Nothing else was changed.",
+    );
+  }
+  const keys = wanted.filter((key) => !others.has(key) && !shared.has(key));
   if (sameKeys(server.portKeys, keys)) return "done";
   try {
     const result = await ServerModel.updateOne(filter, { $set: { portKeys: keys } });
