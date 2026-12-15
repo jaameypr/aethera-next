@@ -309,7 +309,12 @@ export class FilesClient {
 
   async measure(service: string): Promise<Measured> {
     const answer = await this.ask({ op: "measure", service }, WALK_MAX_MS);
-    return { entries: count(answer.entries), bytes: count(answer.bytes), free: count(answer.free) };
+    return { entries: count(answer.entries), bytes: count(answer.bytes) };
+  }
+
+  /** What the disk of the service's folder has free, in bytes. */
+  async free(service: string): Promise<number> {
+    return count((await this.ask({ op: "free", service }, FILES_ASK_MAX_MS)).free);
   }
 
   /** How many processes still work in the service's folder. */
@@ -331,10 +336,14 @@ export class FilesClient {
   }
 
   async swapBack(service: string, backup: string): Promise<void> {
-    await this.ask({ op: "swapBack", service, backup }, WALK_MAX_MS);
+    await this.ask({ op: "swapBack", service, backup }, FILES_ASK_MAX_MS);
   }
 
   async settle(service: string, backup: string): Promise<void> {
-    await this.ask({ op: "settle", service, backup }, WALK_MAX_MS);
+    await this.ask({ op: "settle", service, backup }, FILES_ASK_MAX_MS);
+  }
+
+  async clear(): Promise<void> {
+    await this.ask({ op: "clear" }, WALK_MAX_MS);
   }
 }

@@ -89,10 +89,10 @@ export function createFilesHandlers(d: {
   files: FilesClient;
   transfers: RunnerTransfers;
   cloudnetDir: string;
-  /** Fails while the service's folder is being replaced: what is written then would be lost. */
-  assertKept: (service: string) => void;
+  /** Does a change to a service's files, or refuses it while its folder is being replaced (ServiceBackups.change). */
+  change: <T>(service: string, work: () => Promise<T>) => Promise<T>;
 }): Record<CloudnetFileOrder, OrderFn> {
-  const { files, transfers, assertKept } = d;
+  const { files, transfers, change } = d;
   return {
     "cloudnet.files.list": async (a) => {
       const { service, path } = checked(parseFolderAt, a);
@@ -113,48 +113,41 @@ export function createFilesHandlers(d: {
     },
     "cloudnet.files.write": async (a) => {
       const { service, path, content, seen } = checked(parseFileWrite, a);
-      assertKept(service);
       const bytes = Buffer.from(content);
-      await files.write(
-        service,
-        path,
-        (async function* () {
-          yield bytes;
-        })(),
-        seen,
-      );
+      const source = (async function* () {
+        yield bytes;
+      })();
+      await change(service, () => files.write(service, path, source, seen));
       return { version: createHash("sha256").update(bytes).digest("hex") };
     },
     "cloudnet.files.mkdir": async (a) => {
       const { service, path } = checked(parseFileAt, a);
-      assertKept(service);
-      await files.mkdir(service, path);
+      await change(service, () => files.mkdir(service, path));
     },
     "cloudnet.files.rename": async (a) => {
       const { service, from, to } = checked(parseFileRename, a);
-      assertKept(service);
-      await files.rename(service, from, to);
+      await change(service, () => files.rename(service, from, to));
     },
     "cloudnet.files.remove": async (a) => {
       const { service, path } = checked(parseFileAt, a);
-      assertKept(service);
-      await files.remove(service, path);
+      await change(service, () => files.remove(service, path));
     },
     "cloudnet.files.upload": async (a) => {
       const { service, path, transfer, size } = checked(parseFileUpload, a);
-      assertKept(service);
       const maxBytes = uploadMaxBytes();
-      if (size !== undefined) {
-        if (size > maxBytes) throw new HostError("TOO_LARGE", "The file is larger than an upload may be");
-        await assertRoom(d.cloudnetDir, size, "for this file");
-      }
-      const { stream, done, abort } = transfers.receive(transfer, { maxBytes, ...(size !== undefined ? { size } : {}) });
-      try {
-        await files.write(service, path, iterate(stream));
-        await done;
-      } finally {
-        abort();
-      }
+      await change(service, async () => {
+        if (size !== undefined) {
+          if (size > maxBytes) throw new HostError("TOO_LARGE", "The file is larger than an upload may be");
+          await assertRoom(d.cloudnetDir, size, "for this file");
+        }
+        const { stream, done, abort } = transfers.receive(transfer, { maxBytes, ...(size !== undefined ? { size } : {}) });
+        try {
+          await files.write(service, path, iterate(stream));
+          await done;
+        } finally {
+          abort();
+        }
+      });
     },
     "cloudnet.files.download": async (a) => {
       const { service, path, transfer } = checked(parseFileDownload, a);

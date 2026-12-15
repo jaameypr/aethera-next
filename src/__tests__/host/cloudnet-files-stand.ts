@@ -86,7 +86,7 @@ export async function* pieces(...parts: (string | Uint8Array)[]): AsyncGenerator
 export function noDisk() {
   const none = {} as never;
   return {
-    ...createFilesHandlers({ files: none, transfers: none, cloudnetDir: "", assertKept: () => {} }),
+    ...createFilesHandlers({ files: none, transfers: none, cloudnetDir: "", change: (_service, work) => work() }),
     ...createBackupHandlers({ backups: none, store: none, transfers: none }),
   };
 }

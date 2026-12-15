@@ -71,8 +71,9 @@ const files = (through: RunnerTransfers = transfers, client = stand.client) =>
     files: client,
     transfers: through,
     cloudnetDir: stand.root,
-    assertKept: (service) => {
+    change: async (service, work) => {
       if (service === busy) throw new HostError("BACKUP_BUSY", "restored");
+      return work();
     },
   });
 const sha = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");

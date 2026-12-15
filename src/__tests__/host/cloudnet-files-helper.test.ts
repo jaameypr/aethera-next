@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { link, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import net from "node:net";
 import path from "node:path";
@@ -238,9 +238,9 @@ describe("a helper that hangs", () => {
         socket.write(line({ alive: true }));
         await wait(15);
       }
-      socket.write(line({ ok: true, entries: 1, bytes: 2, free: 3 }));
+      socket.write(line({ ok: true, entries: 1, bytes: 2 }));
     });
-    expect(await slow.client.measure(S)).toEqual({ entries: 1, bytes: 2, free: 3 });
+    expect(await slow.client.measure(S)).toEqual({ entries: 1, bytes: 2 });
     await slow.close();
   });
 
@@ -315,6 +315,41 @@ describe("a restore's folders", () => {
     expect(await readFile(at("world", "region", "r.0.0.mca"), "utf-8")).toBe("new world");
     expect((await readdir(stand.folder)).sort()).toEqual([".wrapper", "since.txt", "world"]);
     await client.settle(S, B);
+    await client.clear();
+    expect(await readdir(stand.services)).toEqual([S]);
+  });
+
+  it("are none of the service's once it is settled, whatever is in them, and go for good", async () => {
+    await writeFile(at("a"), "a");
+    const tar = await packed();
+    const deep = at("plugins", ...Array.from({ length: 130 }, () => "d"));
+    await mkdir(deep, { recursive: true });
+    await writeFile(path.join(deep, "x"), "x");
+    await mkdir(at("shut", "below"), { recursive: true });
+    await writeFile(at("shut", "below", "x"), "x");
+    await writeFile(path.join(stand.outside, "kept"), "x");
+    await symlink(stand.outside, at("shut", "linked"), "dir");
+    await chmod(at("shut", "below"), 0o500);
+    await chmod(at("shut"), 0o000);
+    await client.unpack(S, B, limits, pieces(tar));
+    await client.swap(S, B);
+    await client.settle(S, B);
+    const names = await readdir(stand.services);
+    expect(names.filter((name) => name !== S)).toEqual([expect.stringMatching(/^\.aethera-left-/)]);
+    await client.clear();
+    expect(await readdir(stand.services)).toEqual([S]);
+    expect(await readdir(stand.outside)).toContain("kept");
+  });
+
+  it("are the service's own again where the swap never ended, though CloudNet made one in its place", async () => {
+    await writeFile(at("a"), "the world");
+    await client.unpack(S, B, limits, pieces(await packed()));
+    await rename(stand.folder, path.join(stand.services, `.aethera-old-${B}`));
+    await mkdir(stand.folder);
+    await writeFile(at("eula.txt"), "fresh");
+    await client.settle(S, B);
+    expect(await readdir(stand.folder)).toEqual(["a"]);
+    await client.clear();
     expect(await readdir(stand.services)).toEqual([S]);
   });
 
@@ -323,7 +358,9 @@ describe("a restore's folders", () => {
     await client.unpack(S, B, limits, pieces(await packed()));
     // Between the two renames.
     await rename(stand.folder, path.join(stand.services, `.aethera-old-${B}`));
+    expect(await client.working(S)).toBe(0);
     await client.settle(S, B);
+    await client.clear();
     expect(await readdir(stand.services)).toEqual([S]);
     expect(await readFile(at("a"), "utf-8")).toBe("a");
   });
@@ -342,9 +379,9 @@ describe("what a service's folder holds", () => {
     await symlink(stand.outside, at("linked"), "dir");
     await mkdir(at("world"));
     await writeFile(at("world", "a"), Buffer.alloc(100));
-    const measured = await client.measure(S);
-    expect(measured).toMatchObject({ entries: 2, bytes: 100 });
-    expect(measured.free).toBeGreaterThan(0);
+    expect(await client.measure(S)).toEqual({ entries: 2, bytes: 100 });
+    expect(await client.free(S)).toBeGreaterThan(0);
+    await expect(client.free("Nope-1")).rejects.toMatchObject(refused("NOT_FOUND"));
   });
 
   it("is packed without links, and says how much it left out", async () => {

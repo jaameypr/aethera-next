@@ -18,14 +18,16 @@ import type { TarLimits } from "./tar";
  *   list, read, mkdir, rename, remove   on what a path names
  *   write     the body becomes the file, in one step; with `seen`, only if
  *             the file is still of that version
- *   measure   what the service's folder holds, and what its disk has free
+ *   measure   what the service's folder holds
+ *   free      what its disk has free
  *   pack      the folder (or one in it) as a tar; for a backup, without what
  *             a start makes anew
  *   unpack    the body, a tar, next to the service's folder (a restore)
  *   working   how many processes still work in the service's folder
  *   swap      the unpacked folder takes the service's place
  *   swapBack  the folder from before takes it again
- *   settle    what a restore left next to it goes
+ *   settle    a restore's end: what it left next to the folder is set aside
+ *   clear     what restores set aside is removed; names no service
  */
 export type FilesRequest =
   | { op: "list"; service: string; path: string[] }
@@ -35,12 +37,14 @@ export type FilesRequest =
   | { op: "rename"; service: string; path: string[]; to: string[] }
   | { op: "remove"; service: string; path: string[] }
   | { op: "measure"; service: string }
+  | { op: "free"; service: string }
   | { op: "working"; service: string }
   | { op: "pack"; service: string; path: string[]; backup: boolean }
   | { op: "unpack"; service: string; backup: string; limits: TarLimits }
   | { op: "swap"; service: string; backup: string }
   | { op: "swapBack"; service: string; backup: string }
-  | { op: "settle"; service: string; backup: string };
+  | { op: "settle"; service: string; backup: string }
+  | { op: "clear" };
 
 export type FilesOp = FilesRequest["op"];
 
@@ -101,7 +105,11 @@ export function parseFilesRequest(text: string): FilesRequest {
       const o = take("path", "to");
       return { op, service: serviceName(o.service), path: filePath(o.path), to: filePath(o.to) };
     }
+    case "clear":
+      object(value, ["op"]);
+      return { op };
     case "measure":
+    case "free":
     case "working":
       return { op, service: serviceName(take().service) };
     case "unpack": {

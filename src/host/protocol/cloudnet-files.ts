@@ -362,24 +362,50 @@ export interface BackupRunning {
   work: "create" | "restore";
 }
 
+/**
+ * What the node gave up on after the restore of `backup`, after hours of
+ * trying: the service's files are whole and in place, the rest is for a
+ * person to do. Said until the service's next restore.
+ */
+export interface RestoreLeft {
+  backup: string;
+  service: string;
+  /** The service ran before the restore and could not be started again. */
+  start: boolean;
+  /** The game mode that is still in the maintenance the node switched on; null: none is. */
+  maintenance: string | null;
+}
+
 export interface BackupList {
   backups: BackupKept[];
   running: BackupRunning[];
+  left: RestoreLeft[];
 }
 
 /** Backups a node makes or restores at once: each reads and writes the disk the servers play on. */
 export const BACKUP_JOBS_MAX = 2;
 /** More than that may be listed: restores that are brought to their end after a stop. */
 const RUNNING_MAX = 16;
+export const RESTORES_LEFT_MAX = 64;
+const TASK_NAME_MAX = 120;
 
 export function parseBackupList(value: unknown): BackupList {
-  const o = object(value, ["backups", "running"]);
+  const o = object(value, ["backups", "running", "left"]);
   return {
     backups: list(o.backups, BACKUPS_PER_NODE_MAX, "backups").map(parseBackupKept),
     running: list(o.running, RUNNING_MAX, "backups").map((one): BackupRunning => {
       const r = object(one, ["backup", "service", "work"]);
       if (r.work !== "create" && r.work !== "restore") fail("Not what is done with a backup");
       return { backup: backupId(r.backup), service: serviceName(r.service), work: r.work };
+    }),
+    left: list(o.left, RESTORES_LEFT_MAX, "restores").map((one): RestoreLeft => {
+      const l = object(one, ["backup", "service", "start", "maintenance"]);
+      return {
+        backup: backupId(l.backup),
+        service: serviceName(l.service),
+        start: bool(l.start, "whether the service is to be started"),
+        maintenance: l.maintenance === null ? null : text(l.maintenance, TASK_NAME_MAX, "a game mode's name"),
+      };
     }),
   };
 }

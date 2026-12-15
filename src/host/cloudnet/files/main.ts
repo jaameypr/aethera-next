@@ -89,7 +89,7 @@ function ended(output: Writable): Promise<void> {
 
 /** For the node's journal: the path as one plain line. */
 function describe(r: FilesRequest): string {
-  const of = "path" in r ? `${r.service}/${r.path.join("/")}` : r.service;
+  const of = "path" in r ? `${r.service}/${r.path.join("/")}` : "service" in r ? r.service : "";
   return `${r.op} ${of.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "?")}`;
 }
 
@@ -148,6 +148,8 @@ async function carryOut(
       return answer();
     case "measure":
       return answer(await files.measure(r.service));
+    case "free":
+      return answer({ free: await files.free(r.service) });
     case "working":
       return answer({ processes: await files.working(r.service) });
     case "pack":
@@ -162,6 +164,9 @@ async function carryOut(
       return answer();
     case "settle":
       await files.settle(r.service, r.backup);
+      return answer();
+    case "clear":
+      await files.clear();
       return answer();
   }
 }

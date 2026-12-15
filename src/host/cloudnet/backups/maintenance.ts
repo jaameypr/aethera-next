@@ -1,4 +1,5 @@
-import type { ServiceControl } from "./control";
+import { HostError } from "../../errors";
+import { taskOnConsole, type ServiceControl } from "./control";
 import type { BackupJournal } from "./journal";
 
 /**
@@ -37,6 +38,13 @@ export class Maintenance {
       const held = Object.hasOwn(journal.now.maintenance, task);
       // Off by itself, or the owner's own maintenance: not the runner's to switch.
       if (!facts || (!held && (facts.maintenance || facts.minServices < 1))) return;
+      // Asked before it is noted: what cannot be switched on could never be switched off again.
+      if (taskOnConsole(task) === null) {
+        throw new HostError(
+          "REFUSED",
+          "CloudNet starts this service by itself, and its game mode has a name CloudNet's console does not take: it cannot be kept from that, so nothing was restored",
+        );
+      }
       await journal.change((j) => {
         j.maintenance[task] = [...new Set([...(held ? j.maintenance[task] : []), service])];
       });
@@ -57,6 +65,26 @@ export class Maintenance {
           else delete j.maintenance[task];
         });
       }
+    });
+  }
+
+  /** Gives up on it for `service`; what stays in maintenance for good by that, or null. */
+  forget(service: string): Promise<string | null> {
+    return this.inTurn(async () => {
+      const { journal } = this.d;
+      let stays: string | null = null;
+      await journal.change((j) => {
+        for (const [task, services] of Object.entries(j.maintenance)) {
+          if (!services.includes(service)) continue;
+          const left = services.filter((one) => one !== service);
+          if (left.length) j.maintenance[task] = left;
+          else {
+            delete j.maintenance[task];
+            stays = task;
+          }
+        }
+      });
+      return stays;
     });
   }
 }

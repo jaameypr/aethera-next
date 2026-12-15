@@ -1361,6 +1361,73 @@ export async function removeInside(root: string, segments: readonly string[]): P
   }
 }
 
+/** A folder that is filled as fast as it is emptied is given up on. */
+const CLEAR_MAX_MS = 30 * 60_000;
+
+/**
+ * Removes what `segments` name in `root`, a folder nobody needs any more,
+ * also where removeInside cannot: nested deeper than folders are held open
+ * here, or made without the right to change it. What is in a folder below
+ * comes up into it, so no more than three are open at once, and each folder
+ * gets its owner's rights back first. Links go as the links they are.
+ *
+ * The rights are set by name, and a name may be pointed elsewhere in that
+ * moment. So this is only for a process that has no more rights than whoever
+ * writes in the folder has (CloudNet's files helper, which runs as the
+ * plugins do), never for the servers' host.
+ */
+export async function clearInside(root: string, segments: readonly string[]): Promise<void> {
+  const { parent, name } = split(segments);
+  const around = await enterFolder(root, parent);
+  if (!around) return;
+  const until = Date.now() + CLEAR_MAX_MS;
+  const enter = ANCHORED ? enterAnchored : enterNamed;
+  /** Removes `entry`, or opens it where it is a folder. */
+  async function unlinkedOrOpened(folder: Folder, entry: string): Promise<Folder | null> {
+    if (await unlinkName(folder.at(entry))) return null;
+    await chmod(folder.at(entry), 0o700).catch((err: unknown) => {
+      if (!isMissing(err)) throw err;
+    });
+    return enter(folder, entry, {});
+  }
+  try {
+    const top = await unlinkedOrOpened(around, name);
+    if (!top) return;
+    try {
+      const own = randomBytes(6).toString("hex");
+      let moved = 0;
+      for (let names = await readdir(top.self); names.length; names = await readdir(top.self)) {
+        if (Date.now() > until) throw new Error("The folder is filled again while it is removed");
+        for (const entry of names) {
+          const child = await unlinkedOrOpened(top, entry);
+          if (!child) continue;
+          try {
+            for (const below of await readdir(child.self)) {
+              const folder = await unlinkedOrOpened(child, below);
+              if (!folder) continue;
+              await folder.close();
+              await rename(child.at(below), top.at(`.${own}-${moved++}`));
+            }
+          } finally {
+            await child.close();
+          }
+          // Filled again in between: its turn comes again.
+          await rmdir(top.at(entry)).catch((err: unknown) => {
+            if (!isMissing(err) && codeOf(err) !== "ENOTEMPTY" && codeOf(err) !== "EEXIST") throw err;
+          });
+        }
+      }
+    } finally {
+      await top.close();
+    }
+    await rmdir(around.at(name)).catch((err: unknown) => {
+      if (!isMissing(err)) throw err;
+    });
+  } finally {
+    await around.close();
+  }
+}
+
 /**
  * Gives what `from` names in `root` the name `to`, creating the folders on
  * the way to it (each given to `options.owner`, as WriteOptions says). A

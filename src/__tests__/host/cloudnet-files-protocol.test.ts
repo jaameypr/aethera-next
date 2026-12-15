@@ -108,6 +108,7 @@ describe("the files helper's request", () => {
       { op: "swap", service: SERVICE, backup: "../x" },
       { op: "exec", service: SERVICE, path: "a" },
       { op: "list", service: SERVICE, path: "", root: "/" },
+      { op: "clear", service: SERVICE },
       { op: "unpack", service: SERVICE, backup: ID, limits: { entries: -1, bytes: 1 } },
     ]) {
       expect(() => parseFilesRequest(JSON.stringify(bad)), JSON.stringify(bad)).toThrow();
@@ -132,9 +133,14 @@ describe("what a node answers", () => {
     expect(() => parseBackupKept({ ...kept, backup: "x" })).toThrow();
     expect(() => parseBackupKept({ ...kept, saved: "yes" })).toThrow();
     expect(() => parseBackupKept({ ...kept, sha256: "A".repeat(64) })).toThrow();
-    const list = { backups: [kept], running: [{ backup: ID, service: SERVICE, work: "restore" }] };
+    const left = { backup: ID, service: SERVICE, start: true, maintenance: "Survival" };
+    const list = { backups: [kept], running: [{ backup: ID, service: SERVICE, work: "restore" }], left: [left] };
     expect(parseBackupList(list)).toEqual(list);
     expect(() => parseBackupList({ ...list, running: [{ backup: ID, service: SERVICE, work: "delete" }] })).toThrow();
+    for (const bad of [{ ...left, service: "../x" }, { ...left, maintenance: "x".repeat(200) }, { ...left, start: 1 }, { ...left, more: 1 }]) {
+      expect(() => parseBackupList({ ...list, left: [bad] }), JSON.stringify(bad).slice(0, 80)).toThrow();
+    }
+    expect(() => parseBackupList({ ...list, left: Array(65).fill(left) })).toThrow();
   });
 });
 
