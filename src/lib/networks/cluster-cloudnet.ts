@@ -44,6 +44,8 @@ export interface SeenNode {
   self: boolean;
   /** Connected to the one that says so, and ready, as far as that one noticed (clusterLiveAt). */
   ready: boolean;
+  /** It calls it ready, but has heard nothing new of it (silentSince). */
+  silent?: boolean;
   /** The one that says so takes it for the cluster's head. */
   head: boolean;
   draining: boolean;
@@ -129,7 +131,7 @@ export async function clusterLiveAt(nodeId: string): Promise<SeenNode[]> {
     now = await clusterSeenBy(nodeId);
   }
   const old = new Set(silent());
-  return now.map((one) => (old.has(one) ? { ...one, ready: false } : one));
+  return now.map((one) => (old.has(one) ? { ...one, ready: false, silent: true } : one));
 }
 
 /** When the CloudNet on `nodeId` was started, and where it listens for the other nodes. */

@@ -106,9 +106,24 @@ export class FakeVms {
 
   isOnline = (id: string): boolean => this.vms.get(id)?.online ?? false;
 
-  /** Nothing goes through between the two any more, and neither was told. `unheard` had only connected, and said nothing of itself yet. */
-  cut(a: Vm, b: Vm, unheard?: Vm): void {
-    this.cuts.push({ ends: [a, b], at: seconds, unheard });
+  /**
+   * Nothing goes through between `a` and the others any more, and none was told. `unheard` had only connected, and said
+   * nothing of itself yet. That was some seconds ago: by now each waits for the one it lost, and says nothing to anyone.
+   */
+  cut(a: Vm, others: Vm[], unheard?: Vm): void {
+    for (const b of others) this.cuts.push({ ends: [a, b], at: seconds, unheard });
+    seconds += 20;
+  }
+
+  /** When the node last wrote something of itself: now, unless it waits for one that it was cut off from. */
+  private wroteAt(vm: Vm): number {
+    return Math.min(seconds, ...this.cuts.filter(({ ends }) => ends.includes(vm)).map(({ at }) => at + 8));
+  }
+
+  /** The last of it that another one has: what it writes while it waits goes to nobody. */
+  private heardAt(by: Vm, of: Vm): number {
+    const wrote = this.wroteAt(of);
+    return by === of ? wrote : (this.cutAt(by, of) ?? (wrote < seconds ? wrote - 1 : wrote));
   }
 
   /** The line is back. CloudNet has noticed the cut by then: the two do not see each other, and stay that way. */
@@ -277,7 +292,7 @@ export class FakeVms {
       const said = (uniqueId: string, host: string) => ({ uniqueId, listeners: [{ host, port: 1410 }], properties: {} });
       seconds += 1;
       const snapshot = (o: Vm & { run: Run }) => ({
-        creationTime: 1_800_000_000_000 + o.clock + (this.cutAt(vm, o) ?? seconds) * 1000,
+        creationTime: 1_800_000_000_000 + o.clock + this.heardAt(vm, o) * 1000,
         startupMillis: o.run.startedAt + o.clock,
         drain: o.run.drain,
       });

@@ -18,6 +18,25 @@ export interface Told {
   seen: SeenNode[] | null;
 }
 
+/** How far behind a node's last word another one's copy of it may be: they come every second, to one node after the other. */
+const LAST_WORD_MS = 1_500;
+
+/**
+ * The same, with those that have each other though they went silent. When a
+ * node is cut off without a word, CloudNet soon waits for it on each of the
+ * others, and has no word for anyone meanwhile: until the kernel gives that
+ * connection up, none of them hears anything new. But they have what the
+ * others said last, up to its end, and the one that is cut off has not.
+ */
+export function caughtUp(told: readonly Told[]): Told[] {
+  const own = new Map(told.flatMap(({ seen }) => (seen ?? []).flatMap((one) => (one.self ? [[one.cloudnetId, one.snapshotAt] as const] : []))));
+  const hasAll = ({ cloudnetId, snapshotAt }: SeenNode) => {
+    const last = own.get(cloudnetId) ?? null;
+    return last !== null && snapshotAt !== null && last - snapshotAt <= LAST_WORD_MS;
+  };
+  return told.map((by) => ({ ...by, seen: by.seen && by.seen.map((one) => (one.silent && hasAll(one) ? { ...one, ready: true, silent: false } : one)) }));
+}
+
 /** When the node's CloudNet started, by its own clock, as CloudNet itself compares it. */
 function startOf(told: Told): number {
   return told.seen?.find((one) => one.cloudnetId === told.cloudnetId)?.startedAt ?? Number.MAX_SAFE_INTEGER;
