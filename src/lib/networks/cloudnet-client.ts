@@ -22,7 +22,11 @@ const REASON_MAX = 200;
 
 /** CloudNet answered with an error, or with something this panel does not read. */
 export class CloudnetAnswerError extends HttpError {
-  constructor(message: string) {
+  constructor(
+    message: string,
+    /** The error it answered with: its status, and its own words as plain text ("" for none). None for an answer the panel does not read. */
+    readonly answered?: { status: number; said: string },
+  ) {
     super(502, message, "CLOUDNET_ANSWER");
     this.name = "CloudnetAnswerError";
   }
@@ -45,9 +49,9 @@ function field(value: unknown, name: string): unknown {
 export function readJson(answer: RestAnswer): unknown {
   const body = parsed(answer.body);
   if (answer.status < 200 || answer.status > 299) {
-    const said = [field(body, "title"), field(body, "detail")].find((v) => typeof v === "string" && v.trim() !== "");
-    const reason = sanitizeConsoleLine(said).trim().slice(0, REASON_MAX);
-    throw new CloudnetAnswerError(`CloudNet answered ${answer.status}${reason ? `: ${reason}` : ""}`);
+    const text = [field(body, "title"), field(body, "detail")].find((v) => typeof v === "string" && v.trim() !== "");
+    const said = sanitizeConsoleLine(text).trim().slice(0, REASON_MAX);
+    throw new CloudnetAnswerError(`CloudNet answered ${answer.status}${said ? `: ${said}` : ""}`, { status: answer.status, said });
   }
   if (body === undefined) throw new CloudnetAnswerError("CloudNet answered with something that is not JSON");
   return body;

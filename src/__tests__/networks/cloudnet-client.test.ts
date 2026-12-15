@@ -165,6 +165,8 @@ describe("a command", () => {
     const thrown = await failure(client.cloudnetCommand("n1", "tasks list"));
     expect(thrown).toMatchObject({ statusCode: 502, code: "CLOUDNET_ANSWER" });
     expect(thrown.message).toContain("boom");
+    // Its status and its own words on their own as well, for a page that says the rest in the user's language.
+    expect((thrown as { answered?: unknown }).answered).toEqual({ status: expect.any(Number), said: "boom" });
   });
 
   it("says that the runner is too old when it does not take the path, for a command and for the log", async () => {

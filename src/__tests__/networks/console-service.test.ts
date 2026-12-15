@@ -117,6 +117,7 @@ describe("a command", () => {
     expect(cloudnet.command.mock.calls[0][1]).toBe(" <img src=x onerror=alert(1)> ");
     expect((await entries())[0].details.command).toBe(" <img src=x onerror=alert(1)> ");
     if (answer.kind !== "lines") throw new Error("no lines");
+    expect(answer.cut).toBe(true);
     expect(answer.lines).toHaveLength(512);
     for (const line of answer.lines) expect(line).toHaveLength(4096);
   });
@@ -208,6 +209,60 @@ describe("one command at a time", () => {
     const both = await Promise.allSettled([run("tasks list"), run("service list")]);
     expect(both.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
     expect(cloudnet.command).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("how many commands", () => {
+  const limited = { statusCode: 429, code: "COMMAND_LIMIT" };
+
+  it("are taken in a minute: past that they are refused without an entry, whatever they are", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      expect(service.CONSOLE_COMMANDS_PER_MINUTE).toBe(60);
+      for (let i = 0; i < 20; i++) {
+        await run("tasks list");
+        await failure(run("rest user x"));
+        await run("tasks setup");
+      }
+      expect(await entries()).toHaveLength(60);
+      for (const command of ["tasks list", "rest user x", "a\nb", "tasks setup"]) {
+        expect(await failure(run(command))).toMatchObject(limited);
+      }
+      expect(await entries()).toHaveLength(60);
+      expect(cloudnet.command).toHaveBeenCalledTimes(20);
+      // Another user of the network has a count of their own.
+      const owner = (await resolveNetworkAccess(f.key, f.users.owner))!;
+      expect(await run("tasks list", owner, f.users.owner)).toMatchObject({ kind: "lines" });
+      vi.setSystemTime(Date.now() + 60_000);
+      expect(await run("tasks list")).toMatchObject({ kind: "lines" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("are refused beside a running one: one entry says so, however many there are", async () => {
+    let finish!: (lines: string[]) => void;
+    const held = new Promise<string[]>((resolve) => (finish = resolve));
+    const holding: Send = async (_n, _c, beforeSend) => {
+      await beforeSend?.();
+      return held;
+    };
+    cloudnet.command.mockImplementationOnce(holding);
+    const first = run("tasks list");
+    await vi.waitFor(() => expect(cloudnet.command).toHaveBeenCalledTimes(1));
+    const others = await Promise.all(Array.from({ length: 10 }, (_, i) => failure(run(`busy ${i}`))));
+    for (const other of others) expect(other).toMatchObject({ statusCode: 409, code: "COMMAND_BUSY" });
+    expect((await entries()).map((e) => e.details.reason)).toEqual([undefined, "busy"]);
+    finish(["done"]);
+    await first;
+
+    // The next running command has one of its own.
+    cloudnet.command.mockImplementationOnce(() => new Promise(() => {}));
+    void run("tasks list");
+    await vi.waitFor(() => expect(cloudnet.command).toHaveBeenCalledTimes(2));
+    await failure(run("busy again"));
+    await failure(run("busy again"));
+    expect((await entries()).map((e) => e.details.reason)).toEqual([undefined, "busy", undefined, "busy"]);
   });
 });
 

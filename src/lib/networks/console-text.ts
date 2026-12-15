@@ -20,6 +20,19 @@ const CONTROL_SEQUENCE = /(?:\u001b\[|\u009b)[0-?]*[ -/]*[@-~]/g;
 /** Everything that is not a visible character, but for a tab; line and paragraph separators too. */
 const INVISIBLE = /(?!\t)[\p{C}\p{Zl}\p{Zp}]/gu;
 
+/** A line as plain text, however long. */
+function plainLine(line: unknown): string {
+  if (typeof line !== "string") return "";
+  return line.replace(STRING_SEQUENCE, "").replace(CONTROL_SEQUENCE, "").replace(INVISIBLE, "");
+}
+
+/** Its first CONSOLE_LINE_MAX characters, the last of them an ellipsis when there are more. */
+function shortened(plain: string): string {
+  if (plain.length <= CONSOLE_LINE_MAX) return plain;
+  // No half of a surrogate pair before the ellipsis.
+  return `${plain.slice(0, CONSOLE_LINE_MAX - 1).replace(/[\ud800-\udbff]$/, "")}…`;
+}
+
 /**
  * A console line as plain text: without escape sequences (colours, titles,
  * links) and without control, format and other invisible characters except a
@@ -29,11 +42,20 @@ const INVISIBLE = /(?!\t)[\p{C}\p{Zl}\p{Zp}]/gu;
  * the page renders it as such.
  */
 export function sanitizeConsoleLine(line: unknown): string {
-  if (typeof line !== "string") return "";
-  const plain = line.replace(STRING_SEQUENCE, "").replace(CONTROL_SEQUENCE, "").replace(INVISIBLE, "");
-  if (plain.length <= CONSOLE_LINE_MAX) return plain;
-  // No half of a surrogate pair before the ellipsis.
-  return `${plain.slice(0, CONSOLE_LINE_MAX - 1).replace(/[\ud800-\udbff]$/, "")}…`;
+  return shortened(plainLine(line));
+}
+
+/**
+ * The lines CloudNet answered a command with, as they are shown: the first
+ * CONSOLE_LINES_MAX, each as sanitizeConsoleLine makes it. `cut` when that
+ * left anything out, so the page can say so.
+ */
+export function consoleAnswer(lines: readonly unknown[]): { lines: string[]; cut: boolean } {
+  const plain = lines.slice(0, CONSOLE_LINES_MAX).map(plainLine);
+  return {
+    lines: plain.map(shortened),
+    cut: lines.length > CONSOLE_LINES_MAX || plain.some((line) => line.length > CONSOLE_LINE_MAX),
+  };
 }
 
 /**
