@@ -192,7 +192,7 @@ describe("a network's cluster in the Nodes tab", () => {
     cluster.nodes = [place(A, "vm-a"), place(B, "vm-b"), place("65f0000000000000000000c3", "vm-c", { link: "alone", canConnect: true })];
     await show();
     fireEvent.click(await screen.findByRole("button", { name: "Connect vm-c" }));
-    expect(within(await screen.findByRole("dialog")).getByText(/CloudNet restarts on vm-c, and every service on it stops\. The other nodes run on/)).toBeTruthy();
+    expect(within(await screen.findByRole("dialog")).getByText(/CloudNet restarts on vm-c, and every service on it stops\. The other nodes keep running/)).toBeTruthy();
   });
 
   it("shows the steps of a change under way, and lets nothing else begin", async () => {
@@ -326,6 +326,7 @@ describe("a network's cluster in the Nodes tab", () => {
     expect((dialog.getByLabelText("UDP port") as HTMLInputElement).value).toBe("443");
     fireEvent.change(dialog.getByLabelText("UDP port"), { target: { value: "70000" } });
     expect((dialog.getByRole("button", { name: "Save" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(dialog.getByText("A port from 1 to 65535.")).toBeTruthy();
     fireEvent.change(dialog.getByLabelText("UDP port"), { target: { value: "51821" } });
     fireEvent.change(dialog.getByLabelText("IP address"), { target: { value: " 198.51.100.2 " } });
     answers[`PUT ${API}/nodes/${B}/endpoint`] = { status: 200, body: { told: false } };
@@ -356,8 +357,8 @@ describe("a network's cluster in the Nodes tab", () => {
     ];
     await show();
     expect(await screen.findByText("vm-c was away and may still let vm-b in. It is told as soon as it is back.")).toBeTruthy();
-    expect(screen.getByText(/^<b>d<\/b> has not confirmed yet that it lets vm-b in no more/)).toBeTruthy();
-    expect(screen.getByText(/These nodes were revoked: vm-b\. The network's other nodes let them in no more/)).toBeTruthy();
+    expect(screen.getByText(/^<b>d<\/b> has not confirmed yet that it no longer lets vm-b in/)).toBeTruthy();
+    expect(screen.getByText(/These nodes were revoked: vm-b\. The network's other nodes no longer let them in/)).toBeTruthy();
   });
 
   it("says that the cluster came apart, and has the button at the side that restarts", async () => {

@@ -243,13 +243,13 @@ export function cloudnetRunnerBinary(
     : ["scripts/build-cloudnet-runner.mjs", "--out", dist, "--version", runnerVersion];
   const bundle = spawnSync(process.execPath, build, { cwd: REPO, encoding: "utf-8" });
   if (bundle.status !== 0) throw new Error(`The CloudNet runner's bundle failed: ${bundle.stdout}${bundle.stderr}`);
-  const nodeImage = /^FROM (node:\S+)/m.exec(readFileSync(path.join(REPO, "Dockerfile.runner"), "utf-8"))?.[1];
-  if (!nodeImage) throw new Error("Dockerfile.runner pins no Node image");
+  const nodeImage = pinnedNodeImage();
   log(`Making it a single executable with ${nodeImage}...`);
-  docker(["rm", "-f", "nodes-test-cn-sea"]);
+  // A name for each process: runs beside each other build at the same time.
+  const name = `nodes-test-cn-sea-${process.pid}`;
   must(
     docker(
-      ["run", "--rm", "--name", "nodes-test-cn-sea", "-v", `${REPO}:/w`, "-w", "/w", nodeImage, "node", "--build-sea", `${dist}/sea-config.json`],
+      ["run", "--rm", "--name", name, "-v", `${REPO}:/w`, "-w", "/w", nodeImage, "node", "--build-sea", `${dist}/sea-config.json`],
       { timeoutMs: 600_000 },
     ),
     "the single executable",
@@ -257,6 +257,22 @@ export function cloudnetRunnerBinary(
   const binary = path.join(out, "aethera-runner");
   if (!existsSync(binary)) throw new Error(`No single executable at ${binary}`);
   return binary;
+}
+
+/** The Node image Dockerfile.runner pins. */
+function pinnedNodeImage(): string {
+  const image = /^FROM (node:\S+)/m.exec(readFileSync(path.join(REPO, "Dockerfile.runner"), "utf-8"))?.[1];
+  if (!image) throw new Error("Dockerfile.runner pins no Node image");
+  return image;
+}
+
+/** The image of a player (player-bot.cjs, offline mode), built when there is none yet. */
+export function playerBotImage(): string {
+  const tag = "nodes-test-player-bot";
+  if (docker(["image", "inspect", tag]).status === 0) return tag;
+  const dockerfile = [`FROM ${pinnedNodeImage()}`, "WORKDIR /bot", "RUN npm i --silent --no-audit --no-fund mineflayer@4.39.1"].join("\n");
+  must(docker(["build", "-q", "-t", tag, "-"], { input: dockerfile, timeoutMs: 600_000 }), `build ${tag}`);
+  return tag;
 }
 
 /** Builds the runner image from this checkout in node1 and pushes it to the registry. */
@@ -287,15 +303,18 @@ export function upRegistry(): void {
   registry();
 }
 
-/** Brings up whatever of the harness is missing. */
-export function up(log: (line: string) => void = console.log): Harness {
+/**
+ * Brings up whatever of the harness is missing. `node1: "as it is"` for a run
+ * that only takes its certificates: another one beside it may use the node.
+ */
+export function up(log: (line: string) => void = console.log, o: { node1?: "fresh" | "as it is" } = {}): Harness {
   network();
   registry();
   node1(log);
   const { ip, listenHost } = hostAddress();
   tls(ip, log);
   if (exec(NODE1.name, "test -s /harness/runner-image").status !== 0) buildRunnerImage(log);
-  resetNode1();
+  if (o.node1 !== "as it is") resetNode1();
   return info(listenHost, ip);
 }
 
@@ -457,6 +476,11 @@ export function down(log: (line: string) => void = console.log): void {
     "nodes-test-cn-loop",
     "nodes-test-cn-spike",
     "nodes-test-cn-spike-jammy",
+    // The network that runs, and its player.
+    "nodes-test-live",
+    "nodes-test-live-bot",
+    // A build of the runner that was cut short.
+    ...docker(["ps", "-a", "--filter", "name=^nodes-test-cn-sea-", "--format", "{{.Names}}"]).out.split("\n").filter(Boolean),
     "nodes-test-cn-sea",
     ...PANEL_HOSTS.map((m) => m.name),
     PANEL_HOSTS_REMOTE.name,

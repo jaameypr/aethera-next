@@ -212,8 +212,8 @@ export function NodeEndpointDialog({ networkKey, node, onClose, onChanged }: Dia
               aria-describedby="cluster-endpoint-port-hint"
               onChange={(e) => setPort(e.target.value)}
             />
-            <p id="cluster-endpoint-port-hint" className="text-xs text-muted-foreground">
-              {t("networkCluster.endpoint.portHint")}
+            <p id="cluster-endpoint-port-hint" className={cn("text-xs", portOk ? "text-muted-foreground" : "text-destructive")}>
+              {t(portOk ? "networkCluster.endpoint.portHint" : "networkCluster.endpoint.portRule")}
             </p>
           </div>
           <Failure text={error} />

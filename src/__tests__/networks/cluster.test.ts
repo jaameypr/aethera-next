@@ -1363,6 +1363,17 @@ describe("the network's state", () => {
     expect(lines(await look())).toEqual({ ab: "connected", ac: "connected", bc: "connected" });
   });
 
+  it("does not take a node for heard from that connected and then never said a word", async () => {
+    const [a, b] = await cluster("vm-a", "vm-b");
+    await read();
+    world.now.cut(a, b, b);
+    await look();
+    const state = await look();
+    expect(alive(state)).toEqual([["vm-a", true], ["vm-b", false]]);
+    expect(lines(state)).toEqual({ ab: "apart" });
+    expect((await cloudnet.clusterLiveAt(a.id)).map((one) => [one.cloudnetId, one.ready])).toEqual([[a.ownName, true], [b.ownName, false]]);
+  });
+
   it("is told by the one of two that started first, whichever was asked", async () => {
     const [a, b] = await cluster("vm-a", "vm-b");
     await read();

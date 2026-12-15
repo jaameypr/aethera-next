@@ -251,7 +251,7 @@ describe("an opened template", () => {
     show();
     await openLobby();
     expect(await screen.findByText("server.properties")).toBeTruthy();
-    expect(screen.getByText(/^2 files have names/)).toBeTruthy();
+    expect(screen.getByText(/names the panel cannot open: 2\./)).toBeTruthy();
   });
 
   it("is read again on demand: it may change under the page", async () => {
@@ -302,7 +302,7 @@ describe("a zip on its way", () => {
     expect([bar(), screen.getByTitle("base.zip").textContent]).toEqual(["75", expect.stringContaining("75 %")]);
 
     await act(async () => end({ result: { files: 3 } }));
-    expect(toast.success).toHaveBeenCalledWith("base.zip was unpacked: 3 files");
+    expect(toast.success).toHaveBeenCalledWith("base.zip was unpacked. Files: 3");
     expect(screen.getByTestId("template-behind")).toBeTruthy();
   });
 
@@ -323,7 +323,7 @@ describe("a zip on its way", () => {
     expect(said).toContain("The disk is full");
     await act(async () => options.action.onClick({ preventDefault() {} }));
     expect(vi.mocked(upload.as!).mock.calls[1].slice(1, 4)).toEqual([file, "template-zip", { name: "base.zip" }]);
-    expect(toast.success).toHaveBeenCalledWith("base.zip was unpacked: 3 files");
+    expect(toast.success).toHaveBeenCalledWith("base.zip was unpacked. Files: 3");
   });
 });
 

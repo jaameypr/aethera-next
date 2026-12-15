@@ -441,19 +441,20 @@ function sizeOf(value: unknown): number {
 }
 
 async function recordFailure(jobId: string, type: AsyncJobType, message: string): Promise<void> {
-  await AsyncJobModel.findOneAndUpdate(
-    { _id: jobId, status: { $in: ["pending", "running"] } },
-    { status: "error", message, error: message },
-  );
-
   // The backup a create job was making will not be finished by anyone: it
-  // must not keep the server's one slot for a running backup.
+  // must not keep the server's one slot for a running backup. Before the job:
+  // a page that follows it reads the backups once it has ended.
   if (type === "backup:create") {
     await BackupModel.updateOne(
       { jobId, status: { $in: ["pending", "in_progress"] } },
       { status: "failed", errorMessage: message },
     );
   }
+
+  await AsyncJobModel.findOneAndUpdate(
+    { _id: jobId, status: { $in: ["pending", "running"] } },
+    { status: "error", message, error: message },
+  );
 }
 
 /**

@@ -86,14 +86,16 @@ export const lastWordsOf = (seen: readonly SeenNode[]): LastWords => new Map(see
 
 /**
  * Those of `now` that wrote nothing since `before`. Where the line between
- * two is cut without a word, both go on calling the other READY for minutes.
+ * two is cut without a word, both go on calling the other READY until the
+ * kernel gives their connection up, which takes it up to a quarter of an hour.
  * Each node sends the others a new snapshot of itself every second, so one
- * that stays the same between two looks is an old one. Only that it moves
- * counts, as the clocks of two machines may differ. How much time there has
- * to be between the looks: LIVE.
+ * that stays the same between two looks is an old one, and one that has none
+ * at both was cut off right after it connected. Only that it moves counts, as
+ * the clocks of two machines may differ. How much time there has to be
+ * between the looks: LIVE.
  */
 export function silentSince(before: LastWords, now: readonly SeenNode[]): SeenNode[] {
-  return now.filter((one) => one.ready && !one.self && one.snapshotAt !== null && one.snapshotAt === before.get(one.cloudnetId));
+  return now.filter((one) => one.ready && !one.self && one.snapshotAt === before.get(one.cloudnetId));
 }
 
 /**

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
@@ -45,6 +45,11 @@ import { nodeMaker } from "./maker";
 // kernel with WireGuard. Likely two hours, and 6 GB of memory.
 //
 //   NODES_TEST_CLOUDNET=1 npx vitest run src/__tests__/nodes/cloudnet-cluster.docker.test.ts
+
+// As next.config.ts puts it into a build: no CloudNet is updated while the panel does not know its own version.
+await vi.hoisted(async () => {
+  process.env.NEXT_PUBLIC_APP_VERSION = (await import("./harness/harness")).version();
+});
 
 const ENABLED = process.env.NODES_TEST_CLOUDNET === "1";
 const A = { name: "nodes-test-cl-a", image: DEBIAN_IMAGE, ip: "172.31.250.41" };
@@ -196,7 +201,9 @@ describe.skipIf(!ENABLED)("the nodes of one network, and one of another", () => 
       ],
     });
     await panel.start();
+    await updates.watchCloudnetUpdates();
     const { createNetwork } = await import("@/lib/networks/network.service");
+    await nodeMaker(admin);
     net = await createNetwork("Cluster", "cluster", admin);
     other = await createNetwork("Other", "other", admin);
   }, 30 * MINUTE);
@@ -222,22 +229,28 @@ describe.skipIf(!ENABLED)("the nodes of one network, and one of another", () => 
     });
   });
 
-  /** A fresh machine, installed with the panel's command into the network. */
-  async function install(m: typeof A, networkId: string): Promise<void> {
-    machine(m.name, m.image, m.ip, { systemd: true, packages: ["openssh-server", "iproute2", "procps"] });
-    ok(exec(m.name, "for unit in ssh.socket ssh.service; do if systemctl is-enabled --quiet $unit; then systemctl start $unit; fi; done"), "start SSH");
+  /** The node as it is added, before its machine is there: its install command. */
+  async function add(m: typeof A, networkId: string): Promise<string> {
     const added = await nodes.addNode(m.name.slice(-4), await nodeMaker(admin), { role: "cloudnet", network: { id: networkId } });
     ids[m.name] = added.nodeId;
-    const command = `${setup.cloudnetInstallCommand(harness.panelUrl, added.token, 25565)} --ca-cert ${CA_FILE} --accept-eula`;
-    ok(await execAsync(m.name, command, { timeoutMs: 20 * MINUTE }), `install ${m.name}`);
-    await until(`${m.name} online`, async () => (await nodes.listNodes()).find((n) => n.id === added.nodeId)?.online === true, 2 * MINUTE);
+    return `${setup.cloudnetInstallCommand(harness.panelUrl, added.token, 25565)} --ca-cert ${CA_FILE} --accept-eula`;
+  }
+
+  /** A fresh machine, installed with the panel's command into the network. */
+  async function install(m: typeof A, networkId: string, command?: string): Promise<void> {
+    machine(m.name, m.image, m.ip, { systemd: true, packages: ["openssh-server", "iproute2", "procps"] });
+    ok(exec(m.name, "for unit in ssh.socket ssh.service; do if systemctl is-enabled --quiet $unit; then systemctl start $unit; fi; done"), "start SSH");
+    ok(await execAsync(m.name, command ?? (await add(m, networkId)), { timeoutMs: 20 * MINUTE }), `install ${m.name}`);
+    await until(`${m.name} online`, async () => (await nodes.listNodes()).find((n) => n.id === ids[m.name])?.online === true, 2 * MINUTE);
     // The harness's network hides the machines' addresses from the panel: set, as an admin behind a NAT would.
-    await view.setNodeEndpoint(networkId, added.nodeId, admin, { host: m.ip });
+    await view.setNodeEndpoint(networkId, ids[m.name], admin, { host: m.ip });
   }
 
   it("1: three machines install, two into one network", async () => {
-    await install(A, net.id);
-    await install(B, net.id);
+    // Both added before either says what it runs: the panel adds none beside an older CloudNet.
+    const commands = [await add(A, net.id), await add(B, net.id)];
+    await install(A, net.id, commands[0]);
+    await install(B, net.id, commands[1]);
     installsOld = false;
     await install(X, other.id);
     expect((await shown()).nodes.map((n) => n.link)).toEqual(["alone", "alone"]);
@@ -326,6 +339,8 @@ describe.skipIf(!ENABLED)("the nodes of one network, and one of another", () => 
     await typed(A.name, "tasks create Echo VELOCITY");
     for (const line of ["maxHeapMemory 128", `startPort ${SERVICE_PORT}`]) await typed(A.name, `tasks task Echo set ${line}`);
     await typed(A.name, "version installtemplate local:Echo/default velocity latest");
+    // Its console answers before the download is through.
+    await until("the template", () => exec(A.name, "ls /opt/cloudnet/local/templates/Echo/default/*.jar").status === 0, 10 * MINUTE);
     // What the Nodes tab says of templates: they are not copied by themselves.
     expect(exec(B.name, "test -e /opt/cloudnet/local/templates/Echo/default/velocity.jar").status).not.toBe(0);
     await typed(A.name, "cluster push templates local:Echo/default");
@@ -355,8 +370,8 @@ describe.skipIf(!ENABLED)("the nodes of one network, and one of another", () => 
     expect(at).toMatch(new RegExp(`${b.replaceAll(".", "\\.")}\\]?:${PAPER_PORT} `));
     expect(at.trim().split("\n")).toHaveLength(1);
     expect((await shown()).reach).toEqual([]);
-    // Over the tunnel there is CloudNet and its services, and nothing else of the machine.
-    for (const port of [22, 2812, 51820]) {
+    // Over the tunnel there is CloudNet and its services, and else only what is open to everyone (SSH, the proxy).
+    for (const port of [2812, 51820]) {
       expect(await gets(A.name, b, port), `${port}`).toBe(false);
       expect(await gets(B.name, a, port), `${port}`).toBe(false);
     }
@@ -374,7 +389,7 @@ describe.skipIf(!ENABLED)("the nodes of one network, and one of another", () => 
     const range = (await NetworkModel.findById(net.id).lean())!.cluster!.range!;
     for (const m of [A, B]) {
       const own = await address(m.name);
-      for (const port of [1410, SERVICE_PORT, PAPER_PORT, 22]) {
+      for (const port of [1410, 2812, SERVICE_PORT, PAPER_PORT]) {
         expect(await gets(X.name, own, port), `X to ${own}:${port}`).toBe(false);
         // Also when it sends what is for the range to the machine itself, as a neighbour on one wire can.
         ok(exec(X.name, `ip route replace ${range} via ${m.ip}`), "ip route");
@@ -400,26 +415,30 @@ describe.skipIf(!ENABLED)("the nodes of one network, and one of another", () => 
     for (const m of [A, B]) expect(ok(exec(m.name, "ss -Hltn | grep ':1410 '"), "ss")).toContain(await address(m.name));
   }, 20 * MINUTE);
 
-  it("7: after the line between them was cut they stay apart, the tab says so, and connecting heals it", async () => {
+  it("7: after the line between them was cut they stay apart, the tab says so, and connecting heals it", async ({ onTestFinished }) => {
     expect(await shown()).toMatchObject({ split: null, leftover: [] });
     // Nothing is refused, so neither side hears of it: as a line that fails.
-    const cut = (how: "-I" | "-D") =>
-      ok(exec(B.name, `iptables ${how} INPUT -i aethera0 -j DROP && iptables ${how} OUTPUT -o aethera0 -j DROP`), "iptables");
+    const cut = (how: "-I" | "-D") => exec(B.name, `iptables ${how} INPUT -i aethera0 -j DROP && iptables ${how} OUTPUT -o aethera0 -j DROP`);
+    // Whatever comes of it: the rows after this one need the line.
+    onTestFinished(() => void cut("-D"));
     const ready = async () =>
       Promise.all([A, B].map(async (m) => (await seen.clusterSeenBy(ids[m.name])).filter((one) => one.ready && !one.self).length));
     // What the overview says of the one that the other does not hear from.
     const heard = async () => (await states.getNetworkState(net.id)).nodes.every((n) => n.cloudnetAlive === true);
     await until("the state hears from both", heard, MINUTE);
-    cut("-I");
+    ok(cut("-I"), "iptables");
     const since = Date.now();
     await until("the tab says apart", async () => (await shown()).nodes.every((n) => n.link === "apart"), MINUTE);
     await until("the state says so of one", async () => !(await heard()), MINUTE);
     console.log(`--- apart after ${(Date.now() - since) / 1000} s, while CloudNet's own READY of the other is ${await ready()}`);
-    // Two minutes, and until each CloudNet has noticed: before that they would go on as if nothing had been.
-    await until("two minutes", () => Date.now() - since > 2 * MINUTE, 3 * MINUTE);
+    // Until each CloudNet has noticed: before that they go on as if nothing had been. That is when the kernel gives the
+    // connection up, after a quarter of an hour; here it does so within a minute.
+    const giveUpAfter = (tries: number) => [A, B].forEach((m) => ok(exec(m.name, `sysctl -w net.ipv4.tcp_retries2=${tries}`), "sysctl"));
+    giveUpAfter(6);
     await until("both CloudNets notice", async () => (await ready()).every((count) => count === 0), 5 * MINUTE);
     console.log(`--- both noticed after ${(Date.now() - since) / 1000} s`);
-    cut("-D");
+    giveUpAfter(15);
+    ok(cut("-D"), "iptables");
     await until("the line is back", async () => gets(A.name, await address(B.name), 1410), MINUTE);
     await new Promise((r) => setTimeout(r, MINUTE));
     const apart = await shown();

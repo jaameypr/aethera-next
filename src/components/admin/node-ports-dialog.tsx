@@ -306,7 +306,7 @@ export function NodePortsDialog({
               <Label htmlFor="node-port-proto">{t("admin.nodes.ports.proto")}</Label>
               <select
                 id="node-port-proto"
-                className="h-10 rounded-md border border-input bg-card px-3 text-sm focus-visible:border-ring focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/25"
+                className="block h-10 rounded-md border border-input bg-card px-3 text-sm focus-visible:border-ring focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/25"
                 value={proto}
                 onChange={(e) => setProto(e.target.value === "udp" ? "udp" : "tcp")}
               >

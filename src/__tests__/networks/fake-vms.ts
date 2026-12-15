@@ -78,7 +78,7 @@ export class FakeVms {
   tasks: { name: string; staticServices: boolean; associatedNodes: string[] }[] = [];
   readonly rests: { node: string; method: string; path: string; body?: unknown }[] = [];
   /** The lines that are cut between two, with the second it happened. */
-  private readonly cuts: { ends: [Vm, Vm]; at: number }[] = [];
+  private readonly cuts: { ends: [Vm, Vm]; at: number; unheard?: Vm }[] = [];
 
   add(id: string, ownName: string): Vm {
     const vm: Vm = {
@@ -106,9 +106,9 @@ export class FakeVms {
 
   isOnline = (id: string): boolean => this.vms.get(id)?.online ?? false;
 
-  /** Nothing goes through between the two any more, and neither was told. */
-  cut(a: Vm, b: Vm): void {
-    this.cuts.push({ ends: [a, b], at: seconds });
+  /** Nothing goes through between the two any more, and neither was told. `unheard` had only connected, and said nothing of itself yet. */
+  cut(a: Vm, b: Vm, unheard?: Vm): void {
+    this.cuts.push({ ends: [a, b], at: seconds, unheard });
   }
 
   /** The line is back. CloudNet has noticed the cut by then: the two do not see each other, and stay that way. */
@@ -284,7 +284,7 @@ export class FakeVms {
       const head = cluster.reduce((first, o) => (o.run.startedAt < first.run.startedAt ? o : first));
       return json({
         nodes: [
-          ...cluster.map((o) => ({ node: said(o.run.id, o.run.listener), state: "READY", head: o === head, local: o === vm, nodeInfoSnapshot: snapshot(o) })),
+          ...cluster.map((o) => ({ node: said(o.run.id, o.run.listener), state: "READY", head: o === head, local: o === vm, nodeInfoSnapshot: o !== vm && this.cuts.some((c) => c.unheard === o && c.ends.includes(vm)) ? null : snapshot(o) })),
           ...away.map(([known, host]) => ({ node: said(known, host), state: "UNAVAILABLE", head: false, local: false, nodeInfoSnapshot: null })),
         ],
       });
