@@ -32,6 +32,13 @@ export const REGISTRY = { name: "nodes-test-registry", ip: "172.31.250.10", volu
 export const NODE1 = { name: "nodes-test-node1", ip: "172.31.250.21", volume: "nodes-test-node1-docker" };
 export const REGISTRY_ADDRESS = `${REGISTRY.ip}:5000`;
 export const PANEL_PORT = 8443;
+/** Stand-ins for the machine the panel runs on (panel-host.ts), each with a Docker of its own. */
+export const PANEL_HOSTS = [
+  { name: "nodes-test-cn-panel", image: "debian:12", ip: "172.31.250.33", volume: "nodes-test-cn-panel-docker" },
+  { name: "nodes-test-cn-panel-noble", image: "ubuntu:24.04", ip: "172.31.250.34", volume: "nodes-test-cn-panel-noble-docker" },
+] as const;
+/** Another machine on the stand-ins' network, for a moment: one that may set its own routes. */
+export const NEIGHBOUR = "nodes-test-cn-neighbour";
 /** Where the stand-ins keep what the harness gives them. */
 export const CA_FILE = "/harness/tls/ca.pem";
 
@@ -447,6 +454,8 @@ export function down(log: (line: string) => void = console.log): void {
     "nodes-test-cn-spike",
     "nodes-test-cn-spike-jammy",
     "nodes-test-cn-sea",
+    ...PANEL_HOSTS.map((m) => m.name),
+    NEIGHBOUR,
   ]) {
     if (exists("container", name)) {
       log(`Removing ${name}`);
@@ -464,6 +473,7 @@ export function down(log: (line: string) => void = console.log): void {
     "nodes-test-fw-debian-docker-containerd",
     "nodes-test-fw-ubuntu-docker",
     "nodes-test-fw-ubuntu-docker-containerd",
+    ...PANEL_HOSTS.flatMap((m) => [m.volume, `${m.volume}-containerd`]),
   ]) {
     if (exists("volume", volume)) docker(["volume", "rm", volume]);
   }
