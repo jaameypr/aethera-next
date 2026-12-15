@@ -10,8 +10,12 @@ import {
   SERVICES_MAX,
   TASKS_MAX,
 } from "@/lib/networks/cloudnet-parse";
+import recorded from "./fixtures/cloudnet-rc17.json";
 import { PLAYER_IP, playerUuid, saidNode, saidPlayer, saidService, saidTask, SECRET, serviceId, serviceUuid } from "./cloudnet-samples";
 
+// `recorded`: answers of a real CloudNet 4.0.0-RC17 with module-rest 0.5.1
+// (all but two of each process's threads and each node's modules cut).
+//
 // What CloudNet says is read tolerantly: a field that is missing or odd
 // costs that value and never the rest, counts and lengths are capped, texts
 // are plain, and nothing but the fields of the panel's own shape comes out.
@@ -31,6 +35,69 @@ function changed(service: Obj, path: string[], value: unknown): Obj {
   else at[path.at(-1)!] = value;
   return copy;
 }
+
+describe("what a real CloudNet said", () => {
+  // By <task>-<lifecycle>-<connected>-<Online>-<State>, in the order a service goes through them.
+  it.each([
+    ["Lobby-PREPARED-False-None-None", "starting"],
+    ["Lobby-RUNNING-False-None-None", "starting"],
+    ["Lobby-RUNNING-True-None-None", "starting"],
+    ["Lobby-RUNNING-True-True-LOBBY", "running"],
+    ["Lobby-RUNNING-True-True-WARTEN", "running"],
+    ["Lobby-RUNNING-True-True-INGAME", "inRound"],
+    ["Lobby-ingame", "inRound"],
+    ["Lobby-RUNNING-False-True-LOBBY", "starting"],
+    ["Proxy-PREPARED-False-None-None", "starting"],
+    ["Proxy-RUNNING-True-True-LOBBY", "running"],
+    ["Proxy-RUNNING-False-True-LOBBY", "starting"],
+    // Kept when it stops: made and not started, or stopped, with what it said last.
+    ["Survival-PREPARED-False-None-None", "stopped"],
+    ["Survival-PREPARED-False-True-LOBBY", "stopped"],
+    ["Survival-stopped", "stopped"],
+    ["Survival-PREPARED-True-None-None", "starting"],
+    ["Survival-RUNNING-False-None-None", "starting"],
+    ["Survival-RUNNING-False-True-LOBBY", "starting"],
+    ["Survival-RUNNING-True-None-None", "starting"],
+    ["Survival-RUNNING-True-True-LOBBY", "running"],
+  ] as const)("%s is %s", (sample, phase) => {
+    const service = one(recorded.services[sample]);
+    expect(service.phase).toBe(phase);
+    // What it said in its last run is not told as if it were now.
+    if (phase === "starting" || phase === "stopped") expect(service).toMatchObject({ players: null, maxPlayers: null, motd: null });
+  });
+
+  it.each([
+    ["Proxy-without-bridge", "running"],
+    ["Survival-without-bridge", "running"],
+    ["Lobby-RUNNING-False-None-None", "starting"],
+    ["Survival-PREPARED-False-None-None", "stopped"],
+  ] as const)("%s is %s without the Bridge module", (sample, phase) => {
+    expect(one(recorded.services[sample], false)).toMatchObject({ phase, players: null, cpuPercent: null, memory: null });
+  });
+
+  it("is a network of a proxy, a static and a rotating server, with a player on one of them", () => {
+    const services = parseServices(recorded.withPlayer, true)!;
+    expect(services.map((s) => [s.name, s.kind, s.static, s.phase, s.players, s.cloudnetNode])).toEqual([
+      ["Lobby-1", "server", false, "running", 1, "Node-X9FN"],
+      ["Proxy-1", "proxy", false, "running", 1, "Node-X9FN"],
+      ["Survival-1", "server", true, "running", 0, "Node-X9FN"],
+    ]);
+    expect(services[1]).toMatchObject({ motd: "A Velocity Server", maxPlayers: 500, port: 25565, cpuPercent: 0.2, memory: { usedBytes: 58_953_240, maxBytes: 134_217_728 } });
+    expect(parseTasks(recorded.tasks)).toEqual([
+      { name: "Lobby", kind: "server", static: false, minServices: expect.any(Number), maintenance: false, groups: ["Games", "Lobby"] },
+      { name: "Proxy", kind: "proxy", static: false, minServices: expect.any(Number), maintenance: false, groups: ["Proxy"] },
+      { name: "Survival", kind: "server", static: true, minServices: expect.any(Number), maintenance: false, groups: ["Survival"] },
+    ]);
+    expect(parseClusterNodes(recorded.cluster)).toEqual([{ cloudnetNode: "Node-X9FN", draining: false, self: true }]);
+    const read = parsePlayers(recorded.players)!;
+    expect(read.players).toEqual([
+      { uniqueId: "fd30f2e7-89a9-309a-abc1-6fbacd8e0513", name: "SpikeBot", proxy: "Proxy-1", server: "Lobby-1", onlineSince: 1_797_350_239_176 },
+    ]);
+    // The address the player came from.
+    expect(JSON.stringify(recorded.players)).toContain("172.31.240.30");
+    expect(JSON.stringify(read)).not.toContain("172.31.240.30");
+  });
+});
 
 describe("a service", () => {
   it("is read whole", () => {
@@ -128,6 +195,7 @@ describe("the phase of a service", () => {
 
   it("is not online by what it said before it was stopped and started again", () => {
     expect(phase({ lifeCycle: "RUNNING", connectedTime: -1, properties: says({}) })).toBe("starting");
+    expect(phase({ lifeCycle: "RUNNING", pid: -1, properties: says({}) })).toBe("starting");
   });
 
   it.each([
@@ -159,6 +227,8 @@ describe("the phase of a service", () => {
 
   it("is starting for one that is kept and has a process", () => {
     expect(phase({ ...prepared, isStatic: true, autoDeleteOnStop: false, pid: 77 })).toBe("starting");
+    // Connected: its process is there and has not said its id yet.
+    expect(phase({ ...prepared, connectedTime: 1_797_000_005_000, isStatic: true, autoDeleteOnStop: false, pid: -1 })).toBe("starting");
   });
 
   it("is starting for one that is not kept, static or not", () => {

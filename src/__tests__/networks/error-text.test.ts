@@ -8,6 +8,9 @@ import { KNOWN_NETWORK_CODES, networkErrorText } from "@/components/networks/err
 const CODES = [
   "NETWORK_HAS_NODE", "WAITING_OTHER_NETWORK", "NODE_ENROLLED", "NODE_BEING_ADDED", "WAITING_OTHER_ROLE",
   "NETWORK_KEY_TAKEN", "MEMBER_CHANGED", "NETWORK_CHANGED", "BAD_KEY", "BAD_NAME", "BAD_DESCRIPTION",
+  // Why a network's state cannot be read (#58).
+  "NO_NODE", "HOST_UNREACHABLE", "CLOUDNET_UNREACHABLE", "CLOUDNET_ANSWER", "REST_AUTH_FAILED", "RUNNER_TOO_OLD",
+  "TOO_LARGE", "TIMEOUT", "FAILED",
 ];
 
 describe("the text of a network refusal", () => {
@@ -18,7 +21,7 @@ describe("the text of a network refusal", () => {
       expect(text, code).not.toBe("generic");
       expect(text, code).not.toBe("English API text");
       expect(text, code).not.toContain(code);
-      expect(text, code).not.toMatch(/^networks\./);
+      expect(text, code).not.toMatch(/^network\w*\./);
     }
   });
 

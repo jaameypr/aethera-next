@@ -11,9 +11,10 @@
 
 /**
  * starting: prepared, or running but not yet online. running: online, players
- * may join. inRound: its State, Motd or Extra names a round that runs.
- * stopped: its lifecycle says so. Without CloudNet's Bridge module there is
- * no online and no round: a running service is `running`.
+ * may join. inRound: its State, Motd or Extra, as it last reported them,
+ * names a round that runs. stopped: CloudNet keeps it without a process (one
+ * it does not keep is gone from the list). Without CloudNet's Bridge module
+ * there is no online and no round: a service that is connected is `running`.
  */
 export type ServicePhase = "starting" | "running" | "inRound" | "stopped";
 
@@ -34,11 +35,15 @@ export interface NetworkServiceState {
   /** CloudNet's uniqueId of that node. */
   cloudnetNode: string;
   phase: ServicePhase;
-  /** null without the Bridge module. */
+  /**
+   * Players, Motd, CPU and memory are what the service last reported, not
+   * live: it reports when someone joins or leaves, or a plugin has it do so,
+   * and else at no set time. null without the Bridge module.
+   */
   players: number | null;
   maxPlayers: number | null;
   motd: string | null;
-  /** Milliseconds since 1970. */
+  /** When it connected to its node (milliseconds since 1970). */
   startedAt: number | null;
   cpuPercent: number | null;
   memory: { usedBytes: number; maxBytes: number } | null;
@@ -87,11 +92,15 @@ export interface NetworkNodeState {
 }
 
 export interface NetworkState {
-  /** When CloudNet was last read whole (milliseconds since 1970); null: not yet. */
+  /** When the services were last read (milliseconds since 1970); null: not yet, nothing is known. */
   readAt: number | null;
   /** No node of the network answers now: what follows is the last that was known. */
   stale: boolean;
-  /** Why it could not be read, as a code for error-text.ts; null when it was. */
+  /**
+   * Why it (or a part of it, which then stays as it was) could not be read,
+   * as a code for error-text.ts; null when it was. TIMEOUT: CloudNet takes
+   * long to answer, which is not the same as away.
+   */
   problem: string | null;
   /** Whether CloudNet's Bridge module answers: without it no players and no rounds. null: not known yet. */
   bridge: boolean | null;
@@ -100,6 +109,28 @@ export interface NetworkState {
   services: NetworkServiceState[];
   /** null without the Bridge module. */
   players: NetworkPlayerState[] | null;
+}
+
+/**
+ * A network in the overview of everything the panel is connected to, for who
+ * manages its nodes: its nodes and their runners' connections, and of what
+ * is in it only how much (who manages the nodes need not be a member). The
+ * numbers are the last known ones; null: nobody knows.
+ */
+export interface NetworkOverview {
+  id: string;
+  key: string;
+  name: string;
+  players: number | null;
+  nodes: {
+    id: string;
+    name: string;
+    /** false with no `disconnectedSince` for one whose install has not been run yet. */
+    connected: boolean;
+    disconnectedSince: number | null;
+    local: boolean;
+    services: number | null;
+  }[];
 }
 
 export const EMPTY_NETWORK_STATE: NetworkState = Object.freeze({

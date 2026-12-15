@@ -125,13 +125,62 @@ describe("getNetworkState", () => {
     await until(() => reads() > before, "the question");
     await vi.advanceTimersByTimeAsync(states.STATE_WAIT_MS);
     const state = await asked;
-    expect(state).toMatchObject({ stale: true, problem: "TIMEOUT" });
+    // Slow is not away: CloudNet answers nothing while it stops a service.
+    expect(state).toMatchObject({ stale: false, problem: "TIMEOUT", nodes: [{ connected: true }] });
     expect(state.services).toHaveLength(1);
     // The question still hangs: no second one beside it.
     const again = states.getNetworkState(f.id);
     await vi.advanceTimersByTimeAsync(states.STATE_WAIT_MS);
     await again;
     expect(reads()).toBe(before + 1);
+  });
+});
+
+describe("what CloudNet is asked", () => {
+  const later = async (ms: number) => {
+    cluster.now.asked.length = 0;
+    vi.setSystemTime(Date.now() + ms);
+    await states.getNetworkState(f.id);
+    return paths();
+  };
+  const SERVICES = "/api/v3/service";
+  const PLAYERS = "/api/v3/player/online+0";
+
+  it("is one question after the other, never two at once: its REST API works on one thread", async () => {
+    cluster.now.players = Array.from({ length: 60 }, (_, n) => saidPlayer(n + 1, `P${n + 1}`, serviceId("Proxy"), serviceId("Lobby")));
+    await Promise.all([states.getNetworkState(f.id), states.getNetworkState(f.id)]);
+    expect(cluster.now.asked.length).toBeGreaterThan(5);
+    expect(cluster.now.busiest).toBe(1);
+  });
+
+  it("is the services and players each time, and the rest now and then", async () => {
+    fakeTimers();
+    await states.getNetworkState(f.id);
+    expect(await later(5_000)).toEqual([SERVICES, PLAYERS]);
+    expect(await later(5_000)).toEqual([SERVICES, PLAYERS]);
+    expect(await later(30_000)).toEqual([SERVICES, "/api/v3/task", "/api/v3/cluster", PLAYERS]);
+  });
+
+  it("is another node's own name once: the one that answers speaks for the cluster", async () => {
+    fakeTimers();
+    const b = await second();
+    const state = await states.getNetworkState(f.id);
+    expect(state.nodes.map((node) => [node.id, node.cloudnetNode])).toEqual([[a, "Node-1"], [b, "Node-2"]]);
+    expect(cluster.now.asked.filter((one) => one.startsWith(b))).toEqual([`${b} /api/v3/node`]);
+    await later(5_000);
+    await later(30_000);
+    expect(cluster.now.asked.filter((one) => one.startsWith(b))).toEqual([]);
+    expect((await states.getNetworkState(f.id)).nodes[1].cloudnetNode).toBe("Node-2");
+  });
+
+  it("is not the players while the Bridge module is missing, but for a look now and then", async () => {
+    fakeTimers();
+    cluster.now.bridge = false;
+    await states.getNetworkState(f.id);
+    expect(await later(5_000)).toEqual([SERVICES]);
+    cluster.now.bridge = true;
+    expect(await later(30_000)).toContain(PLAYERS);
+    expect(await states.getNetworkState(f.id)).toMatchObject({ bridge: true, players: [] });
   });
 });
 
@@ -350,6 +399,16 @@ describe("serviceOf", () => {
     expect(await states.serviceOf(f.id, "Lobby-2")).toBeNull();
     expect(await states.serviceOf(f.id, "__proto__")).toBeNull();
     await expect(states.serviceOf(other.id, "Lobby-1")).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+  });
+
+  it("does not say that a service is not there while CloudNet takes long", async () => {
+    fakeTimers();
+    await states.getNetworkState(f.id);
+    cluster.now.instead.set("/api/v3/service", () => new Promise(() => {}));
+    vi.setSystemTime(Date.now() + 60_000);
+    const asked = Promise.all([states.serviceOf(f.id, "Lobby-1"), expect(states.serviceOf(f.id, "New-1")).rejects.toMatchObject({ code: "HOST_UNREACHABLE" })]);
+    await vi.advanceTimersByTimeAsync(states.STATE_WAIT_MS);
+    expect((await asked)[0]).toMatchObject({ nodeId: a });
   });
 
   it("names another connected node while its own is away, and throws when none is", async () => {
