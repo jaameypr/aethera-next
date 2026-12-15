@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { describe, it, expect, afterEach } from "vitest";
 import { renderHook, act, cleanup } from "@testing-library/react";
-import { useStoredFlag } from "@/lib/hooks/use-client-store";
+import { useStoredFlag, useStoredText } from "@/lib/hooks/use-client-store";
 
 // A flag kept in localStorage. A browser may keep none (storage blocked,
 // or none at all, as in Node 26's jsdom): the page must still render, and
@@ -70,5 +70,26 @@ describe("useStoredFlag", () => {
 
     act(() => result.current[1](true));
     expect(result.current[0]).toBe(true);
+  });
+});
+
+describe("useStoredText", () => {
+  it("reads and writes the text through localStorage, null before it was set", () => {
+    const stored = memoryStorage();
+    storageIs(stored);
+    const { result } = renderHook(() => useStoredText("text-a"));
+    expect(result.current[0]).toBeNull();
+
+    act(() => result.current[1]("list"));
+    expect(result.current[0]).toBe("list");
+    expect(stored.getItem("text-a")).toBe("list");
+  });
+
+  it("keeps a change for the page where localStorage throws", () => {
+    storageThrows();
+    const { result } = renderHook(() => useStoredText("text-b"));
+    expect(result.current[0]).toBeNull();
+    act(() => result.current[1]("list"));
+    expect(result.current[0]).toBe("list");
   });
 });
