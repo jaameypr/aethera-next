@@ -99,40 +99,45 @@ function kindOf(environmentName: unknown, environment?: unknown): ServiceKind {
 
 const kindOfService = (id: Obj): ServiceKind => kindOf(id.environmentName, id.environment);
 
-/**
- * Whether the service is stopped but kept. CloudNet has no lifecycle for it:
- * one that is not deleted when it stops goes back to PREPARED, as if it were
- * about to start, and its STOPPED is never published (AbstractService,
- * updateLifecycle). What tells the two apart is that it is kept and has no
- * process (a pid of -1). A missing or odd pid says neither. A kept service
- * that is just about to start has no process yet either, and reads as
- * stopped until it has one.
- */
-function isKeptAndStopped(configuration: Obj, process: Obj): boolean {
-  const kept =
-    typeof configuration.autoDeleteOnStop === "boolean"
-      ? !configuration.autoDeleteOnStop
-      : configuration.staticService === true;
-  return kept && Number.isSafeInteger(process.pid) && (process.pid as number) <= 0;
+/** Whether CloudNet says a moment or a process id that stands for one (above 0); null when it says nothing one can read. */
+function stands(value: unknown): boolean | null {
+  return Number.isSafeInteger(value) ? (value as number) > 0 : null;
+}
+
+/** Whether CloudNet keeps the service when it stops; static is the stand-in where it does not say. */
+function isKept(configuration: Obj): boolean {
+  const { autoDeleteOnStop, staticService } = configuration;
+  return typeof autoDeleteOnStop === "boolean" ? !autoDeleteOnStop : staticService === true;
 }
 
 /**
- * A service's phase. Without the Bridge module only its lifecycle is known;
- * one this panel does not know counts by whether the service is connected to
- * its node. CloudNet keeps what a service said last beyond its stop, so it
- * is online only while it is connected as well. Only a server has rounds: a
- * proxy's Motd is free text for everyone.
+ * A service's phase, as CloudNet 4.0.0-RC17 was seen to say it:
+ *
+ *   - It never says STOPPED. A service it keeps goes back to PREPARED, like
+ *     one that was made and is about to start: that one is stopped if it has
+ *     no process and is not connected. One that was never started looks the
+ *     same. A missing pid says neither.
+ *   - What a service said last (`properties`) stays in the answer when it
+ *     stops and when it starts again. So it is online only with a process
+ *     and a connection as well, never by `Online` alone.
+ *   - Without the Bridge module nobody says a pid or `Online`: it runs once
+ *     it is connected, and rounds are not known.
+ *
+ * Only a server has rounds: a proxy's Motd is free text for everyone.
  */
 function phaseOf(service: Obj, kind: ServiceKind, bridge: boolean): ServicePhase {
-  const { lifeCycle, connectedTime } = service;
-  const connected = moment(connectedTime) !== null;
+  const { lifeCycle } = service;
+  const connected = stands(service.connectedTime);
+  const process = stands(obj(service.processSnapshot).pid);
   if (lifeCycle === "PREPARED") {
-    return isKeptAndStopped(obj(service.configuration), obj(service.processSnapshot)) ? "stopped" : "starting";
+    return isKept(obj(service.configuration)) && process === false && connected !== true ? "stopped" : "starting";
   }
-  if (lifeCycle !== "RUNNING" && (lifeCycle === "STOPPED" || !connected)) return "stopped";
+  // One this panel does not know counts by the connection.
+  if (lifeCycle !== "RUNNING" && (lifeCycle === "STOPPED" || connected !== true)) return "stopped";
+  if (connected === false) return "starting";
   if (!bridge) return "running";
   const says = obj(service.properties);
-  if (says.Online !== true || (typeof connectedTime === "number" && !connected)) return "starting";
+  if (says.Online !== true || process === false) return "starting";
   const round = [says.State, says.Motd, says.Extra].some((text) => typeof text === "string" && IN_ROUND.test(text));
   return round && kind === "server" ? "inRound" : "running";
 }

@@ -26,7 +26,7 @@ export class FakeCluster {
   readonly instead = new Map<string, () => Promise<RestAnswer> | RestAnswer>();
   /** What it was asked: the panel's node and the path, with the offset of a page. */
   readonly asked: string[] = [];
-  /** Calls under way at once, at most, for one path. */
+  /** Calls under way at once on one node, at most. */
   busiest = 0;
   private readonly underWay = new Map<string, number>();
 
@@ -40,10 +40,12 @@ export class FakeCluster {
   rest = async (nodeId: string, input: unknown): Promise<RestAnswer> => {
     const call = parseRestCall(JSON.parse(JSON.stringify(input)));
     this.asked.push(`${nodeId} ${call.path}${call.query.offset ? `+${call.query.offset}` : ""}`);
-    const now = (this.underWay.get(call.path) ?? 0) + 1;
-    this.underWay.set(call.path, now);
+    const now = (this.underWay.get(nodeId) ?? 0) + 1;
+    this.underWay.set(nodeId, now);
     this.busiest = Math.max(this.busiest, now);
     try {
+      // As long as anything takes: what is asked beside it would be seen.
+      await new Promise((resolve) => setImmediate(resolve));
       if (!this.online.has(nodeId)) throw new HostError("HOST_UNREACHABLE", "The node cannot be reached right now");
       if (this.down.has(nodeId)) throw new HostError("CLOUDNET_UNREACHABLE", "CloudNet's REST API cannot be reached");
       const other = this.instead.get(call.path);
@@ -53,7 +55,7 @@ export class FakeCluster {
       if (!body) return json({ title: "Not Found" }, 404);
       return { ...json(body), body: JSON.stringify(body, (name, value: unknown) => (names?.has(name) ? undefined : value)) };
     } finally {
-      this.underWay.set(call.path, this.underWay.get(call.path)! - 1);
+      this.underWay.set(nodeId, this.underWay.get(nodeId)! - 1);
     }
   };
 

@@ -63,6 +63,12 @@ const EXPECTED: Record<string, Record<string, Row>> = {
   "[key]/services/[name]/route.ts": {
     GET: { permission: "network.view" },
   },
+  "[key]/state/route.ts": {
+    GET: { permission: "network.view" },
+  },
+  "[key]/state/stream/route.ts": {
+    GET: { permission: "network.view" },
+  },
 };
 
 /** The one route without a network in its path: a user's own networks, and a new one. Its handlers, as written. */
@@ -104,6 +110,8 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/services/service-frame.tsx": ["permissions", "service-names", "service-tabs", "service-types"],
   "src/components/networks/services/service-parts.tsx": ["service-types", "state-types"],
   "src/components/networks/services/services-panel.tsx": ["service-names", "service-types"],
+  // A network's state is read when one of its nodes connects: nobody is told it here.
+  "src/instrumentation.ts": ["network-state"],
   // The role names of the record.
   "src/lib/db/models/network.ts": ["keys", "permissions"],
   // A CloudNet node joins a network by its id; its token's maker must have an open account and still have access.

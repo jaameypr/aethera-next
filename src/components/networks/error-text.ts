@@ -52,6 +52,19 @@ const SETUP_KEYS: Readonly<Record<string, string>> = {
   "no-cloudnet-runner": "networks.install.setup.noCloudnetRunner",
 };
 
+/** Why a network's live state (or a part of it) cannot be read: NetworkState's `problem`. */
+const STATE_KEYS: Readonly<Record<string, string>> = {
+  NO_NODE: "networkState.errors.noNode",
+  HOST_UNREACHABLE: "networkState.errors.hostUnreachable",
+  CLOUDNET_UNREACHABLE: "networkState.errors.cloudnetUnreachable",
+  CLOUDNET_ANSWER: "networkState.errors.cloudnetAnswer",
+  REST_AUTH_FAILED: "networkState.errors.restAuthFailed",
+  RUNNER_TOO_OLD: "networkState.errors.runnerTooOld",
+  TOO_LARGE: "networkState.errors.tooLarge",
+  TIMEOUT: "networkState.errors.timeout",
+  FAILED: "networkState.errors.failed",
+};
+
 export interface FailedBody {
   error?: unknown;
   code?: unknown;
@@ -59,11 +72,12 @@ export interface FailedBody {
 }
 
 /** The codes a text is written for. */
-export const KNOWN_NETWORK_CODES: readonly string[] = Object.keys(CODE_KEYS);
+export const KNOWN_NETWORK_CODES: readonly string[] = [...new Set([...Object.keys(CODE_KEYS), ...Object.keys(STATE_KEYS)])];
 
 export function networkErrorText(body: FailedBody | null | undefined, t: TFunction, fallback: string): string {
   const code = body?.code;
   if (typeof code === "string" && Object.hasOwn(CODE_KEYS, code)) return t(CODE_KEYS[code]);
+  if (typeof code === "string" && Object.hasOwn(STATE_KEYS, code)) return t(STATE_KEYS[code]);
   const reason = body?.reason;
   if (typeof reason === "string" && Object.hasOwn(SETUP_KEYS, reason)) return t(SETUP_KEYS[reason]);
   return fallback;
