@@ -45,9 +45,8 @@ import { RULE_PORTS_MAX, type PeerRule, type WireguardSystem } from "./wireguard
  * answers nobody without a key it knows. They can stop CloudNet, as they
  * could before. They cannot have the private key, route any other address
  * (the internet, another network's range, this machine's own nets) into the
- * tunnel, name a program, or open another port. That
- * person ran CloudNet already: the relay is CloudNet admin
- * (protocol/cloudnet.ts).
+ * tunnel, name a program, or open another port. That person ran CloudNet
+ * already: the relay is CloudNet admin (protocol/cloudnet.ts).
  *
  * A change of the peers is all or nothing. The wanted state goes to disk
  * first, then the new rules, the interface, and the old rules' end; if a
