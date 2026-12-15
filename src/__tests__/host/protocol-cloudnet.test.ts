@@ -2,8 +2,10 @@ import { describe, it, expect } from "vitest";
 import { HostError } from "@/host/errors";
 import { ProtocolError } from "@/host/protocol/check";
 import {
+  CLOUDNET_NODE_ID,
   CLOUDNET_NODE_PORT,
   CLOUDNET_REST_PORT,
+  CONSOLE_COMMAND_MAX,
   OPEN_PORTS_MAX,
   PORT_MIN,
   PROXY_PORT_DEFAULT,
@@ -11,7 +13,12 @@ import {
   RELAY_METHODS,
   RELAY_PATH_MAX,
   RELAY_QUERY_MAX,
+  REST_COMMAND_WORDS,
   WIREGUARD_PORT,
+  consoleCommandPath,
+  consoleCommandProblem,
+  consoleWords,
+  isRestCommand,
   parseHostMetrics,
   parsePortList,
   parsePortSpec,
@@ -25,9 +32,10 @@ import {
 } from "@/host/protocol/cloudnet";
 
 // What the panel may ask of a CloudNet runner, and what it answers: checked
-// on both sides. The relay makes only the (method, path) pairs it allows,
-// GET /api/v3/node and /node/ping for #56, and refuses every other call;
-// ports are plain integers of tcp or udp.
+// on both sides. The relay makes only the (method, path) pairs it allows
+// (the node's info and a ping for #56, its log lines and one console command
+// for #57), and refuses every other call; a console command is one line, and
+// never one of the REST module; ports are plain integers of tcp or udp.
 
 /** For the rules of a body and of the path's form: pairs RELAY_ALLOWED does not have. */
 const WITH_BODIES: RelayPairs = [
@@ -62,13 +70,17 @@ describe("the numbers both sides keep to", () => {
 });
 
 describe("a call the relay makes", () => {
-  it("is one of exactly two pairs for #56: GET /api/v3/node and GET /api/v3/node/ping", () => {
+  it("is one of exactly four pairs", () => {
     expect(RELAY_ALLOWED.map(([method, pattern]) => [method, pattern.source])).toEqual([
       ["GET", "^\\/api\\/v3\\/node$"],
       ["GET", "^\\/api\\/v3\\/node\\/ping$"],
+      ["GET", "^\\/api\\/v3\\/node\\/logLines$"],
+      ["POST", "^\\/api\\/v3\\/cluster\\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\\/command$"],
     ]);
     expect(relayCallProblem("GET", "/api/v3/node")).toBeNull();
     expect(relayCallProblem("GET", "/api/v3/node/ping")).toBeNull();
+    expect(relayCallProblem("GET", "/api/v3/node/logLines")).toBeNull();
+    expect(relayCallProblem("POST", "/api/v3/cluster/Node-1/command")).toBeNull();
     expect(parseRestCall({ method: "GET", path: "/api/v3/node/ping", query: {} })).toEqual({
       method: "GET",
       path: "/api/v3/node/ping",
@@ -87,10 +99,14 @@ describe("a call the relay makes", () => {
     ["POST", "/api/v3/module/evil/load"], ["POST", "/api/v3/module/reload"], ["DELETE", "/api/v3/module/x/uninstall"],
     ["PUT", "/api/v3/module/x/config"], ["PUT", "/api/v3/node/config"], ["GET", "/api/v3/node/config"],
     ["POST", "/api/v3/node/reload"], ["POST", "/api/v3/cluster"], ["PUT", "/api/v3/cluster"],
-    ["DELETE", "/api/v3/cluster/Node-2"], ["POST", "/api/v3/cluster/Node-1/command"],
+    ["DELETE", "/api/v3/cluster/Node-2"], ["POST", "/api/v3/cluster/Node-1/command/x"],
+    ["GET", "/api/v3/cluster/Node-1/command"], ["DELETE", "/api/v3/cluster/Node-1/command"],
+    ["POST", "/api/v3/cluster/.hidden/command"], ["POST", "/api/v3/cluster//command"],
+    ["POST", `/api/v3/cluster/${"n".repeat(65)}/command`], ["POST", "/api/v3/cluster/Node-1/Command"],
     ["POST", "/api/v3/serviceVersion/load"], ["POST", "/api/v3/serviceVersion/install"],
     ["GET", "/api/v3/service"], ["POST", "/api/v3/service/Lobby-1/start"], ["GET", "/api/v3/node/liveConsole"],
-    ["GET", "/api/v3/node/logLines"], ["GET", "/api/v3/Node"], ["GET", "/api/v3/node/ping/x"],
+    ["POST", "/api/v3/node/logLines"], ["GET", "/api/v3/node/loglines"], ["GET", "/api/v3/node/logLines/x"],
+    ["GET", "/api/v3/Node"], ["GET", "/api/v3/node/ping/x"],
   ])("refuses %s %s, PATH_REFUSED", (method, path) => {
     expect(relayCallProblem(method, path)).not.toBeNull();
     const thrown = thrownBy(() => parseRestCall({ method, path, query: {} }));
@@ -108,7 +124,7 @@ describe("a call the relay makes", () => {
 });
 
 describe("a path the relay takes", () => {
-  it.each(["/api/v3/node", "/api/v3/node/ping"])("lets %s through", (p) => expect(relayPathProblem(p)).toBeNull());
+  it.each(["/api/v3/node", "/api/v3/node/ping", "/api/v3/node/logLines", "/api/v3/cluster/Node-1/command"])("lets %s through", (p) => expect(relayPathProblem(p)).toBeNull());
 
   it.each([
     "/api/v3/service/Lobby-1/logLines", "/api/v3/template/local/Proxy/default",
@@ -212,6 +228,109 @@ describe("a call to relay", () => {
     ]) {
       expect(() => parseRestCall({ method: "GET", path: "/api/v3/node", query }), JSON.stringify(query)).toThrow();
     }
+  });
+});
+
+describe("a console command", () => {
+  /** What CloudNet takes as its `rest` command (the #57 spike), and what is near enough to it. */
+  const REST = [
+    "rest", "rest user x", "REST user x", "Rest", "rEsT", "  Rest", "/rest user x", "//REST", "/ rest user x", " / rest",
+    // U+017F, which Java upper-cases to S: CloudNet takes both as `rest`.
+    "re\u017Ft user aethera", "RE\u017FT user aethera", "re\u017Ft",
+    // Unicode white space before and after the word, which CloudNet trims and splits on.
+    "\u2003rest user", "\u3000rest user", "rest\u2003user", "rest\u3000user", "\u00A0rest user", "rest\u00A0user",
+    // Compatibility forms (stricter than CloudNet): fullwidth, and the st ligatures.
+    "\uFF52\uFF45\uFF53\uFF54 user x", "re\uFB06 user x", "re\uFB05 user x",
+  ];
+
+  it.each([
+    "tasks list", "tasks task Lobby set maxHeapMemory 256", "a".repeat(1024), "restart", "tasks rest", "help", "resto",
+    "say r\u00E9st", "create by Lobby 10 --start", "\u00FCber", "cloudnet:rest user", "\"rest\" user",
+  ])("may be %j", (command) => {
+    expect(consoleCommandProblem(command)).toBeNull();
+    expect(isRestCommand(command)).toBe(false);
+  });
+
+  it.each([
+    "", "   ", "\u3000", "a".repeat(1025), "tasks list\n", "tasks list\ntasks setup", "a\rb", "a\u0000b", "a\tb", "a\u2028b",
+    "a\u2029b", "a\u200Bb", "a\u202Eb", "a\u2066b", "a\uFEFFb", "a\u001b[31mb", "a\u0085b", "a\u007Fb", "a\uD800b", 42, null, undefined, {},
+    [["tasks list"]],
+  ])("may not be %j", (command) => {
+    const problem = consoleCommandProblem(command);
+    expect(problem).toEqual(expect.any(String));
+    // It travels as the refusal's text: short, and nothing of the command in it.
+    expect(problem!.length).toBeLessThanOrEqual(200);
+    expect(problem).not.toMatch(/\p{C}/u);
+  });
+
+  it.each(REST)("may not be one of the REST module: %j", (command) => {
+    expect(isRestCommand(command)).toBe(true);
+    expect(consoleCommandProblem(command)).toEqual(expect.any(String));
+  });
+
+  it("is told as one of the REST module even where a tab or a line break alone would refuse it", () => {
+    for (const command of ["\trest user", "rest\tuser x", "\nrest user", "rest\r\nuser"]) {
+      expect(isRestCommand(command), JSON.stringify(command)).toBe(true);
+      expect(consoleCommandProblem(command)).toEqual(expect.any(String));
+    }
+  });
+
+  it("has 1 to 1024 characters, and one word only the REST module takes", () => {
+    expect(CONSOLE_COMMAND_MAX).toBe(1024);
+    expect([...REST_COMMAND_WORDS]).toEqual(["rest"]);
+  });
+
+  it("is read word by word as CloudNet reads it, whatever its case", () => {
+    expect(consoleWords("  /Tasks \u2003 \u017FETUP  now ")).toEqual(["tasks", "setup", "now"]);
+    expect(consoleWords("")).toEqual([]);
+    expect(consoleWords(" / ")).toEqual([]);
+  });
+});
+
+describe("the call of a console command", () => {
+  const call = (body?: unknown) => ({
+    method: "POST",
+    path: "/api/v3/cluster/Node-1/command",
+    query: {},
+    ...(body === undefined ? {} : { body }),
+  });
+
+  it("takes a body of exactly one command", () => {
+    expect(parseRestCall(call({ command: "tasks list" }))).toEqual(call({ command: "tasks list" }));
+  });
+
+  it.each([
+    ["none", undefined],
+    ["a text", "tasks list"],
+    ["null", null],
+    ["a list", [{ command: "tasks list" }]],
+    ["no command", {}],
+    ["another field too", { command: "tasks list", x: 1 }],
+    ["a command that is no text", { command: ["tasks list"] }],
+    ["two lines", { command: "tasks list\nrest user x" }],
+    ["a rest command", { command: "rest user x" }],
+    ["a rest command with U+017F", { command: "re\u017Ft user aethera" }],
+  ])("refuses a body with %s, as a malformed call and not as a path", (_what, body) => {
+    const thrown = thrownBy(() => parseRestCall(call(body)));
+    expect(thrown).toBeInstanceOf(ProtocolError);
+    expect(thrown).not.toBeInstanceOf(HostError);
+  });
+
+  it("is checked for the pair it names, not for another pair with a body", () => {
+    const body = { line: "rest user x" };
+    expect(
+      parseRestCall({ method: "POST", path: "/api/v3/service/Lobby-1/command", query: {}, body }, { allowed: WITH_BODIES }).body,
+    ).toEqual(body);
+  });
+
+  it("goes to the node's own path, made only of a node id CloudNet could have", () => {
+    expect(consoleCommandPath("Node-1")).toBe("/api/v3/cluster/Node-1/command");
+    expect(relayCallProblem("POST", consoleCommandPath("Node-YR18"))).toBeNull();
+    for (const id of ["a/b", "", ".", "..", ".hidden", "a b", "a%2Fb", "Node-1\n", "n".repeat(65), "n\u00F6de"]) {
+      expect(CLOUDNET_NODE_ID.test(id), JSON.stringify(id)).toBe(false);
+      expect(() => consoleCommandPath(id), JSON.stringify(id)).toThrow(ProtocolError);
+    }
+    expect(CLOUDNET_NODE_ID.test("n".repeat(64))).toBe(true);
   });
 });
 
