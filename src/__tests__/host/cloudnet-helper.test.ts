@@ -4,7 +4,7 @@ import path from "node:path";
 import net from "node:net";
 import { PassThrough } from "node:stream";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import type { PortSpec } from "@/host/protocol/cloudnet";
 import type { CloudnetConfig } from "@/host/cloudnet/config";
 import type { HelperSystem, RuleOwner } from "@/host/cloudnet/helper/system";
@@ -504,7 +504,7 @@ describe("the helper", () => {
 describe("a rule an owner set in ufw by hand", () => {
   const OWNERS_25570 = '{"verb":"openPort","port":25570,"proto":"tcp"}\n';
 
-  it("keeps the panel from opening that port: REFUSED, nothing booked, no ufw run", async () => {
+  it("keeps the panel from opening that port: OPEN_OUTSIDE_PANEL, nothing booked, no ufw run", async () => {
     const { system, calls } = recordingSystem({}, "other");
     const { answer } = await ask(OWNERS_25570, { system });
     expect(answer).toMatchObject({ ok: false, code: "OPEN_OUTSIDE_PANEL", message: expect.stringMatching(/already open outside the panel/) });
@@ -767,6 +767,51 @@ describe("the helper's port book, when helpers overlap", () => {
     await expect(stat(lockFile())).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("puts a live lock back when the moved one cannot be judged: it never stays aside while its holder works", async () => {
+    // A symlink is refused by O_NOFOLLOW (as an EMFILE or EIO would fail the read): only on Linux.
+    if (!linux) return;
+    await mkdir(path.dirname(bookFile), { recursive: true });
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    await writeFile(lockFile(), `${gone}\n`, { mode: 0o600 });
+    const live = path.join(dir, "live-lock");
+    await writeFile(live, `${process.pid}\n`, { mode: 0o600 });
+    const o = { waitMs: 300, staleMs: HELPER_RUNTIME_MAX_MS, pollMs: 20 };
+    await expect(
+      takeLock(lockFile(), {
+        ...o,
+        // Judged stale; then, before it is moved aside, it becomes one that cannot be read.
+        beforeTakeover: async () => {
+          await rm(lockFile());
+          await symlink(live, lockFile());
+        },
+      }),
+    ).rejects.toThrow(/cannot be read/);
+    // Back under its own name, nothing left beside it.
+    expect((await lstat(lockFile())).isSymbolicLink()).toBe(true);
+    expect((await readdir(path.dirname(bookFile))).filter((name) => name.includes(LOCK_SUFFIX))).toEqual([path.basename(lockFile())]);
+  });
+
+  it("puts a held lock back with link, not rename: a lock made meanwhile stays whole and the taker says it changed hands", async () => {
+    await mkdir(path.dirname(bookFile), { recursive: true });
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    await writeFile(lockFile(), `${gone}\n`, { mode: 0o600 });
+    const o = { waitMs: 300, staleMs: HELPER_RUNTIME_MAX_MS, pollMs: 20 };
+    await expect(
+      takeLock(lockFile(), {
+        ...o,
+        // Judged stale; by the time it is moved, its holder is another, live one ...
+        beforeTakeover: async () => {
+          await writeFile(lockFile(), `${process.pid}\n`, { mode: 0o600 });
+        },
+        // ... and between the second judgment and the put-back a third makes a lock.
+        beforePutBack: async () => {
+          await writeFile(lockFile(), "424242\n", { mode: 0o600 });
+        },
+      }),
+    ).rejects.toThrow(/changed hands/);
+    expect(await readFile(lockFile(), "utf-8")).toBe("424242\n");
+  });
+
   it("holds its lock (0600, its pid) while it changes the book, and lets go after, also after a failure", async () => {
     const seen: { text: string; mode: number }[] = [];
     const { system } = ufwStandIn(async () => {
@@ -873,6 +918,8 @@ describe("the helper's system calls", () => {
       "### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 in comment=616574686572612d706f7274 priority=1",
       "### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 in comment=616574686572612D706F7274",
       "### tuple ###allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 in",
+      // No app in either field: not the app form.
+      "### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 - - in",
     ]) {
       expect(() => ruleOwner(spec, [`*filter\n${unknown}\n`]), unknown).toThrow("ufw's rules hold a rule in a form the helper does not know");
     }
