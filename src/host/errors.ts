@@ -53,12 +53,6 @@ export type HostErrorCode =
 /** What removing a container only if it is stopped refuses a running one with. */
 export const CONTAINER_RUNNING_TEXT = "The container is running: it is not removed";
 
-/** Docker's refusal to remove a running container (409), as an error of it. */
-export function saysContainerRunning(err: unknown): boolean {
-  const e = err as { statusCode?: number; message?: unknown } | null;
-  return e?.statusCode === 409 && /running/i.test(String(e.message ?? ""));
-}
-
 /**
  * How full a disk is that has no room for something: what would be needed
  * (with the margin that stays free), what is free, and how much of that is
