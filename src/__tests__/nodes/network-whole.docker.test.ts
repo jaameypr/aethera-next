@@ -106,6 +106,10 @@ function join(seconds: number): void {
   bot.stderr?.on("data", (d: Buffer) => (botOut += d.toString()));
 }
 const me = async () => (await players.playersView(access)).players?.find((p) => p.name === BOT);
+const isOn = (server: string, timeoutMs: number) =>
+  until(`the player on ${server}`, async () => (await me())?.server === server, timeoutMs).catch(async (err: Error) => {
+    throw new Error(`${err.message}; the list says ${JSON.stringify(await me())}; the player:\n${botOut}`);
+  });
 
 describe.skipIf(!ENABLED)("a network as a whole, against a real CloudNet", () => {
   beforeAll(async () => {
@@ -133,6 +137,9 @@ describe.skipIf(!ENABLED)("a network as a whole, against a real CloudNet", () =>
     if (!connected) throw new Error("No node of the network is connected");
     node = connected.id;
     playerBotImage();
+    // What a run before this one left, where the network was kept.
+    if (exec(MACHINE, "test -e /opt/cloudnet/local/tasks/Arena.json").status === 0) await command("tasks delete Arena");
+    root(`rm -rf /opt/cloudnet/local/templates/Arena /opt/cloudnet/local/templates/Lobby/default/carried.txt ${FOLDER}/plugins/Edited`);
   }, 10 * MINUTE);
 
   afterAll(async () => {
@@ -174,12 +181,15 @@ describe.skipIf(!ENABLED)("a network as a whole, against a real CloudNet", () =>
     expect(root("cat /opt/cloudnet/temp/services/Arena-1_*/carried.txt")).toBe("from the lobby");
     expect((await change("Arena-1", "stop")).outcome).toBe("stopping");
     await until("Arena-1 to be gone", async () => (await seen("Arena-1")) === null, 2 * MINUTE);
+    // The rows of #58 count the game modes, where the network is kept for another run.
+    await command("tasks delete Arena");
   }, 12 * MINUTE);
 
   it("W2: a file edited in the panel while its server runs is there after its stop and the next start", async () => {
     const place = await disk.servicePlace(access, STATIC);
+    const motd = `Edited while it ran ${Date.now()}`;
     const { content, version } = await files.readServiceFile(place, "server.properties");
-    const { version: mine } = await files.writeServiceFile(place, owner, "server.properties", content.replace(/^motd=.*$/m, "motd=Edited while it ran"), version);
+    const { version: mine } = await files.writeServiceFile(place, owner, "server.properties", content.replace(/^motd=.*$/m, `motd=${motd}`), version);
     expect(await codeOf(files.writeServiceFile(place, owner, "server.properties", "x", version))).toBe("FILE_CHANGED");
     expect((await files.readServiceFile(place, "server.properties")).version).toBe(mine);
     await files.writeServiceFile(place, owner, "plugins/Edited/config.yml", "a: 1\n", "none");
@@ -187,10 +197,10 @@ describe.skipIf(!ENABLED)("a network as a whole, against a real CloudNet", () =>
     expect(await change(STATIC, "stop")).toMatchObject({ outcome: "stopping" });
     await inPhase(STATIC, "stopped");
     // Nothing the server wrote as it stopped took it back.
-    expect((await files.readServiceFile(place, "server.properties")).content).toMatch(/^motd=Edited while it ran$/m);
+    expect((await files.readServiceFile(place, "server.properties")).content.split(/\r?\n/)).toContain(`motd=${motd}`);
     expect(await change(STATIC, "start")).toMatchObject({ outcome: "done" });
     const back = await inPhase(STATIC, "running");
-    expect(back.motd).toBe("Edited while it ran");
+    expect(back.motd).toBe(motd);
     expect((await files.readServiceFile(place, "plugins/Edited/config.yml")).content).toBe("a: 1\n");
   }, 8 * MINUTE);
 
@@ -270,24 +280,28 @@ describe.skipIf(!ENABLED)("a network as a whole, against a real CloudNet", () =>
     const there = await until("the player in the list", me, MINUTE);
     expect(there.server).toBe("Lobby-1");
     await until("the stop", async () => (await seen(STATIC))?.phase !== "running", 2 * MINUTE);
-    expect(await codeOf(players.sendPlayer(access, owner, there.uniqueId, STATIC))).toBe("TARGET_NOT_FOUND");
+    expect(await codeOf(players.sendPlayer(access, owner, there.uniqueId, STATIC))).toBe("TARGET_UNAVAILABLE");
     expect(await restored(id)).toMatchObject({ state: "done", error: null });
     await inPhase(STATIC, "running");
+    // It is "running" once CloudNet's Bridge says so, which is before it has booted: a proxy gives up on it after 5 s.
+    await until("the boot's end", () => /Done \([\d.]+s\)!/.test(log()), 2 * MINUTE);
     await players.sendPlayer(access, owner, there.uniqueId, STATIC);
-    await until(`the player on ${STATIC}`, async () => (await me())?.server === STATIC, MINUTE);
+    await isOn(STATIC, MINUTE);
 
     // Restored again with the player on it: they are back in the lobby, not thrown out.
     await backups.restoreNetworkBackup(access, id, owner);
-    await until("the player back in the lobby", async () => (await me())?.server === "Lobby-1", 2 * MINUTE);
+    await isOn("Lobby-1", 2 * MINUTE);
     expect(await restored(id)).toMatchObject({ state: "done", started: true, error: null });
     expect(botOut).not.toMatch(/kicked/);
   }, 15 * MINUTE);
 
   it("W7: while CloudNet itself starts anew the network is away with what was last known, and then back with nothing running", async () => {
     const said: Pick<NetworkState, "stale" | "problem">[] = [];
+    const phases = new Set<string>();
     let latest: NetworkState | null = null;
     const leave = states.watchNetworkState(NETWORK, (state) => {
       latest = state;
+      for (const { phase } of state.services) phases.add(phase);
       const { stale, problem } = state;
       const last = said.at(-1);
       if (last?.stale !== stale || last?.problem !== problem) said.push({ stale, problem });
@@ -303,6 +317,8 @@ describe.skipIf(!ENABLED)("a network as a whole, against a real CloudNet", () =>
       leave();
     }
     expect(said.filter((one) => one.stale).every((one) => one.problem !== null)).toBe(true);
+    // CloudNet takes its services down with it: none is seen to start.
+    expect([...phases]).not.toContain("starting");
     expect((await view.listNetworkServices(access)).services.map((one) => [one.name, one.phase, one.listed])).toEqual([[STATIC, "stopped", false]]);
     expect(await change(STATIC, "start")).toMatchObject({ outcome: "done", name: STATIC });
     await inPhase(STATIC, "running");
