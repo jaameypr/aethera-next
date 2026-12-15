@@ -108,6 +108,13 @@ export function isActiveMember(node: ClusterNode): boolean {
   return node.state === "active" && node.cluster?.state === "member";
 }
 
+/** Those of `nodes` that were not revoked since they were read. */
+export async function stillActive(nodes: ClusterNode[]): Promise<ClusterNode[]> {
+  const active = await NodeModel.find({ _id: { $in: nodes.map((n) => n.id) }, state: "active" }).distinct("_id");
+  const ids = new Set(active.map(String));
+  return nodes.filter((n) => ids.has(n.id));
+}
+
 /**
  * The node the others are connected to: the oldest member, or while there is
  * no cluster the oldest node that runs. Its tasks and groups become the

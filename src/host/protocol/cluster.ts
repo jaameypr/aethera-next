@@ -227,6 +227,18 @@ export function parseWireguardSpec(value: unknown): WireguardSpec {
   return { address, range, peers };
 }
 
+/** A peer by who it is: its key and its address in the range. */
+export type PeerName = Pick<WireguardPeer, "publicKey" | "address">;
+
+/** The peers that stay when all others go: no endpoint, as none of them is let in by it. */
+export function parsePeerNames(value: unknown): PeerName[] {
+  return list(value, CLUSTER_PEERS_MAX, "peers").map((one): PeerName => {
+    const o = object(one, ["publicKey", "address"]);
+    if (!isIpv4(o.address) || !rangeTouches(CLUSTER_BLOCK, [`${o.address}/32`])) fail("Not an address of a network's range");
+    return { publicKey: key(o.publicKey), address: o.address };
+  });
+}
+
 /** Another node of CloudNet's cluster: its uniqueId, and its address in the range. */
 export interface ClusterMember {
   id: string;
@@ -356,12 +368,17 @@ export function parseStoppingAnswer(value: unknown): { state: "stopping" } {
   return { state: "stopping" };
 }
 
-/** The peers of a node (null: no WireGuard any more), as the order `cloudnet.wireguard` takes them. */
-export function parseWireguardOrder(value: unknown): WireguardSpec | null {
+/**
+ * The peers of a node as the order `cloudnet.wireguard` takes them: all of
+ * them (a spec), none and no WireGuard any more (null), or of those it has
+ * only the ones in `keep`, which lets nobody in.
+ */
+export function parseWireguardOrder(value: unknown): WireguardSpec | { keep: PeerName[] } | null {
   if (value && typeof value === "object" && "off" in value) {
     if (object(value, ["off"]).off !== true) fail("Not whether WireGuard goes off");
     return null;
   }
+  if (value && typeof value === "object" && "keep" in value) return { keep: parsePeerNames(object(value, ["keep"]).keep) };
   return parseWireguardSpec(value);
 }
 

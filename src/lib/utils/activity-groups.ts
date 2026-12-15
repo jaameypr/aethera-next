@@ -122,6 +122,7 @@ export const ACTION_GROUPS: ActionGroup[] = [
       "NETWORK_CLUSTER_APPLIED",
       "NETWORK_NODE_REMOVED",
       "NETWORK_NODE_STANDALONE",
+      "NETWORK_NODE_SHUT_OUT",
     ],
   },
 ];

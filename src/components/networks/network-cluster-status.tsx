@@ -13,8 +13,9 @@ import { networkErrorText } from "./error-text";
 
 /**
  * What the Nodes tab says of the network's cluster above its list (#63): the
- * change under way with its steps, what came of the last one, services the
- * nodes cannot reach, and what is open. A network of one node that never had
+ * change under way with its steps, what came of the last one, who may still
+ * let a revoked node in, a cluster that came apart, services the nodes
+ * cannot reach, and what is open. A network of one node that never had
  * a second says nothing here.
  */
 export function NetworkClusterStatus({
@@ -73,6 +74,16 @@ export function NetworkClusterStatus({
         </Notice>
       )}
 
+      {view.stillIn.length > 0 && (
+        <Notice tone="danger">
+          {view.stillIn.map(({ node, online, revoked }) => (
+            <p key={`${node} ${revoked}`} className="break-words">
+              {t(`networkCluster.stillIn.${online ? "trying" : "away"}`, { node, revoked })}
+            </p>
+          ))}
+        </Notice>
+      )}
+
       {!running && view.nodes.some((n) => n.revoked && n.link !== "alone") && (
         <Notice tone="warning">
           <p>
@@ -86,6 +97,14 @@ export function NetworkClusterStatus({
         </Notice>
       )}
 
+      {!running && view.split && (
+        <Notice tone="danger">
+          <p className="break-words">
+            {t("networkCluster.split", { keep: view.split.keep.join(", "), restart: view.split.restart.join(", ") })}
+          </p>
+        </Notice>
+      )}
+
       {REACH_PROBLEMS.map((problem) => {
         const services = view.reach.filter((one) => one.problem === problem).map((one) => one.service);
         return services.length === 0 ? null : (
@@ -94,6 +113,13 @@ export function NetworkClusterStatus({
           </Notice>
         );
       })}
+
+      {view.leftover.map(({ node, tasks }) => (
+        <Notice key={node} tone="warning">
+          <p className="break-words">{t("networkCluster.leftover.hint", { node, tasks: tasks.join(", ") })}</p>
+          <Example text={t("networkCluster.leftover.example")} />
+        </Notice>
+      ))}
 
       {view.loose.length > 0 && (
         <Notice tone="warning">

@@ -18,16 +18,18 @@ import {
 } from "@/host/protocol/cloudnet";
 import { orderTimeoutMs, type OrderType } from "@/host/protocol/messages";
 import {
+  CLUSTER_PEERS_MAX,
   parseClusterConfigSpec,
   parseWireguardSpec,
   type ClusterConfigSpec,
   type ClusterStatus,
+  type PeerName,
   type WireguardSpec,
 } from "@/host/protocol/cluster";
 import { badRequest, HttpError, notFound, publicErrorMessage } from "@/lib/api/errors";
 import { NODES_LOG_KEY } from "@/lib/constants/nodes";
 import { connectDB } from "@/lib/db/connection";
-import { NodeModel } from "@/lib/db/models/node";
+import { NodeModel, type INode } from "@/lib/db/models/node";
 import { ProjectLogModel, type ProjectLogAction } from "@/lib/db/models/project-log";
 import { OrderError, sendOrder } from "./outbox";
 import { isOnline } from "./presence";
@@ -91,6 +93,7 @@ const HOST_CODES = new Set<HostErrorCode>([
   "FILE_CHANGED",
   "NOT_TEXT",
   "BACKUP_BUSY",
+  "NODE_UPDATING",
   "FILES_HELPER_MISSING",
   "UPDATE_REFUSED",
 ]);
@@ -530,11 +533,44 @@ export async function nodeClusterStatus(nodeId: string): Promise<ClusterStatus> 
   return oneAtATime(node.id, () => order<ClusterStatus>(node, "cloudnet.cluster", {}));
 }
 
-/** Sets the node's WireGuard to exactly these peers; null turns it off. */
+/** Who may be a peer of the node as the records are now: the other active nodes of its network with a place in the cluster. */
+async function peersAllowed(nodeId: string): Promise<PeerName[]> {
+  const node = await NodeModel.findById(nodeId).select("network").lean<Pick<INode, "network">>();
+  if (!node?.network) return [];
+  const others = await NodeModel.find({ _id: { $ne: nodeId }, network: node.network, state: "active", cluster: { $exists: true } })
+    .select("cluster")
+    .lean<Pick<INode, "cluster">[]>();
+  return others
+    .flatMap(({ cluster }) => (cluster?.publicKey ? [{ publicKey: cluster.publicKey, address: cluster.address, joins: cluster.state === "joining" }] : []))
+    .sort((a, b) => Number(a.joins) - Number(b.joins))
+    .map(({ publicKey, address }) => ({ publicKey, address }));
+}
+
+/**
+ * Sets the node's WireGuard to exactly these peers; null turns it off. One
+ * that was revoked since they were put together is left out: that is seen to
+ * last, when it is this order's turn. A revoke after that gives an order of
+ * its own (keepNodePeers), which comes after this one in the node's line.
+ */
 export async function setNodeWireguard(nodeId: string, spec: WireguardSpec | null): Promise<ClusterStatus> {
   const args = spec === null ? { off: true } : parseWireguardSpec(spec);
   const node = await reachableNode(nodeId);
-  return oneAtATime(node.id, () => order<ClusterStatus>(node, "cloudnet.wireguard", args));
+  return oneAtATime(node.id, async () => {
+    if ("off" in args) return order<ClusterStatus>(node, "cloudnet.wireguard", args);
+    const allowed = await peersAllowed(node.id);
+    const peers = args.peers.filter((p) => allowed.some((one) => one.publicKey === p.publicKey && one.address === p.address));
+    return order<ClusterStatus>(node, "cloudnet.wireguard", { ...args, peers });
+  });
+}
+
+/** Ends every WireGuard peer of the node that is no active node of its network's cluster. Lets nobody in, and CloudNet runs on. */
+export async function keepNodePeers(nodeId: string): Promise<ClusterStatus> {
+  const node = await reachableNode(nodeId);
+  return oneAtATime(node.id, async () => {
+    // Those still joining come last: a full cluster has no room for them.
+    const keep = (await peersAllowed(node.id)).slice(0, CLUSTER_PEERS_MAX);
+    return order<ClusterStatus>(node, "cloudnet.wireguard", { keep });
+  });
 }
 
 /** Sets CloudNet's cluster entries on the node, from its next start on or (`restart`) at once; null: alone again, at once. */

@@ -198,12 +198,12 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/services/services-panel.tsx": ["service-names", "service-types"],
   // At the panel's start: a network's state is read when one of its nodes connects (nobody is told it here), its
   // updates go on, and changes of its cluster a restart ended are marked.
-  "src/instrumentation.ts": ["cloudnet-update", "cluster-job", "network-state"],
+  "src/instrumentation.ts": ["cloudnet-update", "cluster-job", "cluster-shut-out", "network-state"],
   // The role names of the record, and the limits of its rule for backups.
   "src/lib/db/models/network.ts": ["keys", "network-backup-types", "permissions"],
   // A CloudNet node joins a network by its id, and gives it its version; its token's maker must have an open account
-  // and still have access. A revoked one takes its services with it.
-  "src/lib/nodes/node.service.ts": ["account", "cloudnet-version", "ids", "model", "network-access", "service-records"],
+  // and still have access. A revoked one takes its services with it, and the others of its network shut it out.
+  "src/lib/nodes/node.service.ts": ["account", "cloudnet-version", "cluster-shut-out", "ids", "model", "network-access", "service-records"],
   // Names for the audit log, which only admin.system reads.
   "src/lib/services/audit.service.ts": ["model"],
   // Deleting an account: refused for an owner, and a member leaves.

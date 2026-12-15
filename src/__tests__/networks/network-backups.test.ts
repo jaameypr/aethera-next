@@ -173,6 +173,25 @@ describe("making a backup", () => {
     expect(await NetworkBackupModel.countDocuments({})).toBe(0);
   });
 
+  it("is refused at once while CloudNet is updated on the node, and not while the update waits for a backup there", async () => {
+    const updating = (state: string, step?: string) =>
+      NetworkModel.updateOne(
+        { _id: net.id },
+        { $set: { cloudnetUpdate: { to: "4.0.0-RC17", from: null, by: new mongoose.Types.ObjectId(), at: new Date(), state: "running", nodes: [{ nodeId: node, name: "cn-1", state, ...(step ? { step } : {}) }] } } },
+      );
+    const id = await kept();
+    await updating("running", "stop");
+    expect(await code(await call("make", "POST"))).toEqual([409, "NODE_UPDATING"]);
+    expect(await code(await call("restore", "POST", { params: { backupId: id } }))).toEqual([409, "NODE_UPDATING"]);
+    expect(await NetworkBackupModel.countDocuments({})).toBe(1);
+    const others: [string, string?][] = [["waiting"], ["running", "backup"], ["done"]];
+    for (const waits of others) {
+      await updating(...waits);
+      expect((await call("restore", "POST", { params: { backupId: id } })).status, waits.join()).toBe(202);
+      await vi.waitFor(async () => expect((await rowOf(id))?.restore).toMatchObject({ state: "done" }));
+    }
+  });
+
   it("with a runner that is too old, or a node that is away, is told at once", async () => {
     fake.now.fail = { on: "backups.list", error: new HttpError(409, "too old", "RUNNER_TOO_OLD") };
     expect(await code(await call("make", "POST"))).toEqual([409, "RUNNER_TOO_OLD"]);

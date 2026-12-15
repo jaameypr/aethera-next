@@ -5,22 +5,38 @@ import { FakeVms, type Vm } from "./fake-vms";
 import { activeCloudnetNode, networkFixture, setUpNetworkDb, type NetworkFixture } from "./fixture";
 
 // A network's nodes as one cluster (#63): how one joins, is connected again
-// and leaves. The machines are faked (fake-vms.ts); the orders to them are
-// the ones the panel sends, checked as a node checks them.
+// and leaves, how a revoked one is shut out, and how one that came apart is
+// seen and healed. The machines are faked (fake-vms.ts); the orders to them
+// are the ones the panel sends, checked as a node checks them.
 
-const world = vi.hoisted(() => ({ now: null as unknown as import("./fake-vms").FakeVms }));
+const world = vi.hoisted(() => ({
+  now: null as unknown as import("./fake-vms").FakeVms,
+  hooks: [] as { hook: (nodeId: string) => unknown; roles: readonly string[] }[],
+}));
 vi.mock("@/lib/nodes/cloudnet.service", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/nodes/cloudnet.service")>()),
   cloudnetRest: (id: string, call: unknown) => world.now.rest(id, call),
   cloudnetHostMetrics: async () => ({ cores: 1, load: [0, 0, 0], memory: { total: 1, available: 1 }, disk: { total: 1, free: 1 }, uptimeSeconds: 1 }),
   nodeClusterStatus: (id: string) => world.now.status(id),
-  setNodeWireguard: (id: string, spec: WireguardSpec | null) => world.now.wireguard(id, spec),
   setNodeClusterConfig: (id: string, spec: ClusterConfigSpec | null) => world.now.config(id, spec),
   stopNodeCloudnet: (id: string) => world.now.stop(id),
+}));
+// Who is a peer is checked where the order is given, so that part is the panel's own.
+vi.mock("@/lib/nodes/outbox", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/nodes/outbox")>()),
+  sendOrder: async (id: string, type: string, args: unknown) => {
+    if (type !== "cloudnet.wireguard") throw new Error(`No order ${type} is expected here`);
+    return world.now.wireguardOrder(id, args);
+  },
 }));
 vi.mock("@/lib/nodes/presence", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/nodes/presence")>()),
   isOnline: (id: string) => world.now.isOnline(id),
+  onNodeConnected: (hook: (nodeId: string) => unknown, { roles = ["servers"] }: { roles?: readonly string[] } = {}) => {
+    const entry = { hook, roles };
+    world.hooks.push(entry);
+    return () => void world.hooks.splice(world.hooks.indexOf(entry), 1);
+  },
 }));
 
 setUpNetworkDb();
@@ -31,6 +47,10 @@ let jobs: typeof import("@/lib/networks/cluster-job");
 let view: typeof import("@/lib/networks/cluster-view");
 let members: typeof import("@/lib/networks/cluster-members");
 let states: typeof import("@/lib/networks/network-state");
+let shut: typeof import("@/lib/networks/cluster-shut-out");
+let cloudnet: typeof import("@/lib/networks/cluster-cloudnet");
+let nodes: typeof import("@/lib/nodes/node.service");
+let service: typeof import("@/lib/nodes/cloudnet.service");
 let client: typeof import("@/lib/networks/cloudnet-client");
 let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
 let NetworkModel: typeof import("@/lib/db/models/network").NetworkModel;
@@ -45,6 +65,10 @@ beforeAll(async () => {
   view = await import("@/lib/networks/cluster-view");
   members = await import("@/lib/networks/cluster-members");
   states = await import("@/lib/networks/network-state");
+  shut = await import("@/lib/networks/cluster-shut-out");
+  cloudnet = await import("@/lib/networks/cluster-cloudnet");
+  nodes = await import("@/lib/nodes/node.service");
+  service = await import("@/lib/nodes/cloudnet.service");
   client = await import("@/lib/networks/cloudnet-client");
   ({ NodeModel } = await import("@/lib/db/models/node"));
   ({ NetworkModel } = await import("@/lib/db/models/network"));
@@ -52,6 +76,11 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   Object.assign(members.CLUSTER_WAITS, { pollMs: 5, handshakeMs: 60, backMs: 60, wholeMs: 60, stopMs: 60 });
+  cloudnet.LIVE.waitMs = 1;
+  shut.SHUT_OUT.againMs = 10;
+  shut.forgetShutOuts();
+  service.forgetHelperLocks();
+  world.hooks.length = 0;
   states.forgetNetworkStates();
   client.forgetCloudnetIdentities();
   globalThis.aetheraClustersSeen?.clear();
@@ -62,7 +91,9 @@ beforeEach(async () => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
   vi.spyOn(console, "error").mockImplementation(() => {});
 });
-afterEach(() => {
+afterEach(async () => {
+  await shut.shutOutsDone();
+  shut.forgetShutOuts();
   vi.restoreAllMocks();
   states.forgetNetworkStates();
 });
@@ -94,16 +125,19 @@ async function cluster(...names: string[]): Promise<Vm[]> {
   for (const one of all.slice(1)) expect(await join(one)).toMatchObject({ state: "done", error: null });
   return all;
 }
-const changes = () => world.now.orders.filter((o) => ["wireguard", "config", "stop"].includes(o.what));
+const changes = () => world.now.orders.filter((o) => ["wireguard", "keep", "config", "stop"].includes(o.what));
 const log = async () =>
   (await mongoose.connection.db!.collection("projectlogs").find({ projectKey: `_network:${f.id}` }).sort({ _id: 1 }).toArray())
     .filter((entry) => entry.action !== "NETWORK_CREATED")
     .map((entry) => [entry.action, entry.details.result ?? "done", entry.details.nodeName]);
 /** The two do not see each other any more, as after a long cut between them. */
-function part(a: Vm, b: Vm): void {
-  a.run!.connected.delete(b);
-  b.run!.connected.delete(a);
+const part = (a: Vm, b: Vm) => world.now.mend(a, b);
+/** The tab, asked now and not as it was a moment ago. */
+async function tab(manage = true) {
+  globalThis.aetheraClustersSeen?.clear();
+  return view.clusterView(f.id, { manage });
 }
+const keys = (one: Vm) => one.wireguard!.peers.map((p) => p.publicKey).sort();
 
 describe("the second node of a network", () => {
   it("is connected: a range, keys, the tunnel, and only then CloudNet, the first node's before its own", async () => {
@@ -188,7 +222,7 @@ describe("the second node of a network", () => {
     // Made since: where its files are is for a person to say, and the page names it.
     world.now.tasks.push(task("Creative", true));
     globalThis.aetheraClustersSeen?.clear();
-    expect((await view.clusterView(f.id, { manage: false })).loose).toEqual(["Odd.Name", "Creative"]);
+    expect((await view.clusterView(f.id, { manage: false })).loose).toEqual(["Creative", "Odd.Name"]);
     expect(await join(await vm("vm-c"))).toMatchObject({ state: "done" });
     expect(world.now.tasks.at(-1)!.associatedNodes).toEqual([]);
   });
@@ -290,6 +324,18 @@ describe("a network's private range", () => {
     c.used = [range];
     expect(await join(c)).toMatchObject({ state: "failed", error: "CLUSTER_RANGE_USED" });
     expect(await rangeOf()).toBe(range);
+    expect(a.run!.connected.has(b)).toBe(true);
+  });
+
+  it("waits for another time where a backup is made or restored: the node is named, its CloudNet runs on, and the next try takes it in", async () => {
+    const a = await vm("vm-a");
+    const b = await vm("vm-b");
+    b.backup = true;
+    const run = b.run;
+    expect(await join(b)).toMatchObject({ state: "failed", step: "node", error: "CLUSTER_BACKUP_RUNS", errorNodes: ["vm-b"] });
+    expect(b.run).toBe(run);
+    b.backup = false;
+    expect(await join(b)).toMatchObject({ state: "done" });
     expect(a.run!.connected.has(b)).toBe(true);
   });
 
@@ -403,6 +449,25 @@ describe("removing a node", () => {
     expect(c.wireguard!.address.endsWith(".3")).toBe(true);
   });
 
+  it("lets it take no new services when its CloudNet ended itself and systemd started it again before anyone looked", async () => {
+    const [, b] = await cluster("vm-a", "vm-b");
+    b.services = [{ task: "Lobby" }];
+    const job = await leave(b, true, async () => {
+      await draining();
+      world.now.emptied(b);
+      world.now.start(b);
+      expect(b.run!.drain).toBe(false);
+      b.services = [{ task: "Lobby" }];
+      states.forgetNetworkStates();
+      await vi.waitFor(() => expect(b.run!.drain).toBe(true), { timeout: 5000, interval: 5 });
+      expect((await jobOf()).step).toBe("drain");
+      world.now.emptied(b);
+      states.forgetNetworkStates();
+    });
+    expect(job).toMatchObject({ state: "done", nodeName: "vm-b", errorNodes: [] });
+    expect(b.unit).toBe("inactive");
+  });
+
   it("stops waiting when a person says so", async () => {
     const [, b] = await cluster("vm-a", "vm-b");
     b.services = [{ task: "Lobby" }];
@@ -481,15 +546,17 @@ describe("removing a node", () => {
     expect((await nodeDoc(c)).cluster?.outdated).toBe(false);
   });
 
-  it("is not needed to shut a revoked one out: the others are told of it no more", async () => {
+  it("leaves nothing to tell those that let go of it, and tells one that was away when it is back", async () => {
+    await shut.followShutOuts();
     const [a, b, c] = await cluster("vm-a", "vm-b", "vm-c");
-    await NodeModel.updateOne({ _id: b.id }, { $set: { state: "revoked" } });
-    expect((await view.clusterView(f.id, { manage: true })).nodes.map((n) => n.revoked)).toEqual([false, true, false]);
-    await connect.applyCluster(f.id, actor);
-    await jobs.jobDone(f.id);
-    expect(await jobOf()).toMatchObject({ state: "done", errorNodes: [] });
-    expect(a.wireguard!.peers.map((p) => p.publicKey)).toEqual([c.key]);
-    expect(c.wireguard!.peers.map((p) => p.publicKey)).toEqual([a.key]);
+    c.online = false;
+    expect(await leave(b, false)).toMatchObject({ state: "done", errorNodes: ["vm-c"] });
+    expect((await tab()).stillIn).toEqual([{ node: "vm-c", online: false, revoked: "vm-b" }]);
+    expect(changes().some((o) => o.node === a.id && o.what === "keep")).toBe(false);
+    c.online = true;
+    await connected(c);
+    expect(keys(c)).toEqual([a.key]);
+    expect((await tab()).stillIn).toEqual([]);
   });
 
   it("is the only way for a node in a cluster: the admin's removal is refused", async () => {
@@ -524,6 +591,315 @@ describe("removing a node", () => {
     expect(a.run!.listener).toBe("127.0.0.1");
     expect((await nodeDoc(a)).cluster).toBeUndefined();
     await expect(remove.backToStandalone(f.id, actor)).rejects.toMatchObject({ code: "CLUSTER_NOT_IN_ONE" });
+  });
+});
+
+/** The panel hears of a node that connected, as presence tells it. */
+async function connected(one: Vm): Promise<void> {
+  for (const { hook, roles } of world.hooks) if (roles.includes("cloudnet")) hook(one.id);
+  await shut.shutOutsDone();
+}
+/** Revokes as an admin does, and waits for what that sets off, which the revoke itself does not. */
+async function revoke(one: Vm): Promise<void> {
+  await nodes.revokeNode(one.id, actor);
+  await vi.waitFor(() => expect(globalThis.aetheraShutOuts?.size).toBeGreaterThan(0), { timeout: 5000, interval: 2 });
+  await shut.shutOutsDone();
+}
+const owed = async (one: Vm) => ((await NodeModel.findById(one.id).lean())!.stillPeerOf ?? []).map(String);
+
+describe("revoking a node of a cluster", () => {
+  it("shuts it out on every other node at once, with nobody asked and no CloudNet restarted", async () => {
+    const [a, b, c] = await cluster("vm-a", "vm-b", "vm-c");
+    const runs = [a.run!.startedAt, c.run!.startedAt];
+    const before = changes().length;
+    await revoke(b);
+    expect([keys(a), keys(c)]).toEqual([[c.key], [a.key]]);
+    for (const one of [a, c]) {
+      expect(one.config!.spec.nodes).toHaveLength(1);
+      // CloudNet's own list too, while it runs.
+      expect([...one.run!.known.keys()]).not.toContain(b.run!.id);
+      expect(one.run!.connected.has(b)).toBe(false);
+    }
+    expect([a.run!.startedAt, c.run!.startedAt]).toEqual(runs);
+    expect(a.run!.connected.has(c)).toBe(true);
+    expect(changes().slice(before).map((o) => o.what)).toEqual(["keep", "keep"]);
+    expect(await owed(b)).toEqual([]);
+    const shown = await tab();
+    expect(shown).toMatchObject({ stillIn: [], split: null });
+    expect(shown.nodes.map((n) => [n.link, n.revoked, n.outdated])).toEqual([["connected", false, false], ["apart", true, false], ["connected", false, false]]);
+    expect((await log()).filter(([action]) => action === "NETWORK_NODE_SHUT_OUT").map((one) => one.slice(1)).sort()).toEqual([["done", "vm-a"], ["done", "vm-c"]]);
+  });
+
+  it("neither waits for the others nor fails because of them", async () => {
+    const [a, b] = await cluster("vm-a", "vm-b");
+    let go!: () => void;
+    const held = new Promise<void>((resolve) => (go = resolve));
+    const { wireguardOrder } = world.now;
+    world.now.wireguardOrder = async (id, args) => held.then(() => wireguardOrder(id, args));
+    await nodes.revokeNode(b.id, actor);
+    expect((await nodeDoc(b)).state).toBe("revoked");
+    expect(keys(a)).toEqual([b.key]);
+    // Until it said so, the tab does not say it is done.
+    expect((await tab()).stillIn).toEqual([{ node: "vm-a", online: true, revoked: "vm-b" }]);
+    go();
+    await vi.waitFor(async () => expect(await owed(b)).toEqual([]), { timeout: 5000, interval: 5 });
+    expect(keys(a)).toEqual([]);
+  });
+
+  it("is made up for by one that was away once it is back, also with a panel that started since", async () => {
+    const [a, b, c] = await cluster("vm-a", "vm-b", "vm-c");
+    c.online = false;
+    await revoke(b);
+    expect([keys(a), keys(c)]).toEqual([[c.key], [a.key, b.key].sort()]);
+    expect(await owed(b)).toEqual([c.id]);
+    expect((await tab()).stillIn).toEqual([{ node: "vm-c", online: false, revoked: "vm-b" }]);
+    expect((await log()).filter(([action, result]) => action === "NETWORK_NODE_SHUT_OUT" && result === "failed")).toEqual([["NETWORK_NODE_SHUT_OUT", "failed", "vm-c"]]);
+
+    // Nothing of it is in the panel's memory, and the node it is about is removed meanwhile.
+    shut.forgetShutOuts();
+    await nodes.removeNode(b.id, actor, { leaveData: true, leftCluster: true });
+    expect((await tab()).stillIn).toEqual([{ node: "vm-c", online: false, revoked: "vm-b" }]);
+    await shut.followShutOuts();
+    expect(keys(c)).toHaveLength(2);
+    c.online = true;
+    await connected(c);
+    expect(keys(c)).toEqual([a.key]);
+    expect(c.run!.known.size).toBe(1);
+    expect(await owed(b)).toEqual([]);
+    expect((await tab()).stillIn).toEqual([]);
+  });
+
+  it("is made up for at the panel's start by one that is there", async () => {
+    const [a, b] = await cluster("vm-a", "vm-b");
+    // The panel stopped right after the revoke.
+    await NodeModel.updateOne({ _id: b.id }, { $set: { state: "revoked", revokedBy: actor, stillPeerOf: [a.id] } });
+    await shut.followShutOuts();
+    await shut.shutOutsDone();
+    expect(keys(a)).toEqual([]);
+    expect(await owed(b)).toEqual([]);
+  });
+
+  it("is tried again when a node does not do it, and says so once in the log", async () => {
+    const [a, b] = await cluster("vm-a", "vm-b");
+    const { wireguardOrder } = world.now;
+    let tries = 0;
+    world.now.wireguardOrder = async (id, args) => {
+      tries += 1;
+      if (tries < 4) throw new Error("ufw is locked");
+      return wireguardOrder(id, args);
+    };
+    await revoke(b);
+    expect(await owed(b)).toEqual([a.id]);
+    await vi.waitFor(async () => expect(await owed(b)).toEqual([]), { timeout: 5000, interval: 5 });
+    await shut.shutOutsDone();
+    expect(tries).toBe(4);
+    expect(keys(a)).toEqual([]);
+    expect((await log()).filter(([action]) => action === "NETWORK_NODE_SHUT_OUT").map((one) => one[1])).toEqual(["failed", "done"]);
+  });
+
+  it("stands although CloudNet's own list could not be changed, which waits for apply", async () => {
+    const [a, b] = await cluster("vm-a", "vm-b");
+    const { rest } = world.now;
+    world.now.rest = async () => Promise.reject(new Error("CloudNet restarts"));
+    await revoke(b);
+    expect(keys(a)).toEqual([]);
+    expect(await owed(b)).toEqual([]);
+    world.now.rest = rest;
+    expect((await tab()).nodes[0].outdated).toBe(true);
+    await connect.applyCluster(f.id, actor);
+    await jobs.jobDone(f.id);
+    expect(a.run!.known.size).toBe(0);
+    expect((await nodeDoc(a)).cluster?.outdated).toBe(false);
+  });
+
+  it("is not undone by a change under way that had read the nodes before", async () => {
+    const [a, b, c] = await cluster("vm-a", "vm-b", "vm-c");
+    part(a, c);
+    part(b, c);
+    const { status } = world.now;
+    let done = false;
+    world.now.status = async (id) => {
+      if (!done) {
+        done = true;
+        await revoke(b);
+      }
+      return status(id);
+    };
+    // It names all three to each other: b is gone by the time it does.
+    expect(await join(c)).toMatchObject({ state: "failed" });
+    expect(done).toBe(true);
+    expect([keys(a), keys(c)]).toEqual([[c.key], [a.key]]);
+    for (const one of [a, c]) expect(one.config!.spec.nodes).toHaveLength(1);
+    // And without it.
+    expect(await join(c)).toMatchObject({ state: "done" });
+    expect(a.run!.connected.has(c)).toBe(true);
+  });
+
+  it.each(["connect", "apply"] as const)("comes after an order of a %s that is on its way already", async (kind) => {
+    const [a, b, c] = await cluster("vm-a", "vm-b", "vm-c");
+    if (kind === "connect") part(a, c);
+    const runs = [a.run!.startedAt, c.run!.startedAt];
+    const { wireguardOrder } = world.now;
+    let revoked: Promise<void> | null = null;
+    const under = vi.fn();
+    world.now.wireguardOrder = async (id, args) => {
+      const named = JSON.stringify(args).includes(b.key);
+      if (named && !revoked && id === a.id) {
+        under();
+        // Checked, and on its way: the revoke happens, and the node carries the order out after it.
+        revoked = nodes.revokeNode(b.id, actor);
+        await revoked;
+        await vi.waitFor(() => expect(globalThis.aetheraShutOuts?.size).toBeGreaterThan(0), { timeout: 5000, interval: 2 });
+      }
+      return wireguardOrder(id, args);
+    };
+    if (kind === "connect") await connect.connectNode(f.id, c.id, actor);
+    else await connect.applyCluster(f.id, actor);
+    await jobs.jobDone(f.id);
+    await shut.shutOutsDone();
+    expect(under).toHaveBeenCalledOnce();
+    // A connect was for a cluster with b: the node refuses that, and no CloudNet restarts. Apply goes on without b.
+    expect(await jobOf()).toMatchObject(kind === "connect" ? { state: "failed", step: "node" } : { state: "done", errorNodes: [] });
+    expect([a.run!.startedAt, c.run!.startedAt]).toEqual(runs);
+    expect([keys(a), keys(c)]).toEqual([[c.key], [a.key]]);
+    for (const one of [a, c]) expect([...one.run!.known.keys()]).not.toContain(b.run!.id);
+  });
+
+  it("keeps a machine that is in the network again as a new node", async () => {
+    const [a, b] = await cluster("vm-a", "vm-b");
+    const { address } = b.wireguard!;
+    a.online = false;
+    await revoke(b);
+    a.online = true;
+    // The same machine, with its WireGuard key and CloudNet's name of before; the panel missed that a is back.
+    const again = await vm("vm-b2");
+    again.key = b.key;
+    again.ownName = b.ownName;
+    again.run!.id = b.run!.id;
+    world.now.vms.delete(b.id);
+    expect(await join(again)).toMatchObject({ state: "done" });
+    await shut.shutOutAt(a.id);
+    expect(a.wireguard!.peers).toMatchObject([{ publicKey: b.key, address: again.wireguard!.address }]);
+    expect(again.wireguard!.address).not.toBe(address);
+    expect(a.run!.connected.has(again)).toBe(true);
+    expect(await owed(b)).toEqual([]);
+  });
+
+  it("concerns no other network, and no node that is alone", async () => {
+    const [a] = await cluster("vm-a", "vm-b");
+    const g = await networkFixture();
+    const x = await vm("vm-x", g.id);
+    const orders = world.now.orders.length;
+    await nodes.revokeNode(x.id, actor);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(world.now.orders).toHaveLength(orders);
+    expect((await NodeModel.findById(x.id).lean())!.stillPeerOf).toBeUndefined();
+    expect(keys(a)).toHaveLength(1);
+  });
+});
+
+describe("a cluster that came apart", () => {
+  const places = async () => (await tab()).nodes.map((n) => [n.link, n.canConnect]);
+
+  it("is seen while both still say READY, whatever their clocks say", async () => {
+    const [a, b] = await cluster("vm-a", "vm-b");
+    [a.clock, b.clock] = [7_200_000, -86_400_000];
+    expect(await places()).toEqual([["connected", false], ["connected", false]]);
+    world.now.cut(a, b);
+    const said = await cloudnet.clusterSeenBy(a.id);
+    expect(said.map((one) => one.ready)).toEqual([true, true]);
+    const shown = await tab();
+    expect(shown.nodes.map((n) => n.link)).toEqual(["apart", "apart"]);
+    // Connecting goes nowhere while the line is cut, and touches no CloudNet.
+    const runs = [a.run, b.run];
+    expect(await join(b)).toMatchObject({ state: "failed", error: "CLUSTER_NO_HANDSHAKE" });
+    expect([a.run, b.run]).toEqual(runs);
+  });
+
+  it("stays so when the line is back, and connecting the one that started later makes it whole", async () => {
+    const [a, b] = await cluster("vm-a", "vm-b");
+    world.now.cut(a, b);
+    world.now.mend(a, b);
+    const shown = await tab();
+    expect(shown).toMatchObject({ split: { keep: ["vm-a"], restart: ["vm-b"] } });
+    expect(shown.nodes.map((n) => [n.link, n.canConnect])).toEqual([["apart", false], ["apart", true]]);
+    const [first, second] = [a.run!.startedAt, b.run!.startedAt];
+    expect(await join(b)).toMatchObject({ state: "done", error: null });
+    expect(a.run!.startedAt).toBe(first);
+    expect(b.run!.startedAt).toBeGreaterThan(second);
+    expect(a.run!.connected.has(b) && b.run!.connected.has(a)).toBe(true);
+    expect(await tab()).toMatchObject({ split: null });
+    expect(await places()).toEqual([["connected", false], ["connected", false]]);
+  });
+
+  it("is healed at the network's first node when that one started later", async () => {
+    const [a, b] = await cluster("vm-a", "vm-b");
+    world.now.start(a);
+    expect(await places()).toEqual([["connected", false], ["connected", false]]);
+    part(a, b);
+    expect(await tab()).toMatchObject({ split: { keep: ["vm-b"], restart: ["vm-a"] } });
+    expect(await places()).toEqual([["apart", true], ["apart", false]]);
+    const run = b.run!.startedAt;
+    expect(await join(a)).toMatchObject({ state: "done" });
+    expect(b.run!.startedAt).toBe(run);
+    expect(a.run!.connected.has(b)).toBe(true);
+  });
+
+  it("is so too when both see each other and each takes itself for the head", async () => {
+    const [a, b] = await cluster("vm-a", "vm-b");
+    const { rest } = world.now;
+    world.now.rest = async (id, input) => {
+      const answer = await rest(id, input);
+      if ((input as { path: string }).path !== "/api/v3/cluster") return answer;
+      const body = JSON.parse(answer.body as string) as { nodes: { local: boolean; head: boolean }[] };
+      for (const node of body.nodes) node.head = node.local;
+      return { ...answer, body: JSON.stringify(body) };
+    };
+    expect(a.run!.connected.has(b)).toBe(true);
+    expect(await tab()).toMatchObject({ split: { keep: ["vm-a"], restart: ["vm-b"] } });
+  });
+
+  it("goes on at the larger side", async () => {
+    const [a, b, c] = await cluster("vm-a", "vm-b", "vm-c");
+    part(a, b);
+    part(a, c);
+    expect(await tab()).toMatchObject({ split: { keep: ["vm-b", "vm-c"], restart: ["vm-a"] } });
+    expect(await places()).toEqual([["apart", true], ["connected", false], ["connected", false]]);
+  });
+
+  it("is not one with a node whose CloudNet or whose runner does not run", async () => {
+    const [a, b] = await cluster("vm-a", "vm-b");
+    b.online = false;
+    // Its runner does not speak, its CloudNet does.
+    expect(await tab()).toMatchObject({ split: null });
+    expect(await places()).toEqual([["connected", false], ["connected", false]]);
+    b.online = true;
+    await world.now.stop(b.id);
+    expect(await tab()).toMatchObject({ split: null });
+    expect(await places()).toEqual([["apart", false], ["apart", true]]);
+    expect(a.run!.connected.size).toBe(0);
+  });
+
+  it("is not called whole while a node only says it is", async () => {
+    const [a, b] = await cluster("vm-a", "vm-b");
+    const { start } = world.now;
+    // The line goes the moment b is back.
+    world.now.start = (one) => {
+      start.call(world.now, one);
+      if (one === b) world.now.cut(a, b);
+    };
+    expect(await join(b)).toMatchObject({ state: "failed", step: "whole", error: "CLUSTER_NOT_WHOLE" });
+  });
+
+  it("brings back tasks that were deleted meanwhile: they are named with their node", async () => {
+    const [a, b] = await cluster("vm-a", "vm-b");
+    world.now.tasks = [{ name: "Lobby", staticServices: false, associatedNodes: [] }];
+    expect((await tab()).leftover).toEqual([]);
+    b.ownTasks = ["Old", "Older"];
+    expect((await tab(false)).leftover).toEqual([{ node: "vm-b", tasks: ["Old", "Older"] }]);
+    // While they are apart each has its own: that says nothing yet.
+    part(a, b);
+    expect((await tab()).leftover).toEqual([]);
   });
 });
 
@@ -641,10 +1017,9 @@ describe("what the Nodes tab is told", () => {
     await join(b);
     expect(await links(true)).toEqual([["connected", false], ["connected", false]]);
 
-    globalThis.aetheraClustersSeen!.clear();
     part(a, b);
-    const apart = await view.clusterView(f.id, { manage: true });
-    expect(apart.nodes.map((n) => [n.link, n.canConnect])).toEqual([["apart", true], ["apart", true]]);
+    const apart = await tab();
+    expect(apart.nodes.map((n) => [n.link, n.canConnect])).toEqual([["apart", false], ["apart", true]]);
 
     globalThis.aetheraClustersSeen!.clear();
     a.online = b.online = false;

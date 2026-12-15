@@ -6,7 +6,7 @@ import { gunzipSync } from "node:zlib";
 import { HostError } from "@/host/errors";
 import { readFacts, ServiceControl, taskOnConsole } from "@/host/cloudnet/backups/control";
 import { ServiceBackups } from "@/host/cloudnet/backups/jobs";
-import { BackupJournal } from "@/host/cloudnet/backups/journal";
+import { BackupJournal, notedJobs } from "@/host/cloudnet/backups/journal";
 import { Maintenance } from "@/host/cloudnet/backups/maintenance";
 import { newLines, SavedListener, Saving } from "@/host/cloudnet/backups/saving";
 import { BackupStore } from "@/host/cloudnet/backups/store";
@@ -109,6 +109,27 @@ describe("a backup of a running server", () => {
     expect(await store.list()).toEqual([{ ...made, backup: ID, service: S, createdAt: expect.any(Number) }]);
     expect(journal.now.saving).toEqual({});
     expect(cloudnet.following).toBe(0);
+  });
+
+  it("is noted on disk while it is made, for root, and no more after: also one a runner was killed in", async () => {
+    cloudnet.add(S, { running: false });
+    const seen: unknown[] = [];
+    const { backups } = await runner({
+      pack: async (name: string, parts: string[]) => {
+        seen.push(await notedJobs(dir));
+        return stand.client.pack(name, parts, true);
+      },
+    });
+    expect(await notedJobs(dir)).toEqual([]);
+    await backups.create(S, ID);
+    expect(seen).toEqual([[{ service: S, work: "create" }]]);
+    expect(await notedJobs(dir)).toEqual([]);
+
+    const { journal } = await runner();
+    await journal.change((j) => void j.creates.push(S));
+    expect(await notedJobs(dir)).toEqual([{ service: S, work: "create" }]);
+    expect((await runner()).journal.now.creates).toEqual([]);
+    expect(await notedJobs(dir)).toEqual([]);
   });
 
   it("hears that the world is written from the server's last lines, where they cannot be followed", async () => {
@@ -291,6 +312,14 @@ describe("what is not backed up", () => {
     await expect(backups.create(S, ID)).rejects.toMatchObject({ code: "REFUSED" });
     expect(await store.list()).toEqual([]);
     expect(await ofBackup(ID)).toEqual([]);
+  });
+
+  it("is none because its node got another name in CloudNet, as when it joined a cluster", async () => {
+    const s = cloudnet.add(S);
+    const { backups } = await runner();
+    await backups.create(S, ID);
+    cloudnet.node = s.node = "Node-2";
+    expect(await backups.create(S, ID2)).toMatchObject({ saved: "saved" });
   });
 
   it("is one more while one of the service is under way, or enough others are", async () => {
@@ -484,6 +513,58 @@ describe("a restore", () => {
     await expect(backups.restore(S, ID)).rejects.toThrow(/start/);
     expect(await level()).toBe("day 2, burnt down");
     expect(s.running).toBe(true);
+    expect(await beside()).toEqual([]);
+  });
+
+  /** CloudNet goes down with all its services, and is back a little later: a stopped static service is in no list then. */
+  const restarts = () => {
+    cloudnet.down = true;
+    cloudnet.services.clear();
+    setTimeout(() => (cloudnet.down = false), 40);
+  };
+
+  it("ends in one whole folder, and the service runs, when CloudNet is restarted while the service is stopped", async () => {
+    const { backups, journal } = await backedUp();
+    cloudnet.onCommand = (command) => {
+      if (command === "stop") restarts();
+    };
+    expect(await backups.restore(S, ID)).toEqual({ started: true });
+    expect(await level()).toBe("day 1");
+    expect(cloudnet.services.get(S)?.running).toBe(true);
+    expect(await beside()).toEqual([]);
+    expect(journal.now.restores).toEqual({});
+  });
+
+  it("puts the old files back, and the service runs, when CloudNet is restarted between the swap and the start", async () => {
+    await backedUp();
+    const { backups, journal } = await runner({
+      swap: async (name: string, backup: string) => {
+        await stand.client.swap(name, backup);
+        restarts();
+      },
+    });
+    await expect(backups.restore(S, ID)).rejects.toMatchObject({ code: "CLOUDNET_UNREACHABLE" });
+    // One of the two, and whole, at any moment of it.
+    expect(["day 1", "day 2, burnt down"]).toContain(await level());
+    await until(() => Object.keys(journal.now.restores).length === 0);
+    expect(await level()).toBe("day 2, burnt down");
+    expect(cloudnet.services.get(S)?.running).toBe(true);
+    expect(await beside()).toEqual([]);
+  });
+
+  it("comes to an end when the service's game mode is gone meanwhile: nothing is left to start it as", async () => {
+    await backedUp();
+    const { backups } = await runner({
+      swap: async (name: string, backup: string) => {
+        await stand.client.swap(name, backup);
+        restarts();
+        cloudnet.tasks.clear();
+        cloudnet.refuseConfiguration = true;
+      },
+    });
+    await expect(backups.restore(S, ID)).rejects.toThrow();
+    await until(() => !backups.busy);
+    expect(await level()).toBe("day 2, burnt down");
     expect(await beside()).toEqual([]);
   });
 

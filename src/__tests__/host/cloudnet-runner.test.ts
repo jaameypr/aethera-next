@@ -124,7 +124,7 @@ type Helper = (r: HelperRequest, o: { totalMs: number }) => Promise<HelperCall>;
 
 const LIST: PortList = { opened: [{ port: 25570, proto: "tcp" }], fixed: FIXED };
 
-async function handlers(options: { helper?: Helper; call?: (c: RestCall) => Promise<unknown>; log?: (line: string) => void } = {}) {
+async function handlers(options: { helper?: Helper; call?: (c: RestCall) => Promise<unknown>; log?: (line: string) => void; diskBusy?: () => boolean } = {}) {
   const call = vi.fn(options.call ?? (async () => ({ status: 200, contentType: "application/json", body: "{}" })));
   const bulk = { upload: vi.fn(async () => {}), download: vi.fn(async () => {}) };
   const h = createCloudnetHandlers({
@@ -136,7 +136,7 @@ async function handlers(options: { helper?: Helper; call?: (c: RestCall) => Prom
     update: async (_pin, install) => install(),
     lastUpdate: async () => null,
     disk: noDisk(),
-    diskBusy: () => false,
+    diskBusy: options.diskBusy ?? (() => false),
     log: options.log ?? (() => {}),
   });
   return { h, call, bulk };
@@ -183,12 +183,15 @@ describe("the CloudNet runner's orders", () => {
     expect(await h["cloudnet.cluster"]!({})).toEqual(status);
     expect(await h["cloudnet.wireguard"]!(spec)).toEqual(status);
     expect(await h["cloudnet.wireguard"]!({ off: true })).toEqual(status);
+    const keep = [{ publicKey: peers[0].publicKey, address: peers[0].address }];
+    expect(await h["cloudnet.wireguard"]!({ keep })).toEqual(status);
     expect(await h["cloudnet.clusterConfig"]!(config)).toEqual({ state: "restarting" });
     expect(await h["cloudnet.clusterConfig"]!({ local: true })).toEqual({ state: "restarting" });
     expect(asked).toEqual([
       { verb: "cluster" },
       { verb: "wireguard", ...spec },
       { verb: "wireguardOff" },
+      { verb: "wireguardKeep", peers: keep },
       { verb: "clusterConfig", ...config },
       { verb: "clusterLocal" },
     ]);
@@ -197,12 +200,30 @@ describe("the CloudNet runner's orders", () => {
       { ...spec, peers: [{ ...peers[0], address: "0.0.0.0/0" }] },
       { ...spec, postUp: "sh" },
       { off: true, range: spec.range },
+      { keep: peers },
     ]) {
       await expect(h["cloudnet.wireguard"]!(bad)).rejects.toMatchObject({ code: "REFUSED" });
     }
     await expect(h["cloudnet.clusterConfig"]!({ ...config, address: "0.0.0.0" })).rejects.toMatchObject({ code: "REFUSED" });
     await expect(h["cloudnet.stop"]!({ unit: "ssh" })).rejects.toMatchObject({ code: "REFUSED" });
-    expect(asked).toHaveLength(5);
+    expect(asked).toHaveLength(6);
+  });
+
+  it("join no cluster, which brings other game modes, while a backup is made or restored; all else of a cluster goes on", async () => {
+    let busy = true;
+    const status = { publicKey: `${"B".repeat(42)}A=`, cloudnet: "active" as const, wireguard: null, config: { mode: "local" as const }, used: [] };
+    const { helper, asked } = fakeHelper({ ok: true, cluster: status, state: "restarting" });
+    const { h } = await handlers({ helper, diskBusy: () => busy });
+    const config = { clusterId: "0f7d2a6c-3f55-4a0e-9b62-6f0d7f6a1b2c", self: "Node-1", nodes: [], restart: true };
+    await expect(h["cloudnet.clusterConfig"]!(config)).rejects.toMatchObject({ code: "BACKUP_BUSY" });
+    expect(asked).toEqual([]);
+    // Told for its next start; taken back out of a join that failed; and a revoked node shut out: none of them waits.
+    await h["cloudnet.clusterConfig"]!({ ...config, restart: false });
+    await h["cloudnet.clusterConfig"]!({ local: true });
+    await h["cloudnet.wireguard"]!({ keep: [] });
+    expect(asked.map((r) => r.verb)).toEqual(["clusterConfig", "clusterLocal", "wireguardKeep"]);
+    busy = false;
+    expect(await h["cloudnet.clusterConfig"]!(config)).toEqual({ state: "restarting" });
   });
 
   it("never ask the helper to open a reserved port", async () => {

@@ -134,8 +134,6 @@ export function taskOnConsole(task: string): string | null {
 }
 
 export class ServiceControl {
-  private own: string | null = null;
-
   constructor(private readonly relay: Pick<RestRelay, "call" | "follow">) {}
 
   /** To CloudNet's API on this node, with the runner's own user. */
@@ -166,16 +164,13 @@ export class ServiceControl {
     if (answer.status < 200 || answer.status > 299) throw new Error(`CloudNet did not ${what} (it answered ${answer.status})`);
   }
 
-  /** CloudNet's name of this node. */
+  /** CloudNet's name of this node, asked each time: it may get another one when it joins a cluster. */
   async ownNode(): Promise<string> {
-    if (this.own === null) {
-      const answer = await this.call({ method: "GET", path: "/api/v3/node" });
-      ServiceControl.taken(answer, "say its own name");
-      const id = record(record(record(ServiceControl.json(answer))?.nodeInfoSnapshot)?.node)?.uniqueId;
-      if (typeof id !== "string" || !/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$/.test(id)) throw notRead();
-      this.own = id;
-    }
-    return this.own;
+    const answer = await this.call({ method: "GET", path: "/api/v3/node" });
+    ServiceControl.taken(answer, "say its own name");
+    const id = record(record(record(ServiceControl.json(answer))?.nodeInfoSnapshot)?.node)?.uniqueId;
+    if (typeof id !== "string" || !/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$/.test(id)) throw notRead();
+    return id;
   }
 
   /** The service as it is now; null when CloudNet has none of that name: then nothing of it runs. */
@@ -253,16 +248,19 @@ export class ServiceControl {
   /**
    * Has CloudNet make the service again that went when it stopped, under its
    * name and on this node, not started: from its own configuration, or by
-   * the console's command, which takes a number and a node as well.
+   * the console's command, which takes a number and a node as well. False
+   * when its game mode is gone: then there is nothing to make it from.
    */
-  async createAgain(name: string, made: ServiceMade, configuration: Record<string, unknown> | null): Promise<void> {
+  async createAgain(name: string, made: ServiceMade, configuration: Record<string, unknown> | null): Promise<boolean> {
     if (configuration) {
       const answer = await this.call({ method: "POST", path: "/api/v3/service/create/serviceConfig", body: configuration });
-      if (answer.status >= 200 && answer.status < 300 && (await this.facts(name))) return;
+      if (answer.status >= 200 && answer.status < 300 && (await this.facts(name))) return true;
     }
+    if ((await this.task(made.task)) === null) return false;
     const task = taskOnConsole(made.task) === made.task ? made.task : null;
     if (task === null || !/^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$/.test(made.node)) throw new Error("CloudNet did not make the service again after its stop");
     await this.console(`create by ${task} 1 --id ${made.number} --node ${made.node}`);
     if (!(await this.facts(name))) throw new Error("CloudNet did not make the service again after its stop");
+    return true;
   }
 }

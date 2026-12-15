@@ -68,6 +68,8 @@ export type HostErrorCode =
   | "NO_DISK_ROOM"
   /** Another backup or restore of the service is under way, the backup is being used, or the service still runs. */
   | "BACKUP_BUSY"
+  /** CloudNet or the runner of the node is being updated: no backup is made or restored meanwhile. */
+  | "NODE_UPDATING"
   /** The node has no files helper: it was installed before there was one. */
   | "FILES_HELPER_MISSING"
   /** A cluster's range that holds an address or a network a CloudNet node uses already. */

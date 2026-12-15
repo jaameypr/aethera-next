@@ -3,7 +3,7 @@ import "server-only";
 import { HttpError } from "@/lib/api/errors";
 import { nodeClusterStatus, setNodeWireguard, stopNodeCloudnet } from "@/lib/nodes/cloudnet.service";
 import { removeNode } from "@/lib/nodes/node.service";
-import { clusterSeenBy, setDraining } from "./cluster-cloudnet";
+import { clusterLiveAt, setDraining } from "./cluster-cloudnet";
 import { startJob, type JobHandle } from "./cluster-job";
 import type { LeavingService, RemovalView } from "./cluster-types";
 import {
@@ -29,9 +29,9 @@ import type { NetworkState } from "./state-types";
  * revoked.
  *
  * A node that is dead or was revoked leaves the same way, without the parts
- * only it could do. What a member that is away just then cannot be told is
- * marked on it, and made up for by "apply" once it is back; until then that
- * one still has the node as a peer.
+ * only it could do. A member that is away just then is marked: it shuts the
+ * node out as soon as it is back (cluster-shut-out.ts), and "apply" gives it
+ * the rest.
  *
  *   drain    CloudNet starts nothing new on it; its services end in their
  *            own time. Never for a network's only node, as nothing would
@@ -113,7 +113,8 @@ async function remove(networkId: string, nodeId: string, actorId: string, wait: 
   }
 
   await job.step("members");
-  job.note(await letGo(networkId, nodes, node));
+  const { told, untold } = await letGo(networkId, nodes, node);
+  job.note(untold);
 
   await job.step("node");
   // Best effort: it is a peer of nobody any more, and its uninstall takes the rest away.
@@ -124,7 +125,7 @@ async function remove(networkId: string, nodeId: string, actorId: string, wait: 
   }
 
   await job.step("record");
-  await removeNode(node.id, actorId, { leaveData: true, leftCluster: true });
+  await removeNode(node.id, actorId, { leaveData: true, leftCluster: true, told });
 }
 
 /** Waits until no service runs on the node any more. False: a person took the removal back, and the node is in again. */
@@ -132,9 +133,10 @@ async function drained(networkId: string, nodes: ClusterNode[], node: ClusterNod
   const { cloudnetId } = node.cluster!;
   if (!cloudnetId) return true;
   const by = speaker(nodes, node)!;
-  const seen = await at(by, () => clusterSeenBy(by.id));
+  const seen = await at(by, () => clusterLiveAt(by.id));
   if (!seen.some((one) => one.cloudnetId === cloudnetId && one.ready)) {
     // On its own: the others do not know its services, so nothing would say when they are gone.
+    // And CloudNet answers an order to drain a node it does not reach as if it were done.
     throw new ClusterProblem("CLUSTER_NOT_WHOLE", `Node ${node.name} is not connected to the others, so its services cannot be waited for`, [node.name]);
   }
   await at(by, () => setDraining(by.id, cloudnetId, true));
@@ -149,12 +151,17 @@ async function drained(networkId: string, nodes: ClusterNode[], node: ClusterNod
     }
     const state = await getNetworkState(networkId);
     // Only a list read since then says that nothing is left.
-    if (isKnown(state) && state.readAt! >= since && servicesOn(state, node).every((s) => s.stopped)) return true;
+    if (isKnown(state) && state.readAt! >= since) {
+      if (servicesOn(state, node).every((s) => s.stopped)) return true;
+      // With its last service it ends its CloudNet, and systemd starts that again: one that takes
+      // services, as the flag is gone. Nothing to fail for, the next look asks again.
+      if (state.nodes.some((n) => n.id === node.id && !n.draining)) await setDraining(by.id, cloudnetId, true).catch(() => {});
+    }
     await pause();
   }
 }
 
-/** The node stays after all. With its last service it may have ended its CloudNet itself: then that starts again. */
+/** The node stays after all. With its last service it may have ended its CloudNet itself: where it is not back yet, it is started. */
 async function stay(networkId: string, nodes: ClusterNode[], node: ClusterNode, by: ClusterNode, cloudnetId: string): Promise<void> {
   await setNodeCluster(networkId, node.id, { ...node.cluster!, state: "member" });
   const status = await nodeClusterStatus(node.id).catch(() => null);
@@ -169,13 +176,14 @@ async function stay(networkId: string, nodes: ClusterNode[], node: ClusterNode, 
   }
 }
 
-/** Takes the node out of every other one's peers and entries. Names those that could not be told. */
-async function letGo(networkId: string, nodes: ClusterNode[], node: ClusterNode): Promise<string[]> {
-  if (!node.cluster) return [];
+/** Takes the node out of every other one's peers and entries. Answers the ids of those that have it no more, and names the others. */
+async function letGo(networkId: string, nodes: ClusterNode[], node: ClusterNode): Promise<{ told: string[]; untold: string[] }> {
+  if (!node.cluster) return { told: [], untold: [] };
   const others = memberOthers(nodes, node);
   const members = others.filter(isActiveMember);
   const range = await rangeOf(networkId);
   const clusterId = await clusterIdOf(networkId);
+  const told: string[] = [];
   const untold: string[] = [];
   for (const other of others) {
     try {
@@ -183,11 +191,13 @@ async function letGo(networkId: string, nodes: ClusterNode[], node: ClusterNode)
       // One that never got in has nothing but a tunnel: it gets a new one when it is connected.
       if (other.cluster!.state === "joining" || range === null) {
         await setNodeWireguard(other.id, null);
+        told.push(other.id);
         await setNodeCluster(networkId, other.id, null);
         continue;
       }
       // The peer first: from then on the node reaches this one no more.
       await setNodeWireguard(other.id, wireguardFor(other, members, range));
+      told.push(other.id);
       await tellMember(networkId, other, members, clusterId);
     } catch (err) {
       console.warn(`[networks] Node ${other.name} still has the removed node ${node.name} as a peer:`, err);
@@ -195,7 +205,7 @@ async function letGo(networkId: string, nodes: ClusterNode[], node: ClusterNode)
       untold.push(other.name);
     }
   }
-  return untold;
+  return { told, untold };
 }
 
 /**

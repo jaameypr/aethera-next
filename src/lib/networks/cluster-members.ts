@@ -8,7 +8,7 @@ import { publicErrorMessage } from "@/lib/api/errors";
 import { NetworkModel } from "@/lib/db/models/network";
 import { nodeClusterStatus, setNodeClusterConfig, setNodeWireguard } from "@/lib/nodes/cloudnet.service";
 import { cloudnetRun, clusterSeenBy, forgetNodeAt, registerNode } from "./cluster-cloudnet";
-import { ClusterProblem, setNodeCluster, wireguardFor, type ClusterNode } from "./cluster-nodes";
+import { ClusterProblem, setNodeCluster, stillActive, wireguardFor, type ClusterNode } from "./cluster-nodes";
 
 /** The steps more than one change of a cluster takes (#63). */
 
@@ -42,9 +42,10 @@ export async function at<T>(node: Pick<ClusterNode, "name">, work: () => Promise
   } catch (err) {
     if (err instanceof ClusterProblem || (isHostError(err) && err.code === "RANGE_TAKEN")) throw err;
     const away = isHostError(err) && err.code === "HOST_UNREACHABLE";
+    const backup = isHostError(err) && err.code === "BACKUP_BUSY";
     console.warn(`[networks] Node ${node.name} did not take its part of a cluster:`, err);
     throw new ClusterProblem(
-      away ? "CLUSTER_NODE_OFFLINE" : "CLUSTER_NODE_FAILED",
+      away ? "CLUSTER_NODE_OFFLINE" : backup ? "CLUSTER_BACKUP_RUNS" : "CLUSTER_NODE_FAILED",
       `Node ${node.name}: ${publicErrorMessage(err)}`,
       [node.name],
     );
@@ -105,9 +106,11 @@ export async function restartWith(node: ClusterNode, config: ClusterConfigSpec |
 /**
  * Gives a member that runs on the cluster as it is now: its config for the
  * next start, and to its running CloudNet the nodes it does not know, less
- * those that are none of the cluster's any more. No restart.
+ * those that are none of the cluster's any more. No restart. `members` may
+ * have been read a while ago: one revoked since is none of them.
  */
-export async function tellMember(networkId: string, node: ClusterNode, members: ClusterNode[], clusterId: string): Promise<void> {
+export async function tellMember(networkId: string, node: ClusterNode, all: ClusterNode[], clusterId: string): Promise<void> {
+  const members = await stillActive(all);
   await setNodeClusterConfig(node.id, configFor(node, members, clusterId, false));
   const wanted = new Set(members.map((one) => one.cluster?.cloudnetId));
   for (const { cloudnetId } of await clusterSeenBy(node.id)) {

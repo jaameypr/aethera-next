@@ -30,7 +30,9 @@ import { nodeMaker } from "./maker";
 // node of another network beside them, and everything that is asked of that
 // (#63): services on both and each reachable from the other, nothing more
 // reachable from outside than with one node, nothing of one network from the
-// other, and a network that works once the second node has left.
+// other, a cluster that is healed after its line was cut, a network that
+// works once the second node has left, and one that is shut to a node the
+// moment it is revoked.
 //
 // One service is a real Paper server, as a server listens only at its node's
 // address and a proxy at all of them. The others are Velocity processes, also
@@ -38,7 +40,7 @@ import { nodeMaker } from "./maker";
 // joins: that a proxy reaches a server is a connection from its machine.
 //
 // Opt in: three systemd machines with the real CloudNet, Java and ufw, and a
-// kernel with WireGuard. Likely an hour, and 6 GB of memory.
+// kernel with WireGuard. Likely an hour and a half, and 6 GB of memory.
 //
 //   NODES_TEST_CLOUDNET=1 npx vitest run src/__tests__/nodes/cloudnet-cluster.docker.test.ts
 
@@ -64,6 +66,7 @@ let cloudnet: typeof import("@/lib/nodes/cloudnet.service");
 let client: typeof import("@/lib/networks/cloudnet-client");
 let connect: typeof import("@/lib/networks/cluster-connect");
 let remove: typeof import("@/lib/networks/cluster-remove");
+let seen: typeof import("@/lib/networks/cluster-cloudnet");
 let jobs: typeof import("@/lib/networks/cluster-job");
 let view: typeof import("@/lib/networks/cluster-view");
 let states: typeof import("@/lib/networks/network-state");
@@ -153,6 +156,8 @@ describe.skipIf(!ENABLED)("two nodes of one network, and one of another", () => 
     client = await import("@/lib/networks/cloudnet-client");
     connect = await import("@/lib/networks/cluster-connect");
     remove = await import("@/lib/networks/cluster-remove");
+    seen = await import("@/lib/networks/cluster-cloudnet");
+    await (await import("@/lib/networks/cluster-shut-out")).followShutOuts();
     jobs = await import("@/lib/networks/cluster-job");
     view = await import("@/lib/networks/cluster-view");
     states = await import("@/lib/networks/network-state");
@@ -337,7 +342,45 @@ describe.skipIf(!ENABLED)("two nodes of one network, and one of another", () => 
     for (const m of [A, B]) expect(ok(exec(m.name, "ss -Hltn | grep ':1410 '"), "ss")).toContain(await address(m.name));
   }, 20 * MINUTE);
 
-  it("6: a node drains, leaves, and the other is a network that works", async () => {
+  it("6: after the line between them was cut they stay apart, the tab says so, and connecting heals it", async () => {
+    expect(await shown()).toMatchObject({ split: null, leftover: [] });
+    // Nothing is refused, so neither side hears of it: as a line that fails.
+    const cut = (how: "-I" | "-D") =>
+      ok(exec(B.name, `iptables ${how} INPUT -i aethera0 -j DROP && iptables ${how} OUTPUT -o aethera0 -j DROP`), "iptables");
+    const ready = async () =>
+      Promise.all([A, B].map(async (m) => (await seen.clusterSeenBy(ids[m.name])).filter((one) => one.ready && !one.self).length));
+    cut("-I");
+    const since = Date.now();
+    await until("the tab says apart", async () => (await shown()).nodes.every((n) => n.link === "apart"), MINUTE);
+    console.log(`--- apart after ${(Date.now() - since) / 1000} s, while CloudNet's own READY of the other is ${await ready()}`);
+    // Two minutes, and until each CloudNet has noticed: before that they would go on as if nothing had been.
+    await until("two minutes", () => Date.now() - since > 2 * MINUTE, 3 * MINUTE);
+    await until("both CloudNets notice", async () => (await ready()).every((count) => count === 0), 5 * MINUTE);
+    console.log(`--- both noticed after ${(Date.now() - since) / 1000} s`);
+    cut("-D");
+    await until("the line is back", async () => gets(A.name, await address(B.name), 1410), MINUTE);
+    await new Promise((r) => setTimeout(r, MINUTE));
+    const apart = await shown();
+    expect(apart.nodes.map((n) => n.link)).toEqual(["apart", "apart"]);
+    expect(apart.split).not.toBeNull();
+    expect([apart.split!.keep.length, apart.split!.restart.length]).toEqual([1, 1]);
+    const machineOf = (name: string) => [A, B].find((m) => m.name.endsWith(name))!;
+    const [stays, restarts] = [machineOf(apart.split!.keep[0]), machineOf(apart.split!.restart[0])];
+    expect(apart.nodes.filter((n) => n.canConnect).map((n) => n.id)).toEqual([ids[restarts.name]]);
+
+    const before = [startedAt(stays.name), startedAt(restarts.name)];
+    await connect.connectNode(net.id, ids[restarts.name], admin);
+    expect(await ended()).toMatchObject({ kind: "connect", state: "done", error: null });
+    expect(startedAt(stays.name)).toBe(before[0]);
+    expect(startedAt(restarts.name)).not.toBe(before[1]);
+    expect(await shown()).toMatchObject({ split: null });
+    expect((await shown()).nodes.map((n) => n.link)).toEqual(["connected", "connected"]);
+    // One head, and both name it.
+    const heads = await Promise.all([A, B].map(async (m) => (await seen.clusterSeenBy(ids[m.name])).filter((one) => one.head).map((one) => one.cloudnetId)));
+    expect(heads).toEqual(Array(2).fill([await client.cloudnetIdentity(ids[stays.name])]));
+  }, 30 * MINUTE);
+
+  it("7: a node drains, leaves, and the other is a network that works", async () => {
     const own = await address(A.name);
     const before = startedAt(A.name);
     const name = await client.cloudnetIdentity(ids[B.name]);
@@ -366,7 +409,43 @@ describe.skipIf(!ENABLED)("two nodes of one network, and one of another", () => 
     }, 3 * MINUTE);
   }, 30 * MINUTE);
 
-  it("7: the one left goes back to 127.0.0.1, without WireGuard", async () => {
+  it("8: a node that is revoked gets nothing from the other any more, without anyone else doing anything", async () => {
+    const { range } = (await NetworkModel.findById(net.id).lean())!.cluster!;
+    await install(B, net.id);
+    await connect.connectNode(net.id, ids[B.name], admin);
+    expect(await ended()).toMatchObject({ state: "done", error: null });
+    expect((await NetworkModel.findById(net.id).lean())!.cluster!.range).toBe(range);
+    const [a, b] = [await address(A.name), await address(B.name)];
+    const key = ok(exec(B.name, "wg show aethera0 public-key"), "wg show").trim();
+    const name = await client.cloudnetIdentity(ids[B.name]);
+    expect(await gets(B.name, a, 1410)).toBe(true);
+    const before = startedAt(A.name);
+
+    await nodes.revokeNode(ids[B.name], admin);
+    const since = Date.now();
+    await until("shut out", async () => !(await gets(B.name, a, 1410)), MINUTE);
+    console.log(`--- shut out ${(Date.now() - since) / 1000} s after the revoke`);
+    // The machine itself is as it was, and tries.
+    expect(exec(B.name, "systemctl is-active cloudnet").out.trim()).toBe("active");
+    expect(ok(exec(B.name, "wg show aethera0 peers"), "wg show").trim()).not.toBe("");
+    await until("the other says so", async () => (await shown()).stillIn.length === 0, MINUTE);
+    expect(ok(exec(A.name, "wg show aethera0 peers"), "wg show").trim()).toBe("");
+    const rules = ok(exec(A.name, "ufw status"), "ufw");
+    expect(rules).not.toContain(B.ip);
+    expect(rules).not.toContain(b);
+    // Nor does anything on its disk bring it back: CloudNet's list went over its console, WireGuard's over the helper.
+    expect(exec(A.name, `grep -rlF '${key}' /etc /var/lib --include='*.json' --include='*.conf'`).out.trim()).toBe("");
+    await until("CloudNet's list", () => !ok(exec(A.name, "cat /opt/cloudnet/config.json"), "cat").includes(name), MINUTE);
+    expect(startedAt(A.name)).toBe(before);
+    for (const port of [1410, SERVICE_PORT, PAPER_PORT]) expect(await gets(B.name, a, port), `${port}`).toBe(false);
+    expect(await gets(A.name, b, 1410)).toBe(false);
+
+    await remove.removeFromNetwork(net.id, ids[B.name], admin, { wait: false });
+    expect(await ended()).toMatchObject({ kind: "remove", state: "done" });
+    expect(startedAt(A.name)).toBe(before);
+  }, 60 * MINUTE);
+
+  it("9: the one left goes back to 127.0.0.1, without WireGuard", async () => {
     await remove.backToStandalone(net.id, admin);
     expect(await ended()).toMatchObject({ kind: "standalone", state: "done" });
     expect(exec(A.name, "ip link show aethera0").status).not.toBe(0);
