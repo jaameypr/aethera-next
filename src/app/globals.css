@@ -567,6 +567,11 @@
   li a[href] {
     min-height: 0;
   }
+  /* A box or a switch keeps its shape: its label is the target. */
+  [role="checkbox"],
+  [role="switch"] {
+    min-height: 0;
+  }
 }
 
 /* ---------------------------------------------------------------- */
