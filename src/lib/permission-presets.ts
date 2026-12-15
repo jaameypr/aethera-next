@@ -91,6 +91,12 @@ export const PERMISSION_DEFINITIONS: PermissionDefinition[] = [
     category: "Files",
   },
   {
+    name: "networks.create",
+    label: "Create Networks",
+    description: "Create CloudNet networks and become their owner",
+    category: "Networks",
+  },
+  {
     name: "module.*",
     label: "All Module Permissions",
     description: "Full access to all modules",
@@ -135,6 +141,7 @@ export const PERMISSION_QUICK_PRESETS: PermissionPreset[] = [
       { name: "admin.system", allow: true },
       { name: "system.update", allow: true },
       { name: "nodes.manage", allow: true },
+      { name: "networks.create", allow: true },
       { name: "project.*", allow: true },
       { name: "files.upload", allow: true },
       { name: "files.manage", allow: true },
