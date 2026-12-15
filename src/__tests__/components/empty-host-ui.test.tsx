@@ -165,6 +165,17 @@ describe("Empty this host", () => {
     await waitFor(() => expect(sent.map((s) => s.key)).toContain(`GET /api/nodes/${BERLIN}/empty`));
   });
 
+  it("does not offer the panel's machine as the target while it is switched off", async () => {
+    render(
+      <NodesPanel initialLocal={{ ...LOCAL, switchedOff: true }} initialNodes={NODES} setup={{ ready: true }} projects={PROJECTS} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Empty this host berlin" }));
+    const dialog = screen.getByRole("dialog");
+    const targets = within(dialog).getAllByTestId("target-host");
+    expect(targets.map((t) => t.textContent)).toEqual([expect.stringContaining("hamburg")]);
+    await waitFor(() => expect(sent.map((s) => s.key)).toContain(`GET /api/nodes/${BERLIN}/empty`));
+  });
+
   it("starts the run to the chosen host and shows it under the row", async () => {
     let current: EmptyRunView | null = null;
     routes[`GET /api/nodes/${BERLIN}/empty`] = () => ({ status: 200, body: { run: current } });

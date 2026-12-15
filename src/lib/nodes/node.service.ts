@@ -564,6 +564,8 @@ export async function localHostRow(): Promise<{
   serverCount: number;
   /** Whether this machine hardens its servers' containers (the panel's own AETHERA_SERVER_HARDENING). */
   serverHardening: boolean;
+  /** Whether it takes no servers (AETHERA_LOCAL_HOST=off: a node's runner on it is their host). */
+  switchedOff: boolean;
 }> {
   const [capacity, counts] = await Promise.all([
     getLocalHost()
@@ -578,6 +580,7 @@ export async function localHostRow(): Promise<{
     capacity,
     serverCount: counts[LOCAL_HOST_ID] ?? 0,
     serverHardening: serverHardening(),
+    switchedOff: localHostOff(),
   };
 }
 
