@@ -1387,6 +1387,8 @@ export const en = {
           "The target host hardens its servers' containers, and the image's autopause (ENABLE_AUTOPAUSE) does not work with that. Remove ENABLE_AUTOPAUSE from the server's environment variables first.",
         EMPTY_ITEM_MOVING: "A server of the run moves now. Confirm the run once it has ended.",
         EMPTY_NO_PORT_ITEM: "The run did not skip this server for its port, or it moves already.",
+        SERVER_DELETED: "The server was deleted.",
+        NO_PORT_NEEDED: "The server is reached by name now: it needs no port of its own.",
         NO_TARGET_BACKUPS: "No backups made on the target wait for a decision now, or they are being moved back.",
       },
     },

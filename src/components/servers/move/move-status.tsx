@@ -648,8 +648,8 @@ function TargetBackups({
         <div className="space-y-1">
           <p className="text-foreground/90">{t("servers.move.targetBackupsFailed")}</p>
           <ul className="space-y-1 text-xs">
-            {backups.failed.map((f) => (
-              <li key={f.name} className="break-words">
+            {backups.failed.map((f, i) => (
+              <li key={`${f.id}-${i}`} className="break-words">
                 <code className="font-mono text-foreground">{f.name}</code>
                 <span className="text-muted-foreground"> — {f.error}</span>
               </li>

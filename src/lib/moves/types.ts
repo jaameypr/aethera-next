@@ -71,8 +71,8 @@ export interface MoveTargetBackupsView {
   /** The user may move them back or keep them there now (both hosts reachable for moving back). */
   canMoveBack: boolean;
   canKeep: boolean;
-  /** Those an earlier moving back could not move, and why (English); empty for who sees only `count`. */
-  failed: { name: string; error: string }[];
+  /** Those an earlier moving back could not move, and why (English); empty for who sees only `count`. One backup may be named twice. */
+  failed: { id: string; name: string; error: string }[];
 }
 
 export interface MoveView {

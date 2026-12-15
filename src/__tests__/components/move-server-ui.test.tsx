@@ -1308,7 +1308,7 @@ describe("the follow-ups of a move (#69)", () => {
         moving: false,
         canMoveBack: false,
         canKeep: true,
-        failed: [{ name: "survival-2026-12-06.tar.gz", error: "The copy of the backup survival-2026-12-06.tar.gz on the source is not the same as the target's" }],
+        failed: [{ id: "b0", name: "survival-2026-12-06.tar.gz", error: "The copy of the backup survival-2026-12-06.tar.gz on the source is not the same as the target's" }],
       },
     });
     routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
@@ -1402,7 +1402,7 @@ describe("the follow-ups of a move, round 1 of their review (#69)", () => {
         moving: false,
         canMoveBack: false,
         canKeep: true,
-        failed: [{ name: "survival-2026-12-06.tar.gz", error: "Moved back; its old copy on the target could not be removed" }],
+        failed: [{ id: "b0", name: "survival-2026-12-06.tar.gz", error: "Moved back; its old copy on the target could not be removed" }],
       },
     });
     routes["GET /api/servers/s1/move"] = () => ({ status: 200, body: { move } });
@@ -1451,5 +1451,39 @@ describe("the follow-ups of a move, round 1 of their review (#69)", () => {
     expect(screen.getByText(/A backup is being restored into this server on berlin/)).toBeTruthy();
     expect(screen.queryByText(/Last seen/)).toBeNull();
     expect(screen.queryByText(/The panel saw no progress of it/)).toBeNull();
+  });
+});
+
+describe("the follow-ups of a move, round 2 of their review (#69)", () => {
+  it("lists one backup twice when two tries said something of it, each line its own (2)", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      routes["GET /api/servers/s1/move"] = () => ({
+        status: 200,
+        body: {
+          move: view({
+            state: "reverted",
+            step: "done",
+            targetBackups: {
+              items: [{ id: "b1", name: "survival.tar.gz", size: 10, createdAt: "2026-12-07T10:00:00.000Z" }],
+              count: 1,
+              moving: false,
+              canMoveBack: true,
+              canKeep: true,
+              failed: [
+                { id: "b1", name: "survival.tar.gz", error: "An earlier try that was cut off may have left a copy without a record on the source (x/survival.tar.gz)" },
+                { id: "b1", name: "survival.tar.gz", error: "The copy of the backup survival.tar.gz on the source is not the same as the target's" },
+              ],
+            },
+          }),
+        },
+      });
+      renderStatus();
+      await waitFor(() => expect(screen.getByText(/An earlier try that was cut off/)).toBeTruthy());
+      expect(screen.getByText(/is not the same as the target's/)).toBeTruthy();
+      expect(said.mock.calls.some((call) => call.some((part) => /same key/.test(String(part))))).toBe(false);
+    } finally {
+      said.mockRestore();
+    }
   });
 });

@@ -283,6 +283,15 @@ describe("a runner is not updated while work runs on its node (review P1)", () =
     const move = await ServerMoveModel.collection.insertOne({ state: "moving", from: "local", to: nodeId, waitingFor: null, error: null });
     await expect(busy()).rejects.toMatchObject({ code: "NODE_BUSY" });
     await ServerMoveModel.collection.updateOne({ _id: move.insertedId }, { $set: { state: "done" } });
+    // One that went back, while the backups made on it are moved back; not one between other hosts.
+    await ServerMoveModel.collection.updateOne(
+      { _id: move.insertedId },
+      { $set: { state: "reverted", targetBackupsMoving: { by: "a-panel", run: "a-run", at: new Date() } } },
+    );
+    await expect(busy()).rejects.toMatchObject({ code: "NODE_BUSY" });
+    await ServerMoveModel.collection.updateOne({ _id: move.insertedId }, { $set: { to: elsewhere } });
+    expect(await updates.workOnNode(nodeId)).toBeNull();
+    await ServerMoveModel.collection.updateOne({ _id: move.insertedId }, { $unset: { targetBackupsMoving: 1 } });
     const run = await HostEmptyRunModel.collection.insertOne({ state: "running", from: nodeId, to: elsewhere });
     await expect(busy()).rejects.toMatchObject({ code: "NODE_BUSY" });
 

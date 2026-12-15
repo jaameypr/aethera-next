@@ -89,12 +89,15 @@ export const MOVES_PER_NODE = 2;
  * Moves the self-update waits for: those whose work a restart of the panel
  * would cut. One that waits for a host to come back, or a confirmation or
  * going back that keeps failing and is tried again, goes on after a restart.
+ * Also one that went back and whose target's backups are being moved back
+ * now (an archive is cut off in the middle of its copy).
  */
 export const MOVES_IN_FLIGHT = {
-  state: { $in: ["moving", "reverting", "confirming"] },
-  waitingFor: null,
-  error: null,
-} as const;
+  $or: [
+    { state: { $in: ["moving", "reverting", "confirming"] }, waitingFor: null, error: null },
+    { targetBackupsMoving: { $exists: true } },
+  ],
+};
 
 /** One backup archive of the server, and where the move puts it. */
 export interface IMoveBackup {
@@ -232,11 +235,13 @@ export interface IServerMove extends Document {
   targetBackupsFailed?: { backupId: mongoose.Types.ObjectId; name: string; error: string; left?: string }[];
   /**
    * The claim of the panel process that moves them back now (its driver
-   * token), and the archive it is at: what a process that stopped in the
-   * middle of one may have left (settleMoves lists it).
+   * token, and `run`: which of its moving back), and the archive it is at:
+   * what a process that stopped in the middle of one may have left
+   * (settleMoves lists it).
    */
   targetBackupsMoving?: {
     by: string;
+    run?: string;
     at: Date;
     current?: { backupId: mongoose.Types.ObjectId; name: string; from: string; to: string };
   };
@@ -365,6 +370,7 @@ const ServerMoveSchema = new Schema<IServerMove>(
       type: new Schema(
         {
           by: { type: String, required: true },
+          run: { type: String },
           at: { type: Date, required: true },
           current: {
             type: new Schema(

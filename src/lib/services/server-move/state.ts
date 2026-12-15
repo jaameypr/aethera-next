@@ -50,6 +50,8 @@ declare global {
         givingUp?: Map<string, string>;
         /** Bytes of a move's copy that passed through this process so far (its folder's files, then its backups). */
         copied?: Map<string, number>;
+        /** The movings back of a move's target backups that run in this process, by their claim's run id. */
+        movingBack?: Set<string>;
       }
     | undefined;
 }
@@ -72,6 +74,15 @@ export function moves(): NonNullable<typeof globalThis.aetheraMoves> {
  */
 export function givingUp(): Map<string, string> {
   return (moves().givingUp ??= new Map());
+}
+
+/**
+ * The movings back of target backups that run in this process (by the run id
+ * of their claim, targetBackupsMoving): a claim of this process that is not
+ * among them is one whose release failed, and settleMoves releases it.
+ */
+export function movingBack(): Set<string> {
+  return (moves().movingBack ??= new Set());
 }
 
 /** Bytes of each move's copy that passed through this process so far (stepCopy, stepBackups). */

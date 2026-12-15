@@ -4792,11 +4792,16 @@ describe("the follow-ups of a move (#69)", () => {
       message: "Copying",
       payload: { backupId: made.id, serverId: new mongoose.Types.ObjectId().toString() },
     });
+    const warned: string[] = [];
+    const warn = vi.spyOn(console, "warn").mockImplementation((...said) => void warned.push(said.map(String).join(" ")));
     await moves.moveTargetBackups(id, OWNER);
     const view = await until(async () => {
       const now = await moves.moveView(id, OWNER);
       return now?.targetBackups && !now.targetBackups.moving ? now : null;
-    });
+    }).finally(() => warn.mockRestore());
+    // Said in the log too, as what an interrupted one left.
+    expect(warned).toContainEqual(expect.stringMatching(/made-there\.tar\.gz: .*old copy on the target was kept/));
+    expect(await moves.activeMoveCount()).toBe(0);
     expect(await BackupModel.findById(made.id).lean()).toMatchObject({ host: a.nodeId });
     expect(await readFile(path.join(backupsDir(a), made.location))).toEqual(made.bytes);
     // The old copy stays where the restore reads it, listed.
@@ -4822,6 +4827,8 @@ describe("the follow-ups of a move (#69)", () => {
       expect(asked.filter((r) => r.status === "fulfilled")).toHaveLength(1);
       expect(asked.find((r) => r.status === "rejected")).toMatchObject({ reason: { statusCode: 409, code: "NO_TARGET_BACKUPS" } });
       await until(() => reached);
+      // A move of the panel waits for it; so does a self-update, by the same filter (countInFlight).
+      expect(await moves.activeMoveCount()).toBe(1);
       await expect(moves.keepTargetBackups(id, OWNER)).rejects.toMatchObject({ code: "NO_TARGET_BACKUPS" });
       await expect(moves.moveTargetBackups(id, OWNER)).rejects.toMatchObject({ code: "NO_TARGET_BACKUPS" });
       expect((await moves.moveView(id, OWNER))!.targetBackups).toMatchObject({ moving: true, canKeep: false });
@@ -4921,6 +4928,133 @@ describe("the follow-ups of a move (#69)", () => {
       canMoveBack: true,
       failed: [{ name: "made-there.tar.gz", error: expect.stringContaining(toPath) }],
     });
+  }, 90_000);
+
+  it("shows one who may not see the server's backups nothing once only what moving them back said is left (round 2, 1)", async () => {
+    const { a, id, made } = await wentBackWithBackup();
+    const member = new mongoose.Types.ObjectId().toString();
+    await moves.moveTargetBackups(id, OWNER);
+    await until(async () => {
+      const now = await ServerMoveModel.findOne({ serverId: id }).lean();
+      return (await BackupModel.findById(made.id).lean())?.host === a.nodeId && !now?.targetBackupsMoving;
+    });
+    const move = (await ServerMoveModel.findOne({ serverId: id }).lean())!;
+    // As a moving back leaves it whose old copy on the target could not be removed.
+    await ServerMoveModel.updateOne(
+      { _id: move._id },
+      {
+        $set: {
+          targetBackupsFailed: [
+            { backupId: new mongoose.Types.ObjectId(made.id), name: "made-there.tar.gz", error: "Moved back; its old copy on the target could not be removed (x)", left: "x" },
+          ],
+        },
+      },
+    );
+    expect((await moves.moveView(id, member))!.targetBackups).toBeNull();
+    expect((await moves.moveView(id, OWNER))!.targetBackups).toMatchObject({
+      count: 0,
+      failed: [{ id: made.id, name: "made-there.tar.gz" }],
+    });
+    // Its going back confirmed since: the move is shown only to who is told of them.
+    await ServerMoveModel.updateOne({ _id: move._id }, { $set: { state: "confirmed" } });
+    expect(await moves.moveView(id, OWNER)).not.toBeNull();
+    expect(await moves.moveView(id, member)).toBeNull();
+  }, 90_000);
+
+  /** As a panel leaves it that stopped while it copied the archive, settled since: listed as not moved back. */
+  async function cutOffAndSettled(a: Running, b: Running, id: string, made: { id: string; location: string }) {
+    const move = (await ServerMoveModel.findOne({ serverId: id }).lean())!;
+    const toPath = hosts.recordPath(a.nodeId, `${id}/made-there.tar.gz`);
+    await ServerMoveModel.collection.updateOne(
+      { _id: move._id },
+      {
+        $set: {
+          targetBackupsMoving: {
+            by: "a-panel-gone",
+            at: new Date(),
+            current: {
+              backupId: new mongoose.Types.ObjectId(made.id),
+              name: "made-there.tar.gz",
+              from: hosts.recordPath(b.nodeId, made.location),
+              to: toPath,
+            },
+          },
+        },
+      },
+    );
+    await moves.settleMoves();
+    expect((await moves.moveView(id, OWNER))!.targetBackups!.failed).toEqual([
+      expect.objectContaining({ error: expect.stringMatching(/^Not moved back/) }),
+    ]);
+    return toPath;
+  }
+
+  it("says no more that a backup was not moved back once a new try moved it, only where the cut-off try left a copy (round 2, 2)", async () => {
+    const { a, b, id, made } = await wentBackWithBackup();
+    const toPath = await cutOffAndSettled(a, b, id, made);
+    // The cut-off try's copy without a record, on the source.
+    const stray = Buffer.from("half a copy");
+    await mkdir(path.join(backupsDir(a), id), { recursive: true });
+    await writeFile(path.join(backupsDir(a), id, "made-there.tar.gz"), stray);
+    await moves.moveTargetBackups(id, OWNER);
+    const view = await until(async () => {
+      const now = await moves.moveView(id, OWNER);
+      return now?.targetBackups && !now.targetBackups.moving ? now : null;
+    });
+    const record = (await BackupModel.findById(made.id).lean())!;
+    expect(record).toMatchObject({ host: a.nodeId });
+    expect(record.path).not.toBe(toPath);
+    expect(view.targetBackups).toMatchObject({ items: [], count: 0 });
+    expect(view.targetBackups!.failed).toHaveLength(1);
+    expect(view.targetBackups!.failed[0].error).not.toMatch(/Not moved back/);
+    expect(view.targetBackups!.failed).toEqual([
+      { id: made.id, name: "made-there.tar.gz", error: expect.stringContaining(toPath) },
+    ]);
+    // Listed, never removed.
+    expect(await readFile(path.join(backupsDir(a), id, "made-there.tar.gz"))).toEqual(stray);
+  }, 90_000);
+
+  it("says nothing more of a cut-off try once a new try put the backup where it said a copy may be (round 2, 2)", async () => {
+    const { a, b, id, made } = await wentBackWithBackup();
+    const toPath = await cutOffAndSettled(a, b, id, made);
+    // It left nothing there: the new try's copy takes that place.
+    await moves.moveTargetBackups(id, OWNER);
+    await until(async () => {
+      const now = await ServerMoveModel.findOne({ serverId: id }).lean();
+      return (await BackupModel.findById(made.id).lean())?.host === a.nodeId && !now?.targetBackupsMoving;
+    });
+    expect(await BackupModel.findById(made.id).lean()).toMatchObject({ path: toPath });
+    expect((await ServerMoveModel.findOne({ serverId: id }).lean())?.targetBackupsFailed).toBeUndefined();
+    expect((await moves.moveView(id, OWNER))!.targetBackups).toBeNull();
+  }, 90_000);
+
+  it("gives back at the next settling a claim on moving the backups back that it could not give back at its end (round 2, 3)", async () => {
+    const { a, id, made } = await wentBackWithBackup();
+    const real = ServerMoveModel.updateOne.bind(ServerMoveModel) as (...args: unknown[]) => unknown;
+    let cut = false;
+    const failing = vi.spyOn(ServerMoveModel, "updateOne").mockImplementation(((...args: unknown[]) => {
+      const unset = (args[1] as { $unset?: Record<string, unknown> } | undefined)?.$unset;
+      if (!cut && unset && "targetBackupsMoving" in unset) {
+        cut = true;
+        return Promise.reject(new Error("connection reset by the database"));
+      }
+      return real(...args);
+    }) as never);
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await moves.moveTargetBackups(id, OWNER);
+      await until(() => said.mock.calls.some((call) => /claim on moving the backups back stayed/.test(String(call[0]))));
+    } finally {
+      failing.mockRestore();
+      said.mockRestore();
+    }
+    expect(await BackupModel.findById(made.id).lean()).toMatchObject({ host: a.nodeId });
+    await moves.settleMoves();
+    const after = (await ServerMoveModel.findOne({ serverId: id }).lean())!;
+    expect(after.targetBackupsMoving).toBeUndefined();
+    // It had ended: nothing it was at is listed.
+    expect(after.targetBackupsFailed).toBeUndefined();
+    expect((await moves.moveView(id, OWNER))!.targetBackups).toBeNull();
   }, 90_000);
 
   it("shows the backups made on the target, and what a given-up wait left, only to who may see the server's backups (sec 5)", async () => {
@@ -5035,7 +5169,7 @@ describe("the follow-ups of a move (#69)", () => {
     expect((await empty.emptyRunView(a.nodeId))!.items[0]).toMatchObject({ canPickPort: false });
     await expect(empty.moveSkippedWithPort(a.nodeId, blocked.id, free, OWNER)).rejects.toMatchObject({
       statusCode: 409,
-      code: "EMPTY_NO_PORT_ITEM",
+      code: "NO_PORT_NEEDED",
     });
     await ServerModel.updateOne({ _id: blocked.id }, { $unset: { route: 1 } });
 
@@ -5048,6 +5182,13 @@ describe("the follow-ups of a move (#69)", () => {
     });
     expect(await moveOf(blocked.id)).toBeNull();
     expect((await empty.emptyRunView(a.nodeId))!.items[0]).toMatchObject({ state: "skipped", reasonCode: "PORT_IN_USE" });
+
+    // Deleted since (round 2, 4).
+    await ServerModel.deleteOne({ _id: blocked.id });
+    await expect(empty.moveSkippedWithPort(a.nodeId, blocked.id, free, OWNER)).rejects.toMatchObject({
+      statusCode: 409,
+      code: "SERVER_DELETED",
+    });
   }, 60_000);
 
   it("leaves a server skipped, not failed, when its RCON port cannot be asked about on the target (beh 6)", async () => {

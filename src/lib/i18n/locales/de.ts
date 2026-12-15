@@ -1397,6 +1397,8 @@ export const de = {
           "Der Ziel-Host härtet die Container seiner Server, und die Autopause des Images (ENABLE_AUTOPAUSE) funktioniert damit nicht. Entferne zuerst ENABLE_AUTOPAUSE aus den Umgebungsvariablen des Servers.",
         EMPTY_ITEM_MOVING: "Ein Server des Laufs zieht gerade um. Bestätige den Lauf, wenn er fertig ist.",
         EMPTY_NO_PORT_ITEM: "Der Lauf hat diesen Server nicht wegen seines Ports übersprungen, oder er zieht schon um.",
+        SERVER_DELETED: "Der Server wurde gelöscht.",
+        NO_PORT_NEEDED: "Der Server ist jetzt über seinen Namen erreichbar: Er braucht keinen eigenen Port.",
         NO_TARGET_BACKUPS: "Gerade warten keine auf dem Ziel gemachten Backups auf eine Entscheidung, oder sie werden schon zurückverschoben.",
       },
     },

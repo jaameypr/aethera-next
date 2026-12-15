@@ -207,6 +207,16 @@ describe("a restore in the worker", () => {
     job.release({ type: "backup:restore" });
   });
 
+  it("names the backup in its job as its record does, whatever case its id was asked with", async () => {
+    const { serverId, backupId } = await seed();
+    vi.spyOn(host.backups, "runJob").mockResolvedValue({ type: "backup:restore" });
+
+    const queued = await strategy.restoreBackupViaWorker(backupId.toUpperCase(), serverId, ["world"], ACTOR);
+    expect(backupId.toUpperCase()).not.toBe(backupId);
+    expect((await AsyncJobModel.findById(queued._id).lean())?.payload).toMatchObject({ backupId });
+    await until(async () => (await AsyncJobModel.findById(queued._id).lean())?.status === "done");
+  });
+
   it("writes nothing when the server's container runs by the time the job starts", async () => {
     const { serverId, backupId } = await seed();
     const runJob = vi.spyOn(host.backups, "runJob");

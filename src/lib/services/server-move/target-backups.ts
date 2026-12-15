@@ -1,6 +1,7 @@
 import "server-only";
 
 import path from "node:path";
+import { randomUUID } from "node:crypto";
 import { connectDB } from "@/lib/db/connection";
 import { BackupModel } from "@/lib/db/models/backup";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
@@ -12,7 +13,7 @@ import { onHost, placeLocation, recordPath } from "@/lib/hosts";
 import { archiveToCopy, passArchive, sameArchive } from "@/lib/moves/pass-through";
 import { logAction } from "@/lib/services/project.service";
 import type { MoveView } from "@/lib/moves/types";
-import { moves } from "./state";
+import { moves, movingBack } from "./state";
 import { messageOf } from "./failures";
 import { archiveReferenced, hostIdOf, hostName, hostOf, reachable, toHost } from "./hosts";
 import { latestMove, mayDecide } from "./record";
@@ -27,7 +28,8 @@ import { madeOnTarget, onItsSource, viewOf, wentBack } from "./view";
  * stays where it was, listed with why. One process moves them back at a
  * time, under a claim on the move (targetBackupsMoving): a keep waits for its
  * end, and a process that stopped in the middle is settled at the next start
- * (settleInterruptedMoveBack), what it may have left listed.
+ * (settleInterruptedMoveBack), what it may have left listed; so is a claim
+ * this process could not give back.
  */
 
 export const NO_TARGET_BACKUPS = "NO_TARGET_BACKUPS";
@@ -98,19 +100,32 @@ export async function moveTargetBackups(serverId: string, userId: string): Promi
   const items = await madeOnTarget(move);
   if (!items.length) throw new HttpError(409, NONE_WAIT, NO_TARGET_BACKUPS);
   // One at a time, and not once kept: two that ask at once, or a keep, find it taken.
-  const by = moves().driver;
+  // Known as running here before the claim is written: settling never takes it for one let go.
+  const run = randomUUID();
+  const running = movingBack();
+  running.add(run);
   const claimed = await ServerMoveModel.updateOne(
     { _id: move._id, ...OPEN },
-    { $set: { targetBackupsMoving: { by, at: new Date() } } },
-  );
-  if (claimed.modifiedCount === 0) throw new HttpError(409, "The backups are being moved back now", NO_TARGET_BACKUPS);
+    { $set: { targetBackupsMoving: { by: moves().driver, run, at: new Date() } } },
+  ).catch((err: unknown) => {
+    running.delete(run);
+    throw err;
+  });
+  if (claimed.modifiedCount === 0) {
+    running.delete(run);
+    throw new HttpError(409, "The backups are being moved back now", NO_TARGET_BACKUPS);
+  }
   const id = move._id.toString();
-  void moveBack(move, items, userId, by)
+  void moveBack(move, items, userId, run)
     .catch((err: unknown) => console.error(`[move] ${id}: moving the target's backups back failed:`, messageOf(err)))
     .finally(() =>
-      ServerMoveModel.updateOne({ _id: move._id, "targetBackupsMoving.by": by }, { $unset: { targetBackupsMoving: 1 } }).catch(
-        (err: unknown) => console.error(`[move] ${id}: the claim on moving the backups back stayed:`, messageOf(err)),
-      ),
+      ServerMoveModel.updateOne({ _id: move._id, "targetBackupsMoving.run": run }, { $unset: { targetBackupsMoving: 1 } })
+        .catch((err: unknown) => {
+          // Let go here: the next settling gives it back (one is put on the clock).
+          console.error(`[move] ${id}: the claim on moving the backups back stayed:`, messageOf(err));
+          void import("./settle").then((settle) => settle.scheduleSettle());
+        })
+        .finally(() => running.delete(run)),
     );
   return (await viewOf(move._id, userId))!;
 }
@@ -123,7 +138,7 @@ async function restoring(move: IServerMove): Promise<boolean> {
 type Made = Awaited<ReturnType<typeof madeOnTarget>>[number];
 type Failure = NonNullable<IServerMove["targetBackupsFailed"]>[number];
 
-async function moveBack(move: IServerMove, items: Made[], userId: string, by: string): Promise<void> {
+async function moveBack(move: IServerMove, items: Made[], userId: string, run: string): Promise<void> {
   const failed: Failure[] = [];
   const tried = new Set<string>();
   // Names its backups have on the source already: a copy never takes one.
@@ -136,23 +151,33 @@ async function moveBack(move: IServerMove, items: Made[], userId: string, by: st
     // Decided otherwise meanwhile (kept, by another panel's word), or the
     // server is no longer where they go: the rest stay where they are.
     const now = await ServerMoveModel.findById(move._id).select("targetBackupsKept targetBackupsMoving").lean<IServerMove>();
-    if (!now || now.targetBackupsKept || now.targetBackupsMoving?.by !== by || !(await onItsSource(move))) break;
+    if (!now || now.targetBackupsKept || now.targetBackupsMoving?.run !== run || !(await onItsSource(move))) break;
     tried.add(backup._id.toString());
     const name = backup.filename ?? path.posix.basename(backup.path);
     try {
-      await moveOne(move, backup, taken, by);
+      await moveOne(move, backup, taken, run);
       moved++;
     } catch (err) {
-      if (err instanceof KeptOnTarget) moved++;
+      if (err instanceof KeptOnTarget) {
+        moved++;
+        // Said in the log too: nothing removes it without the user's word.
+        console.warn(`[move] ${move._id}: ${name}: ${err.message}`);
+      }
       failed.push({ backupId: backup._id, name, error: messageOf(err), ...(err instanceof KeptOnTarget ? { left: err.left } : {}) });
     } finally {
-      await ServerMoveModel.updateOne({ _id: move._id, "targetBackupsMoving.by": by }, { $unset: { "targetBackupsMoving.current": 1 } });
+      await ServerMoveModel.updateOne({ _id: move._id, "targetBackupsMoving.run": run }, { $unset: { "targetBackupsMoving.current": 1 } });
     }
   }
-  // What earlier tries said stays unless this one tried that backup again,
-  // and where a copy may be left is said until the user dismisses it.
+  // What earlier tries said stays unless this one tried that backup again;
+  // then only where an earlier try may have left a copy is still said.
   const before = (await ServerMoveModel.findById(move._id).select("targetBackupsFailed").lean<IServerMove>())?.targetBackupsFailed ?? [];
-  const all = [...before.filter((f) => !!f.left || !tried.has(f.backupId.toString())), ...failed];
+  const carried: Failure[] = [];
+  for (const f of before) {
+    if (!tried.has(f.backupId.toString())) carried.push(f);
+    // Its place is now a record's own archive (this try's): nothing was left there.
+    else if (f.left && !(await archiveReferenced(move.from, f.left))) carried.push({ ...f, error: leftByEarlierTry(f.left) });
+  }
+  const all = [...carried, ...failed];
   await ServerMoveModel.updateOne(
     { _id: move._id },
     all.length ? { $set: { targetBackupsFailed: all } } : { $unset: { targetBackupsFailed: 1 } },
@@ -167,6 +192,11 @@ async function moveBack(move: IServerMove, items: Made[], userId: string, by: st
       count: moved,
     }).catch((err) => console.error("[move] Could not write the audit log:", err));
   }
+}
+
+/** What is said of a backup tried again, where an earlier try that was cut off may have left a copy. */
+function leftByEarlierTry(left: string): string {
+  return `An earlier try that was cut off may have left a copy without a record on the source (${left})`;
 }
 
 /** Moved back, its record on the source; only its old copy stayed on the target (said why, and where). */
@@ -190,7 +220,7 @@ function uniqueName(name: string, taken: Set<string>): string {
 }
 
 /** One archive: copied, checked on both sides, its record switched, then the target's removed. */
-async function moveOne(move: IServerMove, backup: Made, taken: Set<string>, by: string): Promise<void> {
+async function moveOne(move: IServerMove, backup: Made, taken: Set<string>, run: string): Promise<void> {
   const source = hostOf(move.from);
   const target = hostOf(move.to);
   const from = placeLocation(move.to, backup.path);
@@ -205,7 +235,7 @@ async function moveOne(move: IServerMove, backup: Made, taken: Set<string>, by: 
   const to = placeLocation(move.from, toPath);
   // Written before the copy: a panel that stops in the middle of it is known by it at the next start.
   await ServerMoveModel.updateOne(
-    { _id: move._id, "targetBackupsMoving.by": by },
+    { _id: move._id, "targetBackupsMoving.run": run },
     { $set: { "targetBackupsMoving.current": { backupId: backup._id, name, from: backup.path, to: toPath } } },
   );
   const opened = await target.backups.open(from, PANEL_WORK);
@@ -255,18 +285,26 @@ async function restoreReads(backup: Made): Promise<boolean> {
 }
 
 /**
- * At a start (settleMoves): a claim on moving backups back that a process
- * which is gone held. The archive it was at may have left a copy without a
- * record on the source (copied, not switched), or its old copy on the target
- * (switched, not removed): listed, with where, until the user dismisses it.
- * Nothing is removed.
+ * At a start, and whenever moves are settled (settleMoves): a claim on moving
+ * backups back that a process which is gone held, or one of this process
+ * whose moving back has ended but whose release failed. The archive it was
+ * at may have left a copy without a record on the source (copied, not
+ * switched), or its old copy on the target (switched, not removed): listed,
+ * with where, until the user dismisses it. Nothing is removed.
  */
 export async function settleInterruptedMoveBack(driver: string): Promise<void> {
-  const stale = await ServerMoveModel.find({ "targetBackupsMoving.by": { $exists: true, $ne: driver } })
+  const stale = await ServerMoveModel.find({
+    $or: [
+      { "targetBackupsMoving.by": { $exists: true, $ne: driver } },
+      { "targetBackupsMoving.by": driver, "targetBackupsMoving.run": { $nin: [...movingBack()] } },
+    ],
+  })
     .select("targetBackupsMoving from to")
     .lean<IServerMove[]>();
   for (const move of stale) {
     const claim = move.targetBackupsMoving!;
+    // Begun here while this pass looked: known as running before its claim was written.
+    if (claim.by === driver && claim.run && movingBack().has(claim.run)) continue;
     const at = claim.current;
     let entry: Failure | undefined;
     if (at) {
@@ -288,7 +326,11 @@ export async function settleInterruptedMoveBack(driver: string): Promise<void> {
       console.warn(`[move] ${move._id}: moving a backup back was interrupted: ${entry.error}`);
     }
     await ServerMoveModel.updateOne(
-      { _id: move._id, "targetBackupsMoving.by": claim.by },
+      {
+        _id: move._id,
+        "targetBackupsMoving.by": claim.by,
+        "targetBackupsMoving.run": claim.run ?? { $exists: false },
+      },
       { $unset: { targetBackupsMoving: 1 }, ...(entry ? { $push: { targetBackupsFailed: entry } } : {}) },
     );
   }

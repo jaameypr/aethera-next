@@ -463,14 +463,14 @@ function pickRefused(
   server: Pick<IServer, "host" | "projectKey" | "route"> | null,
   target: Pick<INode, "allowedProjects"> | null,
 ): HttpError | null {
-  if (!server) return new HttpError(409, "The server was deleted", "EMPTY_NO_PORT_ITEM");
+  if (!server) return new HttpError(409, "The server was deleted", "SERVER_DELETED");
   if (hostIdOf(server) !== run.from) return new HttpError(409, "The server is not on this host any more", "NOT_ON_HOST");
   if (run.to !== LOCAL_HOST_ID && (!target || !isOpenTo(target, server.projectKey))) {
     return new HttpError(403, "Its project may not use the target", "NODE_NOT_OPEN");
   }
   // Reached by name since: a port of its own is not what it needs.
   if (server.route?.name) {
-    return new HttpError(409, "The server is reached by name now; it needs no port of its own", "EMPTY_NO_PORT_ITEM");
+    return new HttpError(409, "The server is reached by name now; it needs no port of its own", "NO_PORT_NEEDED");
   }
   return null;
 }

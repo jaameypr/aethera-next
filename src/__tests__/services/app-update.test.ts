@@ -157,6 +157,21 @@ describe("countInFlight", () => {
     await seedInstalledModule("running");
     expect(await svc.countInFlight()).toBe(0);
   });
+
+  it("counts a move that went back while the backups made on its target are moved back (#69)", async () => {
+    const moves = (await import("@/lib/db/models/server-move")).ServerMoveModel.collection;
+    try {
+      const { insertedId } = await moves.insertOne({ state: "reverted", pending: [], waitingFor: null, error: null });
+      expect(await svc.countInFlight()).toBe(0);
+      await moves.updateOne({ _id: insertedId }, { $set: { targetBackupsMoving: { by: "a-panel", run: "a-run", at: new Date() } } });
+      expect(await svc.countInFlight()).toBe(1);
+      // One that moves is counted once.
+      await moves.updateOne({ _id: insertedId }, { $set: { state: "moving" } });
+      expect(await svc.countInFlight()).toBe(1);
+    } finally {
+      await moves.deleteMany({});
+    }
+  });
 });
 
 describe("drainJobs", () => {

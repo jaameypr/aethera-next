@@ -29,7 +29,7 @@ import {
 
 /** What others ask: moves under way or waiting, and a server's latest move as its page shows it. */
 
-/** Moves (and runs of "empty this host") under way: the self-update waits for them. */
+/** Moves (and runs of "empty this host") under way: a move of the panel waits for them. */
 export async function activeMoveCount(): Promise<number> {
   await connectDB();
   const [moving, runs] = await Promise.all([
@@ -202,11 +202,13 @@ export async function targetBackupsOf(
   if (!(await onItsSource(move, server))) return null;
   const moving = !!move.targetBackupsMoving;
   const items = await madeOnTarget(move);
-  const failed = (move.targetBackupsFailed ?? []).map((f) => ({ name: f.name, error: f.error }));
+  const failed = (move.targetBackupsFailed ?? []).map((f) => ({ id: f.backupId.toString(), name: f.name, error: f.error }));
   // What could not be moved, or whose old copy stayed on the target, stays said until the user saw it.
   if (!items.length && !moving && !failed.length) return null;
   const may = !!viewer?.may;
   const detailed = !!viewer && (await viewer.seesBackups());
+  // Who sees only how many: with none left, and none moving, nothing to say.
+  if (viewer && !detailed && !items.length && !moving) return null;
   return {
     items: detailed
       ? items.map((b) => ({
@@ -255,11 +257,13 @@ export async function moveView(serverId: string, userId: string): Promise<MoveVi
     undefined,
   );
   const waitLeft = within(waitGivenUpAt, GIVEN_UP_SHOWN_MS);
+  // Shown then only for the backups made on the target, as far as this user is told of them.
+  let onlyTargetBackups = false;
   if (move.state === "confirmed") {
     // A given-up confirmation shows what it left, for a while; a going back
     // confirmed since, the backups made on the target until the user decided on them.
     const givenUp = !!move.givenUp && within(move.finishedAt ?? move.confirmedAt ?? move.updatedAt, GIVEN_UP_SHOWN_MS);
-    if (!givenUp && !waitLeft && !(await targetBackupsOf(move, null))) return null;
+    onlyTargetBackups = !givenUp && !waitLeft;
   }
   if (
     move.state === "failed" &&
@@ -267,10 +271,11 @@ export async function moveView(serverId: string, userId: string): Promise<MoveVi
     !move.asideOnTarget &&
     move.finishedAt &&
     !within(move.finishedAt, FAILED_SHOWN_MS) &&
-    !waitLeft &&
-    !(await targetBackupsOf(move, null))
+    !waitLeft
   ) {
-    return null;
+    onlyTargetBackups = true;
   }
-  return viewOf(move._id, userId);
+  if (onlyTargetBackups && !(await targetBackupsOf(move, null))) return null;
+  const view = await viewOf(move._id, userId);
+  return onlyTargetBackups && !view?.targetBackups ? null : view;
 }

@@ -495,6 +495,26 @@ describe("a server the run skipped for its port (#69)", () => {
     expect(toast.success).toHaveBeenCalledWith("Lobby moves with port 25600");
   });
 
+  it("says why a pick was refused when the server was deleted, or is reached by name now (round 2, 4)", async () => {
+    let answer = { error: "The server was deleted", code: "SERVER_DELETED" };
+    routes[`GET /api/nodes/${BERLIN}/empty`] = () => ({ status: 200, body: { run: run({ state: "done", canStop: false, items: [skipped()] }) } });
+    routes[`POST /api/nodes/${BERLIN}/empty/port`] = () => ({ status: 409, body: answer });
+    render(<EmptyHostRun hostId={BERLIN} pollMs={20} />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Move with this port" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Move with this port" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("The server was deleted.", { description: "The server was deleted" }),
+    );
+    answer = { error: "The server is reached by name now; it needs no port of its own", code: "NO_PORT_NEEDED" };
+    await waitFor(() => expect((screen.getByRole("button", { name: "Move with this port" }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole("button", { name: "Move with this port" }));
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("The server is reached by name now: it needs no port of its own.", {
+        description: "The server is reached by name now; it needs no port of its own",
+      }),
+    );
+  });
+
   it("offers nothing for a port it cannot pick for (its RCON port), or while the run goes on", async () => {
     routes[`GET /api/nodes/${BERLIN}/empty`] = () => ({
       status: 200,
