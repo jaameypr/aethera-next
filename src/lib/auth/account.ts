@@ -12,7 +12,8 @@ import type { SseChannel } from "@/lib/api/sse";
 // for as long as the page is open, ends with its account. So does a session
 // from before the account got a new password or was disabled: its token
 // carries the number the account had then (sessionEpoch), and both give it the
-// next.
+// next. And a stream ends with the login it was opened with: the page opens
+// the next one by itself, which renews the login, if there still is one.
 
 /**
  * Whether the account is there, not disabled, and still of the number a
@@ -38,6 +39,11 @@ const streams = () => (globalThis.aetheraAccountStreams ??= new Map());
 /** How often an open stream asks itself whether it may stay open: for what does not end it at once. */
 const ASK_AGAIN_MS = 30_000;
 
+/** How long after its login a stream is ended: one that ends with it itself, and tells its page why, comes first. */
+const AFTER_LOGIN_MS = 1000;
+/** The longest a timer can be. A login may be longer (JWT_ACCESS_TTL): its stream is opened anew meanwhile. */
+const TIMER_MAX_MS = 2 ** 31 - 1;
+
 /** The account was disabled or deleted: ends its open streams. The user service says so after such a write. */
 export function accountClosed(userId: unknown): void {
   const id = canonicalObjectId(userId);
@@ -46,12 +52,14 @@ export function accountClosed(userId: unknown): void {
 
 /**
  * Ends `channel` once the account is closed, or once `allowed` says no: what
- * let the stream's request in, asked again for as long as it is open.
+ * let the stream's request in, asked again for as long as it is open; and
+ * soon after `loginUntil` (ms since 1970), when the login it came with ends.
  */
 export function endWithAccount(
   userId: string,
   channel: Pick<SseChannel, "close" | "onClose">,
   allowed: () => Promise<boolean>,
+  loginUntil?: number,
 ): void {
   const end = () => channel.close();
   const ask = () =>
@@ -67,8 +75,13 @@ export function endWithAccount(
   ofAccount.add(end);
   streams().set(userId, ofAccount);
   const timer = setInterval(ask, ASK_AGAIN_MS);
+  const over =
+    loginUntil === undefined
+      ? undefined
+      : setTimeout(end, Math.min(Math.max(loginUntil - Date.now(), 0) + AFTER_LOGIN_MS, TIMER_MAX_MS));
   channel.onClose(() => {
     clearInterval(timer);
+    clearTimeout(over);
     ofAccount.delete(end);
     if (ofAccount.size === 0 && streams().get(userId) === ofAccount) streams().delete(userId);
   });
