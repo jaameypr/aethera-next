@@ -10,11 +10,14 @@ import { mkdir, mkdtemp, open, readdir, rm, stat } from "node:fs/promises";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import archiver from "archiver";
+import { HostError } from "@/host/errors";
 import { guardHost } from "@/host/guard";
 import { receiveMargin } from "@/host/limits";
 import { createLocalHost } from "@/host/local";
 import { sizeInside } from "@/host/local/contained-file";
 import type { Host } from "@/host/types";
+import { buildT, de, en } from "@/lib/i18n";
+import { UploadError, uploadErrorText } from "@/lib/utils/upload-chunked";
 import { pieceAt } from "./harness/seeded-bytes";
 
 // A 500 MB file put on a server in pieces: generated from a seeded stream
@@ -75,6 +78,9 @@ const routedFetch: typeof fetch = async (input, init) => {
   }
   const handler = handlers.get(url.pathname);
   if (!handler) return new Response("not found", { status: 404 });
+  if (url.pathname === "/api/runner/answer" && onAnswer) {
+    init = { ...init, body: JSON.stringify(onAnswer(JSON.parse(String(init?.body)) as Record<string, unknown>)) };
+  }
   return handler(new NextRequest(url, init as never), { params: Promise.resolve({}) });
 };
 
@@ -165,6 +171,10 @@ const running: Running[] = [];
 let counter = 0;
 /** The free space a node says its data disk has, where a test says one; as it is otherwise. */
 let nodeFree: number | null = null;
+/** What a node refuses a file with, where a test says it. */
+let nodeRefuses: (() => Error) | null = null;
+/** What the panel's answer route is told of an order, before the panel reads it (a runner of before says less). */
+let onAnswer: ((body: Record<string, unknown>) => Record<string, unknown>) | null = null;
 
 /** The local host a runner uses, on a folder of the test's. */
 function nodeHost(data: string): Host {
@@ -194,7 +204,15 @@ function nodeHost(data: string): Host {
       return nodeFree === null ? seen : { ...seen, disk: { ...seen.disk, data: { total: 1e12, free: nodeFree } } };
     },
   };
-  return guardHost({ ...local, system, ports: { check: async () => ({ status: "free" }) } });
+  const files: Host["files"] = {
+    ...local.files,
+    uploadStream: async (server, file, stream, by) => {
+      if (!nodeRefuses) return local.files.uploadStream(server, file, stream, by);
+      await stream.cancel().catch(() => {});
+      throw nodeRefuses();
+    },
+  };
+  return guardHost({ ...local, system, files, ports: { check: async () => ({ status: "free" }) } });
 }
 
 async function until<T>(check: () => Promise<T | undefined | false | null> | T | undefined | false | null, ms = 8_000): Promise<T> {
@@ -231,6 +249,8 @@ async function nodeRunning(): Promise<Running> {
 
 afterEach(async () => {
   nodeFree = null;
+  nodeRefuses = null;
+  onAnswer = null;
   for (const r of running.splice(0)) {
     r.stop.abort();
     await r.done?.catch(() => {});
@@ -339,6 +359,81 @@ async function putInPieces(
   }, 280_000);
   return { sum: sum.digest("hex"), conflicts, job };
 }
+
+describe("a file a node refuses", () => {
+  const room = { unit: "bytes" as const, needed: 900 * MiB, free: 400 * MiB, promised: 0 };
+  const full = () => new HostError("REFUSED", "Not enough free space for this file", { reason: "NO_DISK_ROOM", room });
+  const large = () => new HostError("TOO_LARGE", "An upload holds at most 4 MiB", { limit: 4 * MiB });
+
+  // What is kept for another try goes: the tests after these look for what is left in the staging.
+  afterEach(async () => {
+    const staging = path.join(root, "panel", ".uploads-in-pieces");
+    for (const name of await readdir(staging)) await rm(path.join(staging, name), { recursive: true, force: true });
+  });
+
+  async function refusedOnNode() {
+    const name = `refused${++counter}`;
+    const r = await nodeRunning();
+    await mkdir(path.join(r.data, "servers", `proj-${name}`), { recursive: true });
+    const server = await ServerModel.create({
+      name: "Refused",
+      projectKey: "proj",
+      identifier: name,
+      runtime: "minecraft",
+      image: "itzg/minecraft-server",
+      tag: "stable",
+      port: 29500 + ++counter,
+      memory: 1024,
+      status: "stopped",
+      host: r.nodeId,
+    });
+    const { job } = await putInPieces(String(server._id), { path: "a.bin" }, { size: 1024, dropAt: -1 });
+    return { nodeId: r.nodeId, job };
+  }
+  const said = (job: { error?: string | null; result?: unknown }, dict: typeof en | typeof de) => {
+    const { code, limit } = job.result as { code?: string; limit?: number };
+    return uploadErrorText(new UploadError("refused", String(job.error), undefined, code, { limit }), buildT(dict as never), "");
+  };
+
+  it("for want of room is kept, said in the user's language as the node's disk, with the figures in the panel's log", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      nodeRefuses = full;
+      const { nodeId, job } = await refusedOnNode();
+
+      expect(job).toMatchObject({ status: "error", result: { canRetry: true, code: "NODE_NO_DISK_ROOM" } });
+      expect(JSON.stringify(job.result)).not.toMatch(/needed|promised/);
+      expect(said(job, en)).toBe(en.uploads.nodeNoDiskRoom);
+      expect(said(job, de)).toBe(de.uploads.nodeNoDiskRoom);
+      const logged = warn.mock.calls.map((call) => call.join(" ")).join("\n");
+      expect(logged).toContain(nodeId);
+      expect(logged).toMatch(/900 MiB needed.*400 MiB free/);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("as too large names the size in the user's language", async () => {
+    nodeRefuses = large;
+    const { job } = await refusedOnNode();
+
+    expect(job).toMatchObject({ status: "error", result: { canRetry: false, code: "TOO_LARGE", limit: 4 * MiB } });
+    expect(said(job, de)).toBe("Die Datei ist größer als 4 MiB, mehr darf ein Upload nicht sein.");
+  });
+
+  it("through a runner that answers only a code and a text is said as before", async () => {
+    onAnswer = (body) => {
+      const error = body.error as { code: string; message: string } | undefined;
+      return error ? { ...body, error: { code: error.code, message: error.message } } : body;
+    };
+    nodeRefuses = large;
+    expect((await refusedOnNode()).job).toMatchObject({ status: "error", result: { canRetry: false, code: "TOO_LARGE" } });
+    nodeRefuses = full;
+    const { job } = await refusedOnNode();
+    expect(job).toMatchObject({ status: "error", error: "Not enough free space for this file", result: { canRetry: true, code: "REFUSED" } });
+    expect(said(job, de)).toBe("Not enough free space for this file");
+  });
+});
 
 describe("a 500 MB file put on a server in pieces", () => {
   it.each(["this machine", "a node"])(

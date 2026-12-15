@@ -1,7 +1,8 @@
 import path from "node:path";
 import { stat, statfs } from "node:fs/promises";
-import { HostError } from "../errors";
+import { HostError, type RoomFigures } from "../errors";
 import { receiveMargin, uploadMaxBytes } from "../limits";
+import { NO_DISK_ROOM, roomText } from "../rules/room-figures";
 
 /**
  * Whether a disk has room for what is to be written to it, with a margin
@@ -27,8 +28,7 @@ export async function diskFree(dir: string): Promise<number> {
   return Number(fs.bavail) * Number(fs.bsize);
 }
 
-/** What a refusal for want of room is named for the page that says it in the user's language. */
-export const NO_DISK_ROOM = "NO_DISK_ROOM";
+export { NO_DISK_ROOM };
 
 /** A refusal because the room promised on a disk could not be read: no room is let in unknown. */
 export const ROOM_UNKNOWN = "ROOM_UNKNOWN";
@@ -245,14 +245,15 @@ export async function assertInodesFor(
   const left = await free(dir);
   if (!Number.isFinite(left)) return;
   const promised = await inodesPromisedOn(dir, except, promises);
-  if (inodes + inodeMargin(inodes) > left - promised) {
-    const text = `Not enough free space ${what}`;
-    console.warn(
-      `[disk] ${text}: ${inodes + inodeMargin(inodes)} inodes needed (with room to spare), ${left} free` +
-        (promised > 0 ? `, ${promised} of them promised to restores under way` : ""),
-    );
-    throw new HostError("REFUSED", text, { reason: NO_DISK_ROOM });
-  }
+  const needed = inodes + inodeMargin(inodes);
+  if (needed > left - promised) throw noRoom(what, { unit: "inodes", needed, free: left, promised });
+}
+
+/** The refusal of what would go `what` for want of room; its figures go to the log. */
+function noRoom(what: string, room: RoomFigures): HostError {
+  const text = `Not enough free space ${what}`;
+  console.warn(`[disk] ${text}: ${roomText(room)}`);
+  return new HostError("REFUSED", text, { reason: NO_DISK_ROOM, room });
 }
 
 /** The bytes promised for `owner`, on any disk, but for the promise `except`: of `promises`, or as they are now. */
@@ -297,7 +298,7 @@ export async function assertOwnerPromise(
  * this process promised on the same disk counts as taken, but for the promise
  * `except` (the one `size` is the rest of). `what` says in the refusal where
  * they would go. How much the disk holds is not told to whoever asked: the
- * numbers go to the log.
+ * numbers go to the log, a node's to the panel's as well.
  */
 export async function assertRoomFor(
   dir: string,
@@ -310,12 +311,5 @@ export async function assertRoomFor(
   const free = await freeBytes(dir);
   const promised = await promisedOn(dir, except, promises);
   const needed = size + receiveMargin(size);
-  if (needed > free - promised) {
-    const text = `Not enough free space ${what}`;
-    console.warn(
-      `[disk] ${text}: ${Math.ceil(needed / MIB)} MiB needed (with room to spare), ${Math.floor(free / MIB)} MiB free` +
-        (promised > 0 ? `, ${Math.ceil(promised / MIB)} MiB of it promised to uploads and jobs under way` : ""),
-    );
-    throw new HostError("REFUSED", text, { reason: NO_DISK_ROOM });
-  }
+  if (needed > free - promised) throw noRoom(what, { unit: "bytes", needed, free, promised });
 }

@@ -2569,6 +2569,8 @@ export const en = {
     worldUnknown: "The server's folder holds too many entries to tell whether it already has a world.",
     roomUnknown: "The free space on the server's disk could not be determined. Try again later.",
     noDiskRoom: "There is not enough free space on the panel's disk for this upload.",
+    nodeNoDiskRoom: "There is not enough free space on the disk of the server's node for this upload.",
+    diskFull: "The disk is full. Free up some space and try again.",
     promised: "Your uploads under way already add up to as much as one upload may hold. Wait until one has finished.",
     zipEntries: "The zip holds more than 200,000 entries.",
     zipNames: "The names of the files in the zip are too long altogether.",

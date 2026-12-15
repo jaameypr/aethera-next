@@ -493,6 +493,8 @@ describe("what was left open (A15)", () => {
     });
     await expect(guardHost(inner).addons.uploadStream(SERVER, "mods", "a.jar", big)).rejects.toMatchObject({
       code: "TOO_LARGE",
+      message: "An add-on holds at most 128 MiB",
+      limit: ADDON_MAX_BYTES,
     });
     expect(read).toBeLessThanOrEqual(ADDON_MAX_BYTES);
   });

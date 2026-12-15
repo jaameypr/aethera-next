@@ -1,7 +1,7 @@
 import "server-only";
 
 import { posix } from "node:path";
-import { HostError, type HostErrorCode } from "@/host/errors";
+import { HostError, type HostErrorCode, type HostErrorDetail } from "@/host/errors";
 import { TEXT_FILE_MAX_BYTES } from "@/host/limits";
 import {
   FIREWALL_PROTOCOL,
@@ -10,6 +10,7 @@ import {
   TRANSFER_MAX_BYTES,
   type OrderType,
 } from "@/host/protocol/messages";
+import { NO_DISK_ROOM, NODE_NO_DISK_ROOM, roomText } from "@/host/rules/room-figures";
 import type {
   AddonFile,
   BackupArchive,
@@ -152,15 +153,33 @@ async function nodeName(nodeId: string): Promise<string> {
   }
 }
 
+/**
+ * What a node's refusal names besides its code, as the panel keeps it: the
+ * node's disk is named as the node's, and the figures of a full one go to
+ * the panel's log (the node's own has them too), never to whoever asked.
+ */
+function refusalDetail(nodeId: string, message: string, { reason, limit, room }: HostErrorDetail): HostErrorDetail {
+  if (room) console.warn(`[nodes] Node ${nodeId} refused for want of room: ${message}: ${roomText(room)}`);
+  return {
+    ...(reason !== undefined ? { reason: reason === NO_DISK_ROOM ? NODE_NO_DISK_ROOM : reason } : {}),
+    ...(limit !== undefined ? { limit } : {}),
+  };
+}
+
 async function fromOrder(nodeId: string, err: unknown): Promise<Error> {
   if (!(err instanceof OrderError)) return err instanceof Error ? err : new Error(String(err));
   if (UNREACHABLE.has(err.code)) return unreachable(nodeId);
   if (err.code === "BUSY") return new HostError("HOST_UNREACHABLE", "The node has too many orders waiting");
   const message = err.detail ?? err.message;
-  if (HOST_CODES.has(err.code as HostErrorCode)) return new HostError(err.code as HostErrorCode, message);
+  const detail = refusalDetail(nodeId, message, err.refusal);
+  if (HOST_CODES.has(err.code as HostErrorCode)) return new HostError(err.code as HostErrorCode, message, detail);
   // A text the node's host wrote for the user: shown as the panel's own host's
   // would be, with the node's name in front, so it is told where it came from.
-  if (err.code === "HOST_MESSAGE") return new Error(`Node ${await nodeName(nodeId)}: ${message}`);
+  if (err.code === "HOST_MESSAGE") {
+    const told = new Error(`Node ${await nodeName(nodeId)}: ${message}`);
+    // What it is, for a page that says it in its user's language (NOT_A_PLAIN_FILE).
+    return detail.reason === undefined ? told : Object.assign(told, { reason: detail.reason });
+  }
   return new NodeError(err.code, message);
 }
 

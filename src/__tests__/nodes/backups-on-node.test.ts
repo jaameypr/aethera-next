@@ -13,7 +13,9 @@ import tar from "tar-stream";
 import { guardHost } from "@/host/guard";
 import { createLocalHost } from "@/host/local";
 import { sizeInside } from "@/host/local/contained-file";
+import { HostError } from "@/host/errors";
 import { restoreCopyLocation } from "@/host/paths";
+import { RESTORE_NO_ROOM_TEXT } from "@/host/rules/restore-room";
 import type { BackupProgress, Host, ServerRef } from "@/host/types";
 import { ARCHIVE_CHANGED } from "@/lib/utils/backup-checksum";
 
@@ -829,6 +831,38 @@ describe("a restore with a node", () => {
     expect(await filesIn(path.join(r.backups, "restores"))).toEqual([]);
     // Its copy was removed: nothing of it is listed with the node (#69).
     expect((await nodes.leftOnNode(r.nodeId)).restoreCopies).toEqual([]);
+  }, 60_000);
+
+  it("says a restore whose copy a node's disk has no room for in words the page knows, with the figures in the panel's log", async () => {
+    const full = { unit: "bytes" as const, needed: 700 * MiB, free: 300 * MiB, promised: 0 };
+    const r = await nodeRunning("node-a", (host) => ({
+      ...host,
+      backups: {
+        ...host.backups,
+        receive: async (_location, stream) => {
+          await stream.cancel().catch(() => {});
+          throw new HostError("REFUSED", "Not enough free space in the backup folder for this archive", {
+            reason: "NO_DISK_ROOM",
+            room: full,
+          });
+        },
+      },
+    }));
+    const local = await serverRecord(null, { "world/level.dat": "from the panel" });
+    const onNode = await serverRecord(r, { "world/level.dat": "node" });
+    const backup = await madeBackup(local.id);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const job = await restored(backup._id.toString(), onNode.id);
+
+      expect(job).toMatchObject({ status: "error", error: RESTORE_NO_ROOM_TEXT });
+      expect(warn.mock.calls.map((call) => call.join(" ")).join("\n")).toMatch(/700 MiB needed.*300 MiB free/);
+      expect(await readFile(path.join(onNode.dir, "world", "level.dat"), "utf-8")).toBe("node");
+      // The server is free again.
+      expect((await ServerModel.findById(onNode.id).lean())?.restoringSince).toBeFalsy();
+    } finally {
+      warn.mockRestore();
+    }
   }, 60_000);
 
   it("restores a backup of one node into a server on another", async () => {

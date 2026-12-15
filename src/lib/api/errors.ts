@@ -1,4 +1,4 @@
-import { isHostError } from "@/host/errors";
+import { errorCode, isHostError } from "@/host/errors";
 import { withoutHostPaths } from "@/host/paths";
 import { formatBytes } from "@/lib/formatters";
 
@@ -153,6 +153,12 @@ export function routingNeedsUpdate(): HttpError {
 export const INTERNAL_ERROR = "INTERNAL_ERROR";
 export const INTERNAL_ERROR_TEXT = "Internal error";
 
+/** What the system says when a disk, or a user's share of it, is full. */
+const DISK_FULL_CODES: ReadonlySet<string> = new Set(["ENOSPC", "EDQUOT"]);
+/** 507 DISK_FULL: a disk filled up while something was written to it. */
+const DISK_FULL = "DISK_FULL";
+const DISK_FULL_TEXT = "The disk has no room left for this";
+
 /**
  * The host's refusals that are about the state of the node, not the request
  * (409): an order of the other role, and the CloudNet node's own refusals.
@@ -209,6 +215,12 @@ function classify(error: unknown): PublicError {
     const told: PublicError = { status, text: withoutHostPaths(error.message), code: error.reason ?? error.code };
     if (error.limit !== undefined) told.limit = error.limit;
     return told;
+  }
+  if (DISK_FULL_CODES.has(errorCode(error) ?? "")) {
+    // While it was written to, on this machine or on a node: the system's own
+    // error, of which the log has the rest.
+    console.error("A disk is full:", error);
+    return { status: 507, text: DISK_FULL_TEXT, code: DISK_FULL };
   }
   if (error instanceof Error && error.name === "SyntaxError") {
     return { status: 400, text: "The request body is not valid JSON" };

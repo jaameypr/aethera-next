@@ -198,7 +198,7 @@ export class OrderHandler {
   }
 
   private async carryOut(
-    order: { id: number; type: string; args: unknown },
+    order: { id: number; type: string; args: unknown; detail?: true },
     noted: Promise<void>,
   ): Promise<{ answer: Answer; bytes: number }> {
     const sized = (answer: Answer) => ({ answer, bytes: Buffer.byteLength(JSON.stringify(answer)) });
@@ -242,7 +242,7 @@ export class OrderHandler {
     try {
       answer = { orderId: order.id, ok: true, result: await handler(order.args) };
     } catch (err) {
-      return sized({ orderId: order.id, ok: false, error: answerError(err) });
+      return sized({ orderId: order.id, ok: false, error: answerError(err, order.detail === true) });
     }
     // The panel takes no larger answer for this order: say so instead of sending it.
     const done = sized(answer);

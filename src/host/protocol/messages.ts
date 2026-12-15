@@ -44,6 +44,7 @@ import {
   parseRestAnswer,
   parseRestartAnswer,
 } from "./cloudnet";
+import type { HostErrorDetail, RoomFigures } from "../errors";
 import type { BackupProgress, ContainerMetrics, HostCapacity, HostContainerEvent, LogLine } from "../types";
 
 export { ProtocolError };
@@ -80,7 +81,8 @@ export { ProtocolError };
  * before there was a number, protocol 1. Protocol 5: a runner has a role
  * (servers or CloudNet), names it at enrollment, and the CloudNet orders;
  * serverDir.ensure names the folder it moved aside, and a report may say
- * that a server stopped from inside it was kept stopped (clean-stopped).
+ * that a server stopped from inside it was kept stopped (clean-stopped); an
+ * order may ask for what a refusal names besides its code (Order.detail).
  */
 export const PROTOCOL = 5;
 /**
@@ -517,6 +519,14 @@ export interface Order {
    * with. A runner carries out only orders of a session it holds.
    */
   session: string;
+  /**
+   * The panel takes what a refusal names besides its code and text (the
+   * reason, limit and room of an Answer's error): a runner adds them only to
+   * the answer of an order that says so. One of before does not look at it
+   * and answers as ever; a panel of before, which takes no answer with a
+   * field more, does not say it.
+   */
+  detail?: true;
 }
 
 /** An order as it travels: its exact bytes and the panel's signature over them. */
@@ -591,7 +601,8 @@ export function openOrder(envelope: unknown, panelKey: string, nodeId: string): 
     !Number.isSafeInteger(order.generation) ||
     !Number.isSafeInteger(order.issuedAt) ||
     typeof order.session !== "string" ||
-    order.session.length > 128
+    order.session.length > 128 ||
+    (order.detail !== undefined && order.detail !== true)
   ) {
     fail("Not an order");
   }
@@ -807,7 +818,39 @@ export interface Answer {
   orderId: number;
   ok: boolean;
   result?: unknown;
-  error?: { code: string; message: string };
+  error?: AnswerError;
+}
+
+/** What came of an order that failed; besides the code and the text, only what the order asked for (Order.detail). */
+export interface AnswerError extends HostErrorDetail {
+  code: string;
+  message: string;
+}
+
+/** The figures of a disk without room, for the panel's log. */
+function parseRoom(value: unknown): RoomFigures {
+  const r = object(value, ["unit", "needed", "free", "promised"]);
+  if (r.unit !== "bytes" && r.unit !== "inodes") fail("Not a unit of room");
+  return {
+    unit: r.unit,
+    needed: amount(r.needed, "an amount of room"),
+    free: amount(r.free, "an amount of room"),
+    promised: amount(r.promised, "an amount of room"),
+  };
+}
+
+function parseAnswerError(value: unknown): AnswerError {
+  const e = object(value, ["code", "message"], ["reason", "limit", "room"]);
+  if (typeof e.code !== "string" || !ERROR_CODE.test(e.code)) fail("Not an error code");
+  if (typeof e.message !== "string" || e.message.length > 500) fail("Not an error message");
+  const error: AnswerError = { code: e.code, message: printable(e.message) };
+  if (e.reason !== undefined) {
+    if (typeof e.reason !== "string" || !ERROR_CODE.test(e.reason)) fail("Not a reason");
+    error.reason = e.reason;
+  }
+  if (e.limit !== undefined) error.limit = whole(e.limit, 0, Number.MAX_SAFE_INTEGER, "a limit");
+  if (e.room !== undefined) error.room = parseRoom(e.room);
+  return error;
 }
 
 export function parseAnswer(body: unknown): Answer {
@@ -819,10 +862,7 @@ export function parseAnswer(body: unknown): Answer {
     return { orderId: o.orderId as number, ok: true, result: o.result };
   }
   if (o.result !== undefined) fail("An answer is either a result or an error");
-  const e = object(o.error, ["code", "message"]);
-  if (typeof e.code !== "string" || !ERROR_CODE.test(e.code)) fail("Not an error code");
-  if (typeof e.message !== "string" || e.message.length > 500) fail("Not an error message");
-  return { orderId: o.orderId as number, ok: false, error: { code: e.code, message: printable(e.message) } };
+  return { orderId: o.orderId as number, ok: false, error: parseAnswerError(o.error) };
 }
 
 /**
