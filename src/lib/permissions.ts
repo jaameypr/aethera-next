@@ -87,20 +87,26 @@ export function mergePermissions(
 /**
  * One level's entries (a user's own, or all of their roles'), each under the
  * name it is checked by. Within a level a later entry of the same name wins;
- * where an old name and the name it has now meet, a denial wins, whichever
- * came first (the two were once different permissions, so neither "overrides"
- * the other).
+ * where an old name and the name it has now meet, a denial either ends in
+ * wins, whichever came first (the two were once different permissions, so
+ * neither "overrides" the other).
  */
 function levelOf(perms: PermissionEntry[]): Map<string, PermissionEntry> {
-  const map = new Map<string, { entry: PermissionEntry; spelled: string }>();
+  // Per name, the last entry of each of its spellings, the latest at the end.
+  const names = new Map<string, Map<string, PermissionEntry>>();
   for (const p of perms) {
     const name = canonicalPermissionName(p.name);
-    const entry = name === p.name ? p : { ...p, name };
-    const before = map.get(name);
-    if (before && before.spelled !== p.name && before.entry.allow === false) continue;
-    map.set(name, { entry, spelled: p.name });
+    const spellings = names.get(name) ?? new Map<string, PermissionEntry>();
+    spellings.delete(p.name);
+    spellings.set(p.name, name === p.name ? p : { ...p, name });
+    names.set(name, spellings);
   }
-  return new Map([...map].map(([name, { entry }]) => [name, entry]));
+  return new Map(
+    [...names].map(([name, spellings]) => {
+      const last = [...spellings.values()];
+      return [name, last.find((e) => e.allow === false) ?? last[last.length - 1]];
+    }),
+  );
 }
 
 /**

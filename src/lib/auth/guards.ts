@@ -3,8 +3,8 @@ import { redirect } from "next/navigation";
 import { verifyAccessToken, type AccessTokenPayload } from "./jwt";
 import { connectDB } from "../db/connection";
 import { UserModel } from "../db/models/user";
-import { RoleModel } from "../db/models/role";
 import { hasPermission } from "../permissions";
+import { heldPermissions } from "../services/permission-check";
 import { unauthorized, forbidden, HttpError, errorResponse } from "../api/errors";
 import { maintenanceResponse } from "../services/maintenance";
 import type { NextRequest } from "next/server";
@@ -28,11 +28,11 @@ export async function getSession(): Promise<Session | null> {
 }
 
 /**
- * The session, but only if its account still exists.
+ * The session, but only if its account still exists and is enabled.
  *
  * For deciding to send someone *away* from the login page: the app's pages
- * send a login without an account *to* the login page, so going by the token
- * alone would bounce the browser between the two.
+ * send a login without an account (or with a disabled one) *to* the login
+ * page, so going by the token alone would bounce the browser between the two.
  */
 export async function getConfirmedSession(): Promise<Session | null> {
   const session = await getSession();
@@ -40,7 +40,7 @@ export async function getConfirmedSession(): Promise<Session | null> {
 
   try {
     await connectDB();
-    return (await UserModel.exists({ _id: session.userId })) ? session : null;
+    return (await UserModel.exists({ _id: session.userId, enabled: { $ne: false } })) ? session : null;
   } catch {
     // Database trouble must not take the login page down with it.
     return null;
@@ -58,14 +58,11 @@ export async function requireSession(): Promise<Session> {
 export async function requirePermission(permissionName: string): Promise<Session> {
   const session = await requireSession();
 
-  await connectDB();
-  const user = await UserModel.findById(session.userId).lean();
-  if (!user) redirect("/login");
+  // None: no such account, or a disabled one.
+  const held = await heldPermissions(session.userId);
+  if (!held) redirect("/login");
 
-  const roleDocs = await RoleModel.find({ name: { $in: user.roles } }).lean();
-  const rolePermissions = roleDocs.flatMap((r) => r.permissions);
-
-  if (!hasPermission(user.permissions, rolePermissions, permissionName)) {
+  if (!hasPermission(held.userPermissions, held.rolePermissions, permissionName)) {
     redirect("/unauthorized");
   }
 
@@ -135,18 +132,13 @@ export function withPermission<P extends RouteParams = Record<string, string>>(
   options: RouteOptions = {},
 ) {
   return withAuth<P>(async (req, context) => {
-    await connectDB();
-    const user = await UserModel.findById(context.session.userId).lean();
-    if (!user) {
+    // None: no such account, or a disabled one (not told apart).
+    const held = await heldPermissions(context.session.userId);
+    if (!held) {
       throw unauthorized("User not found");
     }
 
-    const roleDocs = await RoleModel.find({
-      name: { $in: user.roles },
-    }).lean();
-    const rolePermissions = roleDocs.flatMap((r) => r.permissions);
-
-    if (!hasPermission(user.permissions, rolePermissions, permission)) {
+    if (!hasPermission(held.userPermissions, held.rolePermissions, permission)) {
       throw forbidden("Insufficient permissions");
     }
 

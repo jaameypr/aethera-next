@@ -636,3 +636,426 @@ describe("the API routes keep the same rules", () => {
     expect((await doc(PLAIN))?.email).toBe("plain@api.local");
   });
 });
+
+/** A request to a user's or a role's API route, as `actor`. */
+async function patch(actor: string, kind: "users" | "roles", id: string, body: unknown) {
+  const { token } = await signAccessToken(actor, []);
+  const req = new NextRequest(`http://localhost/api/${kind}/${id}`, {
+    method: "PATCH",
+    headers: { cookie: `access_token=${token}`, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (kind === "users") {
+    return (await import("@/app/api/users/[userId]/route")).PATCH(req, { params: Promise.resolve({ userId: id }) });
+  }
+  return (await import("@/app/api/roles/[roleId]/route")).PATCH(req, { params: Promise.resolve({ roleId: id }) });
+}
+
+const allow = (name: string, value?: unknown) =>
+  ({ name, allow: true, ...(value === undefined ? {} : { value }) }) as { name: string; allow: boolean; value?: number };
+const deny = (name: string) => ({ name, allow: false });
+const NUL = "\u0000";
+
+describe("a name that is none hides nothing a wildcard gives", () => {
+  it.each([
+    ['who holds admin.users alone, giving themselves "*"', USER_MANAGER, () => admin.updateUserAction(USER_MANAGER, { permissions: [allow("*"), deny(NUL)] })],
+    ["who holds admin.users alone, giving themselves project.*", USER_MANAGER, () => admin.updateUserAction(USER_MANAGER, { permissions: [allow("admin.users"), allow("project.*"), deny(`project.${NUL}`)] })],
+    ['an administrator, giving themselves "*" beside their preset', ADMINISTRATOR, () => admin.updateUserAction(ADMINISTRATOR, { permissions: [allow("*"), deny(NUL)] })],
+    ['an administrator, creating a user with "*"', ADMINISTRATOR, () => admin.createUserAction({ username: "new-super", password: "password123", permissions: [allow("*"), deny(NUL)] })],
+    ['an administrator, giving a role "*"', ADMINISTRATOR, () => admin.updateRoleAction(roleIds.administrator, { permissions: [...ADMIN_PRESET, allow("*"), deny(NUL)] })],
+    ['who holds admin.roles, creating a role with "*"', ROLE_MANAGER, () => admin.createRoleAction({ name: "odd", permissions: [allow("*"), deny(NUL)] })],
+  ])("refuses %s", async (_who, actor, call) => {
+    await as(actor);
+    await expectRefused(call);
+  });
+
+  it("over the API as over the actions", async () => {
+    const before = await dbState();
+    const user = await patch(USER_MANAGER, "users", USER_MANAGER, { permissions: [allow("*"), deny(NUL)] });
+    const role = await patch(ADMINISTRATOR, "roles", roleIds.administrator, { permissions: [allow("*"), deny(NUL)] });
+    expect([user.status, role.status]).toEqual([400, 400]);
+    expect(await dbState()).toEqual(before);
+  });
+
+  it('leaves who holds "*" beside such an entry, saved before, alone', async () => {
+    await UserModel.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(PLAIN) },
+      { $set: { roles: [], permissions: [allow("*"), deny(NUL)] } },
+    );
+    await as(USER_MANAGER);
+    await expectRefused(() => admin.disableUserAction(PLAIN), "HOLDS_MORE");
+  });
+});
+
+describe("permissions as a client sends them", () => {
+  it.each([
+    ["a name with a control character", [allow(NUL)]],
+    ["a name with a line break", [allow("admin.users\n")]],
+    ["a name with a C1 control character", [allow("project.read\u0085")]],
+    ["a limit that is bytes, read as none once saved", [allow("project.create", new Uint8Array([2]))]],
+    ["a limit that is a list", [allow("project.create", [2])]],
+    ["a limit that is a date", [allow("project.create", new Date(2))]],
+    ["allow that is no yes or no", [{ name: "project.read", allow: "yes" } as never]],
+    ["allow that is missing", [{ name: "project.read" } as never]],
+  ])("refuses %s, on a user and on a role", async (_what, permissions) => {
+    await as(SUPER);
+    await expectRefused(() => admin.updateUserAction(PLAIN, { permissions }));
+    await expectRefused(() => admin.updateRoleAction(roleIds.user, { permissions }));
+    await expectRefused(() => admin.createRoleAction({ name: "odd", permissions }));
+  });
+
+  it("refuses who may create 2 projects lifting their own limit by one that is bytes", async () => {
+    await as(LIMIT_MANAGER);
+    await expectRefused(() =>
+      admin.updateUserAction(LIMIT_MANAGER, {
+        permissions: [allow("admin.users"), allow("project.create", new Uint8Array([2]))],
+      }),
+    );
+  });
+
+  it("takes names of one's own, and a limit as a number, as text, or none", async () => {
+    await as(SUPER);
+    const permissions = [
+      allow("my module.do-this"),
+      allow("project.create", 2),
+      allow("projects.create", "2"),
+      allow("files.upload", null),
+    ];
+    done(await admin.updateUserAction(PLAIN, { permissions }));
+    expect((await doc(PLAIN))?.permissions).toHaveLength(4);
+  });
+
+  // null is something that was sent: it would be saved, so it is checked (and is no list).
+  it.each([
+    ["someone's roles, dropping the one that denies them something", CAPPED, () => admin.updateUserAction(CAPPED, { roles: null as never })],
+    ["someone's permissions, dropping their own denials", DENIED_SUPER, () => admin.updateUserAction(DENIED_SUPER, { permissions: null as never })],
+    ["a role's permissions, which no check could read again", SUPER, () => admin.updateRoleAction(roleIds.user, { permissions: null as never })],
+    ["a new role's permissions", SUPER, () => admin.createRoleAction({ name: "odd", permissions: null as never })],
+    ["whether someone is enabled", SUPER, () => admin.updateUserAction(PLAIN, { enabled: null as never })],
+  ])("refuses null for %s", async (_what, actor, call) => {
+    await as(actor);
+    await expectRefused(call);
+  });
+
+  it("answers null for them with 400 over the API", async () => {
+    const before = await dbState();
+    const roles = await patch(CAPPED, "users", CAPPED, { roles: null });
+    const permissions = await patch(DENIED_SUPER, "users", DENIED_SUPER, { permissions: null });
+    const ofRole = await patch(SUPER, "roles", roleIds.user, { permissions: null });
+    expect([roles.status, permissions.status, ofRole.status]).toEqual([400, 400, 400]);
+    expect(await dbState()).toEqual(before);
+  });
+
+  it.each([[" ghost"], ["ghost "], ["\tGhost "]])(
+    "refuses a new role %j, saved as the one a superadmin already names",
+    async (name) => {
+      await as(ADMINISTRATOR);
+      await expectRefused(() => admin.createRoleAction({ name, permissions: [allow("project.read")] }), "HOLDS_MORE");
+    },
+  );
+});
+
+describe("roles decide in one order, whichever was created first", () => {
+  // Within the roles a later one wins. The check and the guards must agree on
+  // which is later: "yy-allow" and "zz-deny" deny, as "z" comes after "y".
+  const BOTH = oid();
+  beforeEach(async () => {
+    await RoleModel.init(); // the index on the name, which the guards' query reads by
+    await RoleModel.create({ name: "zz-deny", permissions: [deny("admin.system")] });
+    await RoleModel.create({ name: "yy-allow", permissions: [allow("admin.users"), allow("admin.system")] });
+    await UserModel.collection.insertOne(user(BOTH, "both", { roles: ["yy-allow", "zz-deny"] }));
+  });
+
+  it("refuses taking the role off oneself that denies something", async () => {
+    await as(BOTH);
+    await expectRefused(() => admin.updateUserAction(BOTH, { roles: ["yy-allow"] }), "GRANT_NOT_HELD");
+  });
+
+  it("refuses handing out what a role denies oneself", async () => {
+    await as(BOTH);
+    await expectRefused(
+      () => admin.updateUserAction(USER_MANAGER, { permissions: [allow("admin.users"), allow("admin.system")] }),
+      "GRANT_NOT_HELD",
+    );
+  });
+});
+
+describe("an account disabled meanwhile", () => {
+  it.each([
+    ["changes no user", () => import("@/lib/services/grant-limits").then((l) => l.assertMayChangeUser(SUPER, PLAIN, { roles: [] }))],
+    ["creates no user", () => import("@/lib/services/grant-limits").then((l) => l.assertMayChangeUser(SUPER, null, { roles: [] }))],
+    ["deletes no user", () => import("@/lib/services/grant-limits").then((l) => l.assertMayManageUser(SUPER, PLAIN, "delete"))],
+    ["changes no role", () => import("@/lib/services/grant-limits").then((l) => l.assertMayChangeRole(SUPER, roleIds.user, { permissions: [] }))],
+    ["is offered nothing", () => import("@/lib/services/grant-limits").then((l) => l.adminOffer(SUPER))],
+  ])("%s", async (_what, check) => {
+    await UserModel.collection.updateOne({ _id: new mongoose.Types.ObjectId(SUPER) }, { $set: { enabled: false } });
+    await expect(check()).rejects.toMatchObject({ statusCode: 403 });
+  });
+});
+
+/** Runs `change` just before the `n`th of these calls on `model` reaches the database; `state.ran`: whether there was one. */
+function beforeNth(model: object, methods: string[], n: number, change: () => Promise<unknown>) {
+  const target = model as Record<string, (...args: unknown[]) => unknown>;
+  const state = { calls: 0, ran: false };
+  const restores = methods.map((method) => {
+    const original = target[method].bind(model);
+    const spy = vi.spyOn(target, method).mockImplementation((...args: unknown[]) => {
+      const query = original(...args) as { exec: (...a: unknown[]) => Promise<unknown> };
+      const exec = query.exec.bind(query);
+      query.exec = async (...a: unknown[]) => {
+        if (++state.calls === n) {
+          state.ran = true;
+          await change();
+        }
+        return exec(...a);
+      };
+      return query;
+    });
+    return () => spy.mockRestore();
+  });
+  return { state, restore: () => restores.forEach((restore) => restore()) };
+}
+
+/**
+ * Sends `again` over and over, four at a time, while someone else sends
+ * `change` (again for as long as it is answered 409): how often it had to be.
+ */
+async function against(again: (n: number) => Promise<Response>, change: () => Promise<Response>) {
+  let over = false;
+  let sent = 0;
+  const senders = Array.from({ length: 4 }, async () => {
+    while (!over) await again(sent++);
+  });
+  await new Promise((r) => setTimeout(r, 5 + Math.random() * 10));
+  let tries = 0;
+  let status = 409;
+  while (status === 409 && tries < 300) {
+    status = (await change()).status;
+    tries++;
+  }
+  // Those on their way when it landed still arrive.
+  await new Promise((r) => setTimeout(r, 5));
+  over = true;
+  await Promise.all(senders);
+  return { tries, status };
+}
+
+describe("what is taken from someone stays taken, whatever they send meanwhile", () => {
+  const ROUNDS = 12;
+  const without = (name: string) => ADMIN_PRESET.filter((p) => p.name !== name);
+  const superAgain = () =>
+    UserModel.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(OTHER_SUPER) },
+      { $set: { roles: ["superadmin"], updatedAt: new Date(0) } },
+    );
+  const presetAgain = () =>
+    RoleModel.collection.updateOne({ name: "administrator" }, { $set: { permissions: ADMIN_PRESET, updatedAt: new Date(0) } });
+  const ofRole = async () => ((await RoleModel.findById(roleIds.administrator).lean())?.permissions ?? []).map((p) => p.name);
+
+  it("a superadmin demoted between any two steps of their own change", async () => {
+    for (let n = 1, ran = true; ran; n++) {
+      await superAgain();
+      const { state, restore } = beforeNth(UserModel, ["findOne", "findOneAndUpdate"], n, () =>
+        UserModel.collection.updateOne(
+          { _id: new mongoose.Types.ObjectId(OTHER_SUPER) },
+          { $set: { roles: [], updatedAt: new Date() }, $inc: { __v: 1 } },
+        ),
+      );
+      try {
+        await patch(OTHER_SUPER, "users", OTHER_SUPER, { roles: ["superadmin"] });
+      } finally {
+        restore();
+      }
+      ran = state.ran;
+      if (ran) expect((await doc(OTHER_SUPER))?.roles, `demoted before step ${n}`).toEqual([]);
+      else expect(n).toBeGreaterThan(2);
+    }
+  });
+
+  it("a role cut down between any two steps of its holder's change to it", async () => {
+    for (let n = 1, ran = true; ran; n++) {
+      await presetAgain();
+      const { state, restore } = beforeNth(RoleModel, ["find", "findOne", "findOneAndUpdate"], n, () =>
+        RoleModel.collection.updateOne(
+          { name: "administrator" },
+          { $set: { permissions: without("nodes.manage"), updatedAt: new Date() }, $inc: { __v: 1 } },
+        ),
+      );
+      try {
+        await patch(ADMINISTRATOR, "roles", roleIds.administrator, { permissions: ADMIN_PRESET });
+      } finally {
+        restore();
+      }
+      ran = state.ran;
+      if (ran) expect(await ofRole(), `cut down before step ${n}`).not.toContain("nodes.manage");
+      else expect(n).toBeGreaterThan(2);
+    }
+  });
+
+  it("the roles of a superadmin who keeps giving them to themselves", async () => {
+    for (let round = 0; round < ROUNDS; round++) {
+      await superAgain();
+      const { tries } = await against(
+        () => patch(OTHER_SUPER, "users", OTHER_SUPER, { roles: ["superadmin"] }),
+        () => patch(SUPER, "users", OTHER_SUPER, { roles: [] }),
+      );
+      expect((await doc(OTHER_SUPER))?.roles, `round ${round}, after ${tries} tries`).toEqual([]);
+    }
+  });
+
+  it("what a role gave, of a holder who keeps giving it back", async () => {
+    for (let round = 0; round < ROUNDS; round++) {
+      await presetAgain();
+      const { tries } = await against(
+        () => patch(ADMINISTRATOR, "roles", roleIds.administrator, { permissions: ADMIN_PRESET }),
+        () => patch(SUPER, "roles", roleIds.administrator, { permissions: without("nodes.manage") }),
+      );
+      expect(await ofRole(), `round ${round}, after ${tries} tries`).not.toContain("nodes.manage");
+    }
+  });
+
+  // A superadmin's change is not refused for what the one it is about sends at
+  // the same time: else they could keep it from ever going through.
+  const CHANGES = 80;
+  async function answered(again: (n: number) => Promise<Response>, change: () => Promise<Response>) {
+    const statuses: number[] = [];
+    await against(again, async () => {
+      for (let i = 0; i < CHANGES; i++) statuses.push((await change()).status);
+      return new Response(null);
+    });
+    return statuses;
+  }
+
+  it("a superadmin changes someone who changes themselves all the while, every time", async () => {
+    const statuses = await answered(
+      () => patch(OTHER_SUPER, "users", OTHER_SUPER, { email: "other-super@again.local" }),
+      () => patch(SUPER, "users", OTHER_SUPER, { email: "other-super@decided.local" }),
+    );
+    expect(statuses).toEqual(Array(CHANGES).fill(200));
+  });
+
+  it("a superadmin changes a role its holder changes all the while, every time", async () => {
+    const statuses = await answered(
+      (n) =>
+        patch(ADMINISTRATOR, "roles", roleIds.administrator, {
+          permissions: n % 2 ? ADMIN_PRESET : [...ADMIN_PRESET].reverse(),
+        }),
+      () => patch(SUPER, "roles", roleIds.administrator, { description: "decided" }),
+    );
+    expect(statuses).toEqual(Array(CHANGES).fill(200));
+  });
+});
+
+describe("who holds everything decides whatever was changed meanwhile, but not on what makes them so", () => {
+  const touched = (model: object, id: string, set: Record<string, unknown> = {}) => () =>
+    (model as typeof UserModel).collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(id) },
+      { $set: { ...set, updatedAt: new Date() } },
+    );
+
+  it.each([
+    ["disables", "updateOne", () => admin.disableUserAction(PLAIN), { enabled: false }],
+    ["changes", "findOneAndUpdate", () => admin.updateUserAction(PLAIN, { roles: [] }), { roles: [] }],
+    ["deletes", "deleteOne", () => admin.deleteUserAction(PLAIN), null],
+  ])("%s someone changed between the check and the write", async (_what, method, call, after) => {
+    await as(SUPER);
+    const restore = meanwhile(UserModel, [method], touched(UserModel, PLAIN));
+    try {
+      done(await call());
+    } finally {
+      restore();
+    }
+    const now = await doc(PLAIN);
+    if (after) expect(now).toMatchObject(after);
+    else expect(now).toBeNull();
+  });
+
+  it("changes a role they do not hold, changed between the check and the write", async () => {
+    await as(SUPER);
+    const restore = meanwhile(RoleModel, ["findOneAndUpdate"], touched(RoleModel, roleIds.user));
+    try {
+      done(await admin.updateRoleAction(roleIds.user, { permissions: [] }));
+    } finally {
+      restore();
+    }
+    expect((await RoleModel.findById(roleIds.user).lean())?.permissions).toEqual([]);
+  });
+
+  it("is refused on their own account", async () => {
+    await as(SUPER);
+    const restore = meanwhile(UserModel, ["findOneAndUpdate"], touched(UserModel, SUPER, { roles: [] }));
+    try {
+      expect(await admin.updateUserAction(SUPER, { roles: ["superadmin"] })).toMatchObject({ refusal: "CHANGED_MEANWHILE" });
+    } finally {
+      restore();
+    }
+    expect((await doc(SUPER))?.roles).toEqual([]);
+  });
+
+  it("is refused on a role they hold", async () => {
+    await as(OTHER_SUPER);
+    const restore = meanwhile(RoleModel, ["findOneAndUpdate"], touched(RoleModel, roleIds.superadmin, { permissions: [] }));
+    try {
+      expect(await admin.updateRoleAction(roleIds.superadmin, { permissions: [allow("*")] })).toMatchObject({
+        refusal: "CHANGED_MEANWHILE",
+      });
+    } finally {
+      restore();
+    }
+    expect((await RoleModel.findById(roleIds.superadmin).lean())?.permissions).toEqual([]);
+  });
+
+  it("is refused with a limit of their own: that is not everything", async () => {
+    await UserModel.collection.updateOne(
+      { _id: new mongoose.Types.ObjectId(SUPER) },
+      { $set: { permissions: [allow("project.create", 2)] } },
+    );
+    await as(SUPER);
+    const restore = meanwhile(UserModel, ["updateOne"], touched(UserModel, PLAIN));
+    try {
+      expect(await admin.disableUserAction(PLAIN)).toMatchObject({ refusal: "CHANGED_MEANWHILE" });
+    } finally {
+      restore();
+    }
+  });
+});
+
+describe("a change in the very millisecond of the one before it is still seen", () => {
+  it("on a user", async () => {
+    const { updateUser } = await import("@/lib/services/user.service");
+    const at = new Date(1_700_000_000_000);
+    const dated = () =>
+      UserModel.collection.updateOne({ _id: new mongoose.Types.ObjectId(PLAIN) }, { $set: { updatedAt: at } });
+    await dated();
+    await as(ADMINISTRATOR);
+    const restore = meanwhile(UserModel, ["updateOne"], async () => {
+      await updateUser(PLAIN, { roles: ["superadmin"] });
+      await dated();
+    });
+    try {
+      expect(await admin.disableUserAction(PLAIN)).toMatchObject({ refusal: "CHANGED_MEANWHILE" });
+    } finally {
+      restore();
+    }
+    expect(await doc(PLAIN)).toMatchObject({ enabled: true, roles: ["superadmin"] });
+  });
+
+  it("on a role", async () => {
+    const { updateRole } = await import("@/lib/services/role.service");
+    const at = new Date(1_700_000_000_000);
+    const dated = () =>
+      RoleModel.collection.updateOne({ _id: new mongoose.Types.ObjectId(roleIds.user) }, { $set: { updatedAt: at } });
+    await dated();
+    await as(ADMINISTRATOR);
+    const restore = meanwhile(RoleModel, ["findOneAndUpdate"], async () => {
+      await updateRole(roleIds.user, { permissions: [allow("*")] });
+      await dated();
+    });
+    try {
+      expect(await admin.updateRoleAction(roleIds.user, { permissions: [] })).toMatchObject({ refusal: "CHANGED_MEANWHILE" });
+    } finally {
+      restore();
+    }
+    expect((await RoleModel.findById(roleIds.user).lean())?.permissions).toEqual([{ name: "*", allow: true }]);
+  });
+});

@@ -34,15 +34,9 @@ const users = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/services/user.service", () => users);
 vi.mock("@/lib/services/role.service", () => ({ listAllRoles: vi.fn(async () => []) }));
-vi.mock("@/lib/db/connection", () => ({ connectDB: vi.fn(async () => {}) }));
-vi.mock("@/lib/db/models/user", () => ({
-  UserModel: {
-    findById: () => ({
-      select: () => ({ lean: async () => ({ roles: [], permissions: [...guards.granted].map((name) => ({ name, allow: true })) }) }),
-    }),
-  },
+vi.mock("@/lib/services/permission-check", () => ({
+  checkPermission: async (_userId: string, name: string) => guards.granted.has(name),
 }));
-vi.mock("@/lib/db/models/role", () => ({ RoleModel: { find: () => ({ lean: async () => [] }) } }));
 // What the panel offers is grant-limits' to work out (see admin-grant-limits.test).
 vi.mock("@/lib/services/grant-limits", () => ({
   adminOffer: async () => ({ selfId: SESSION.userId, users: [], givableRoles: [], roles: [] }),

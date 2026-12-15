@@ -21,11 +21,7 @@ vi.mock("@/lib/services/user.service", () => ({ listAllUsers }));
 vi.mock("@/lib/services/role.service", () => ({ listAllRoles }));
 // The users page also shows what each user imported, and whether the viewer may change the limit.
 vi.mock("@/lib/services/backup-imports.service", () => ({ getImportLimit: async () => 0, importTotals }));
-vi.mock("@/lib/db/connection", () => ({ connectDB: async () => undefined }));
-vi.mock("@/lib/db/models/user", () => ({
-  UserModel: { findById: () => ({ select: () => ({ lean: async () => null }) }) },
-}));
-vi.mock("@/lib/db/models/role", () => ({ RoleModel: { find: () => ({ lean: async () => [] }) } }));
+vi.mock("@/lib/services/permission-check", () => ({ checkPermission: async (_userId: string, name: string) => granted.names.has(name) }));
 // What the panels offer is grant-limits' to work out (see admin-grant-limits.test).
 vi.mock("@/lib/services/grant-limits", () => ({
   adminOffer: async () => ({ selfId: "u1", users: [], givableRoles: [], roles: [] }),

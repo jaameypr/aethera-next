@@ -57,6 +57,14 @@ describe("the old name and the new one on the same level", () => {
     expect(hasPermission([], [deny("project.create"), allow("projects.create")], "project.create")).toBe(false);
   });
 
+  it("deny while either ends in a denial, also after entries of the other", () => {
+    const [A, B] = ["project.create", "projects.create"];
+    expect(hasPermission([], [deny(A), deny(B), allow(A)], A)).toBe(false);
+    expect(hasPermission([deny(B), deny(A), allow(B)], [], A)).toBe(false);
+    // Each ends in an allow: nothing is denied any more.
+    expect(hasPermission([], [deny(A), deny(B), allow(A), allow(B)], A)).toBe(true);
+  });
+
   it("still lets a later entry of the same name win, as before", () => {
     expect(hasPermission([], [deny("project.create"), allow("project.create")], "project.create")).toBe(true);
   });

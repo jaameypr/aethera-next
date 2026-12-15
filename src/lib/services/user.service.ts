@@ -1,6 +1,7 @@
 import "server-only";
 
 import { connectDB } from "@/lib/db/connection";
+import { assertNotChanged, COUNTED, stillAs, type RecordVersion } from "@/lib/db/record-version";
 import { UserModel, type IUser } from "@/lib/db/models/user";
 import {
   hashPassword,
@@ -9,7 +10,6 @@ import {
 } from "@/lib/auth/password";
 import { sendPasswordResetMail } from "./smtp-module.service";
 import { mayAddPeople } from "./project-access";
-import { AccessRefusalError } from "@/lib/api/errors";
 import type { PermissionEntry } from "@/lib/api/types";
 
 /**
@@ -20,6 +20,9 @@ import type { PermissionEntry } from "@/lib/api/types";
 export type PublicUser = Omit<IUser, "passwordHash">;
 
 const NO_HASH = "-passwordHash";
+
+// The writes to a user take `expected`, the version an access check read (see
+// record-version): they go through only while the user is still that one.
 
 export async function listAllUsers(): Promise<PublicUser[]> {
   await connectDB();
@@ -101,7 +104,7 @@ export async function updateUser(
     roles?: string[];
     permissions?: PermissionEntry[];
   },
-  expected?: Expected,
+  expected?: RecordVersion,
 ): Promise<PublicUser | null> {
   await connectDB();
   const update: Record<string, unknown> = {};
@@ -111,32 +114,36 @@ export async function updateUser(
   if (patch.roles !== undefined) update.roles = patch.roles;
   if (patch.permissions !== undefined) update.permissions = patch.permissions;
 
-  const user = await UserModel.findOneAndUpdate(asChecked(id, expected), update, { returnDocument: "after" })
+  const user = await UserModel.findOneAndUpdate(
+    stillAs(id, expected),
+    { $set: update, ...COUNTED },
+    { returnDocument: "after" },
+  )
     .select(NO_HASH)
     .lean<PublicUser>();
-  if (!user) await assertNotChanged(id, expected);
+  if (!user) await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
   return user;
 }
 
 export async function setEnabled(
   id: string,
   enabled: boolean,
-  expected?: Expected,
+  expected?: RecordVersion,
 ): Promise<void> {
   await connectDB();
-  const result = await UserModel.updateOne(asChecked(id, expected), { $set: { enabled } });
-  if (result.matchedCount === 0) await assertNotChanged(id, expected);
+  const result = await UserModel.updateOne(stillAs(id, expected), { $set: { enabled }, ...COUNTED });
+  if (result.matchedCount === 0) await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
 }
 
-export async function deleteUser(id: string, expected?: Expected): Promise<void> {
+export async function deleteUser(id: string, expected?: RecordVersion): Promise<void> {
   await connectDB();
-  const result = await UserModel.deleteOne(asChecked(id, expected));
-  if (result.deletedCount === 0) await assertNotChanged(id, expected);
+  const result = await UserModel.deleteOne(stillAs(id, expected));
+  if (result.deletedCount === 0) await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
 }
 
 export async function resetPassword(
   id: string,
-  expected?: Expected,
+  expected?: RecordVersion,
 ): Promise<{ tempPassword: string; emailSent: boolean }> {
   await connectDB();
   const user = await UserModel.findById(id).select("email username").lean();
@@ -144,9 +151,9 @@ export async function resetPassword(
 
   const tempPassword = generateTempPassword();
   const passwordHash = await hashPassword(tempPassword);
-  const result = await UserModel.updateOne(asChecked(id, expected), { $set: { passwordHash } });
+  const result = await UserModel.updateOne(stillAs(id, expected), { $set: { passwordHash }, ...COUNTED });
   if (result.matchedCount === 0) {
-    await assertNotChanged(id, expected);
+    await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
     throw new Error("User not found");
   }
 
@@ -216,26 +223,6 @@ export async function searchUsersToAdd(
 /** `text` as a pattern that matches it literally. */
 function escapeRegex(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/**
- * The version of a user an access check read (its `updatedAt`, null for a
- * record that has none): a write given it goes through only while the user is
- * still that one, so what was checked is what is changed.
- */
-export interface Expected {
-  updatedAt: Date | null;
-}
-
-function asChecked(id: string, expected?: Expected): Record<string, unknown> {
-  return expected ? { _id: id, updatedAt: expected.updatedAt } : { _id: id };
-}
-
-/** After a checked write that found nothing: 409 when the user is there, changed; else nothing (not found). */
-async function assertNotChanged(id: string, expected?: Expected): Promise<void> {
-  if (expected && (await UserModel.exists({ _id: id }))) {
-    throw new AccessRefusalError(409, "This was changed in the meantime: reload and try again", "CHANGED_MEANWHILE");
-  }
 }
 
 export async function getUserCount(): Promise<number> {

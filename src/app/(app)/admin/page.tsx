@@ -16,7 +16,7 @@ import { serverHardening } from "@/host/rules/hardening";
 export default async function AdminDashboardPage() {
   const session = await requireSession();
   const user = await getUserById(session.userId);
-  if (!user) redirect("/login");
+  if (!user || user.enabled === false) redirect("/login");
 
   const { t } = await getServerT();
 

@@ -15,7 +15,7 @@ export interface Held {
 
 export const NOTHING: Held = { userPermissions: [], rolePermissions: [] };
 
-/** A name no permission has: stands for every name under a wildcard that has no entry of its own. */
+/** Stands for every name under a wildcard that has no entry of its own (see decide). */
 const FRESH = "\u0000";
 
 /**
@@ -64,8 +64,21 @@ function probes(...sets: Held[]): Probe[] {
   ];
 }
 
-function decide(held: Held, name: string): PermissionEntry | null {
-  return decidingPermission(held.userPermissions, held.rolePermissions, name);
+/**
+ * The entry that decides a probe for `held`. Of the names under a wildcard
+ * that have no entry, only the wildcards are asked: the name that stands for
+ * them is one someone can enter too, and an entry of that name decides
+ * nothing but that name.
+ */
+function decide(held: Held, probe: Probe): PermissionEntry | null {
+  if (!probe.under) return decidingPermission(held.userPermissions, held.rolePermissions, probe.name);
+  const wildcards = (entries: PermissionEntry[]) =>
+    entries.filter((e) => typeof e?.name === "string" && isWildcard(e.name));
+  return decidingPermission(
+    wildcards(held.userPermissions),
+    wildcards(held.rolePermissions),
+    scopeOf(probe.under) + FRESH,
+  );
 }
 
 /** The limit the deciding entry of `name` names (project.create's project count), or null for none. */
@@ -96,9 +109,9 @@ export interface Gain {
 export function gainsOf(before: Held, after: Held, asker: Held = NOTHING): Gain[] {
   const gains: Gain[] = [];
   for (const probe of probes(before, after, asker)) {
-    const now = decide(after, probe.name);
+    const now = decide(after, probe);
     if (!now?.allow) continue;
-    const was = decide(before, probe.name);
+    const was = decide(before, probe);
     const limit = probe.under ? null : limitOf(now, probe.name);
     if (!was?.allow || (!probe.under && looser(limit, limitOf(was, probe.name)))) {
       gains.push({ name: probe.name, ...(probe.under ? { under: probe.under } : {}), limit });
@@ -112,15 +125,14 @@ export function gainsOf(before: Held, after: Held, asker: Held = NOTHING): Gain[
  * wildcard, every name under it, so no denial of theirs under it nor of "*".
  */
 export function holdsGain(actor: Held, gain: Gain): boolean {
+  const mine = decide(actor, gain);
+  if (!mine?.allow) return false;
   if (gain.under) {
     const scope = scopeOf(gain.under);
-    if (!decide(actor, scope + FRESH)?.allow) return false;
     return !mergePermissions(actor.rolePermissions, actor.userPermissions).some(
       (p) => p.allow === false && (p.name === "*" || p.name.startsWith(scope)),
     );
   }
-  const mine = decide(actor, gain.name);
-  if (!mine?.allow) return false;
   return !looser(gain.limit, limitOf(mine, gain.name));
 }
 
@@ -138,10 +150,15 @@ export function holdsMoreThan(target: Held, actor: Held): boolean {
   return gainsNotHeld(actor, NOTHING, target).some((g) => !isObjectGrant(g.name));
 }
 
+/** Whether `held` allows everything there is: "*" with nothing under it denied, and no limit. */
+export function holdsEverything(held: Held): boolean {
+  return gainsNotHeld(held, NOTHING, { userPermissions: [{ name: "*", allow: true }], rolePermissions: [] }).length === 0;
+}
+
 /**
  * What someone holds with `roleNames` and their own entries, as the guards
- * read it: roles by exact name, their entries in the order of `roles` (the
- * database's, as the guards' query returns them).
+ * read it: roles by exact name, their entries in the order of `roles` (by
+ * name, see permission-check's rolesInOrder).
  */
 export function heldWith(
   userPermissions: PermissionEntry[],

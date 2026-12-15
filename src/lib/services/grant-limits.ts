@@ -1,11 +1,12 @@
 import "server-only";
 
 import { connectDB } from "@/lib/db/connection";
+import { versionOf, type RecordVersion } from "@/lib/db/record-version";
 import { UserModel } from "@/lib/db/models/user";
-import { RoleModel } from "@/lib/db/models/role";
 import { AccessRefusalError, badRequest, forbidden } from "@/lib/api/errors";
 import { canonicalObjectId } from "@/lib/db/object-id";
-import { gainsNotHeld, heldWith, holdsMoreThan, NOTHING, type Held } from "@/lib/grant-rules";
+import { gainsNotHeld, heldWith, holdsEverything, holdsMoreThan, NOTHING, type Held } from "@/lib/grant-rules";
+import { rolesInOrder, type RoleRecord } from "@/lib/services/permission-check";
 import type { PermissionEntry } from "@/lib/api/types";
 
 // Who manages users (admin.users) or roles (admin.roles) hands out no more
@@ -23,13 +24,19 @@ import type { PermissionEntry } from "@/lib/api/types";
 //   of. Their own account is, short of enabling or disabling it.
 // - only roles that exist are given; a role users hold keeps its name.
 //
-// Each check returns the version of the record it read (`updatedAt`): the
-// write goes through only while the record is still that one.
+// Each check gives the version of the record it read: the write goes through
+// only while the record is still that one. What the caller may do, and the
+// record they change where it is their own (their account, a role they hold),
+// come from one read of it: read twice, a caller demoted in between would be
+// checked as who they were, and write over the demotion.
+//
+// Who holds everything may do the change whatever the record became: no
+// version, or the one it is about could refuse it by changing something all
+// the time. Not on their own account, nor on a role they hold: those say
+// whether they still hold everything.
 
-/** The version of a record a check read: its write is conditioned on it. */
-export interface Checked {
-  updatedAt: Date | null;
-}
+/** The version the write is conditioned on; undefined: whatever the record is by then. */
+export type Checked = RecordVersion | undefined;
 
 const NOT_HELD = "You can only grant permissions you hold yourself";
 const HOLDS_MORE = "This holds permissions you do not hold yourself";
@@ -37,35 +44,73 @@ const HOLDS_MORE = "This holds permissions you do not hold yourself";
 const notHeld = () => new AccessRefusalError(403, NOT_HELD, "GRANT_NOT_HELD");
 const holdsMore = () => new AccessRefusalError(403, HOLDS_MORE, "HOLDS_MORE");
 
-/** Every role, by name, with its entries: in the database's order, as the guards read them. */
-async function allRoles(): Promise<Map<string, PermissionEntry[]>> {
-  const roles = await RoleModel.find().select("name permissions").lean();
-  return new Map(roles.map((r) => [r.name, (r.permissions ?? []) as PermissionEntry[]]));
-}
+/** Roles by name, with their entries, in the order they count in (see rolesInOrder). */
+type Roles = ReadonlyMap<string, PermissionEntry[]>;
+
+const byName = (roles: RoleRecord[]): Roles => new Map(roles.map((r) => [r.name, r.permissions ?? []]));
+
+/** `roles` in the order rolesInOrder would give them: by name, as the database compares text (by its bytes). */
+const inOrder = (roles: Roles): Roles =>
+  new Map([...roles].sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b))));
 
 interface UserRecord {
   _id: unknown;
   roles?: string[];
   permissions?: PermissionEntry[];
+  enabled?: boolean;
   updatedAt?: Date;
+  __v?: number;
 }
 
-function heldBy(user: UserRecord, roles: ReadonlyMap<string, PermissionEntry[]>): Held {
-  return heldWith((user.permissions ?? []) as PermissionEntry[], user.roles ?? [], roles);
+function readUser(id: string): Promise<UserRecord | null> {
+  return UserModel.findById(id).select("roles permissions enabled updatedAt __v").lean<UserRecord>().exec();
 }
 
-async function actorHeld(actorId: string, roles: ReadonlyMap<string, PermissionEntry[]>): Promise<Held> {
+function heldBy(user: UserRecord, roles: Roles): Held {
+  return heldWith(user.permissions ?? [], user.roles ?? [], roles);
+}
+
+/** Who makes a change: their account as read once, and what they hold by it. */
+interface Actor {
+  id: string;
+  account: UserRecord;
+  held: Held;
+}
+
+/** The caller; 403 for an account that is gone or disabled. */
+async function readActor(actorId: string, roles: Roles): Promise<Actor> {
   const id = canonicalObjectId(actorId);
-  const actor = id ? await UserModel.findById(id).select("roles permissions").lean<UserRecord>() : null;
-  if (!actor) throw forbidden();
-  return heldBy(actor, roles);
+  const account = id ? await readUser(id) : null;
+  if (!id || !account || account.enabled === false) throw forbidden();
+  return { id, account, held: heldBy(account, roles) };
 }
 
-/** Permission entries as a client sent them: a list of entries with a name. */
+/** What the write to `record` is conditioned on; `own`: the caller's account, or a role they hold. */
+function checked(actor: Actor, record: UserRecord | RoleRecord, own: boolean): Checked {
+  return !own && holdsEverything(actor.held) ? undefined : versionOf(record);
+}
+
+/** The version of a record that is not there: no record has it. */
+const ABSENT: Checked = versionOf({});
+
+/**
+ * Permission entries as a client sent them: a list of entries with a name
+ * (one's own too, but no control characters), a yes or no, and a limit or
+ * none. Nothing else: what is checked must read the same once it is saved,
+ * and the database keeps other values (bytes, dates) as something else.
+ */
 function parseEntries(entries: unknown): PermissionEntry[] {
-  if (!Array.isArray(entries) || entries.some((e) => !e || typeof e !== "object" || typeof e.name !== "string")) {
-    throw badRequest("Invalid permissions");
-  }
+  const valid = (e: unknown) => {
+    if (!e || typeof e !== "object") return false;
+    const { name, allow, value } = e as Record<string, unknown>;
+    return (
+      typeof name === "string" &&
+      !/\p{Cc}/u.test(name) &&
+      typeof allow === "boolean" &&
+      (value == null || typeof value === "string" || typeof value === "number")
+    );
+  };
+  if (!Array.isArray(entries) || !entries.every(valid)) throw badRequest("Invalid permissions");
   return entries as PermissionEntry[];
 }
 
@@ -84,6 +129,9 @@ function parseId(id: unknown, what: string): string {
  * Whether `actorId` may create a user (`userId` null) or change one with
  * `patch` (its roles, permissions, enabled). 403 otherwise (with a refusal
  * code); a user that does not exist is left to the caller to answer.
+ *
+ * What `patch` names is saved, so it is checked: null is no roles and no
+ * permissions, only undefined is "not changed".
  */
 export async function assertMayChangeUser(
   actorId: string,
@@ -91,34 +139,36 @@ export async function assertMayChangeUser(
   patch: { roles?: unknown; permissions?: unknown; enabled?: unknown } = {},
 ): Promise<Checked> {
   await connectDB();
-  const roles = await allRoles();
-  const actor = await actorHeld(actorId, roles);
+  const roles = byName(await rolesInOrder());
+  const actor = await readActor(actorId, roles);
+  if (patch.enabled !== undefined && typeof patch.enabled !== "boolean") throw badRequest("Invalid enabled");
 
   let target: UserRecord | null = null;
+  let self = false;
   if (userId !== null) {
     const id = parseId(userId, "user");
-    target = await UserModel.findById(id).select("roles permissions enabled updatedAt").lean<UserRecord & { enabled?: boolean }>();
-    if (!target) return { updatedAt: null };
-    const self = id === canonicalObjectId(actorId);
-    if (!self && holdsMoreThan(heldBy(target, roles), actor)) throw holdsMore();
-    if (self && patch.enabled !== undefined && patch.enabled !== (target as { enabled?: boolean }).enabled) {
+    self = id === actor.id;
+    target = self ? actor.account : await readUser(id);
+    if (!target) return ABSENT;
+    if (!self && holdsMoreThan(heldBy(target, roles), actor.held)) throw holdsMore();
+    if (self && patch.enabled !== undefined && patch.enabled !== target.enabled) {
       throw new AccessRefusalError(403, "You cannot enable or disable your own account", "OWN_ACCOUNT");
     }
   }
 
   const beforeRoles = target?.roles ?? [];
-  const afterRoles = patch.roles != null ? parseRoleNames(patch.roles) : beforeRoles;
+  const afterRoles = patch.roles !== undefined ? parseRoleNames(patch.roles) : beforeRoles;
   const had = new Set(beforeRoles);
   if (afterRoles.some((name) => !had.has(name) && !roles.has(name))) {
     throw new AccessRefusalError(400, "There is no role of that name", "UNKNOWN_ROLE");
   }
-  const afterPermissions = patch.permissions != null ? parseEntries(patch.permissions) : (target?.permissions ?? []);
+  const afterPermissions = patch.permissions !== undefined ? parseEntries(patch.permissions) : (target?.permissions ?? []);
 
   const before = target ? heldBy(target, roles) : NOTHING;
   const after = heldWith(afterPermissions, afterRoles, roles);
-  if (gainsNotHeld(actor, before, after).length > 0) throw notHeld();
+  if (gainsNotHeld(actor.held, before, after).length > 0) throw notHeld();
 
-  return { updatedAt: target?.updatedAt ?? null };
+  return target ? checked(actor, target, self) : ABSENT;
 }
 
 /**
@@ -132,20 +182,21 @@ export async function assertMayManageUser(
   what: "toggle" | "delete" | "reset",
 ): Promise<Checked> {
   await connectDB();
-  const roles = await allRoles();
-  const actor = await actorHeld(actorId, roles);
+  const roles = byName(await rolesInOrder());
+  const actor = await readActor(actorId, roles);
   const id = parseId(userId, "user");
-  const target = await UserModel.findById(id).select("roles permissions updatedAt").lean<UserRecord>();
-  if (!target) return { updatedAt: null };
+  const self = id === actor.id;
+  const target = self ? actor.account : await readUser(id);
+  if (!target) return ABSENT;
 
-  if (id === canonicalObjectId(actorId)) {
+  if (self) {
     if (what === "toggle") {
       throw new AccessRefusalError(403, "You cannot enable or disable your own account", "OWN_ACCOUNT");
     }
-  } else if (holdsMoreThan(heldBy(target, roles), actor)) {
+  } else if (holdsMoreThan(heldBy(target, roles), actor.held)) {
     throw holdsMore();
   }
-  return { updatedAt: target.updatedAt ?? null };
+  return checked(actor, target, self);
 }
 
 /**
@@ -163,52 +214,57 @@ export async function assertMayChangeRole(
   remove = false,
 ): Promise<Checked> {
   await connectDB();
-  const roles = await allRoles();
-  const actor = await actorHeld(actorId, roles);
+  const records = await rolesInOrder();
+  const roles = byName(records);
+  const actor = await readActor(actorId, roles);
 
-  let current: { name: string; permissions: PermissionEntry[]; updatedAt?: Date } | null = null;
+  let current: RoleRecord | null = null;
   if (roleId !== null) {
-    current = await RoleModel.findById(parseId(roleId, "role")).select("name permissions updatedAt").lean();
-    if (!current) return { updatedAt: null };
+    const id = parseId(roleId, "role");
+    current = records.find((r) => String(r._id) === id) ?? null;
+    if (!current) return ABSENT;
   }
+  const currentEntries = current?.permissions ?? [];
 
-  // The name as the role service stores it.
+  // The name as it is saved (the role service and its schema).
   if (patch.name !== undefined && typeof patch.name !== "string") throw badRequest("Invalid role name");
-  const name = patch.name?.toLowerCase();
+  const name = patch.name?.trim().toLowerCase();
   const newName = current ? (name !== undefined && name !== current.name ? name : undefined) : name;
   const permissions = remove
     ? []
-    : patch.permissions != null
+    : patch.permissions !== undefined
       ? parseEntries(patch.permissions)
-      : (current?.permissions ?? []);
+      : currentEntries;
 
   // The role by itself: what it allows now, and what the change gives it.
-  const roleNow: Held = { userPermissions: [], rolePermissions: current?.permissions ?? [] };
-  if (current && holdsMoreThan(roleNow, actor)) throw holdsMore();
-  if (gainsNotHeld(actor, roleNow, { userPermissions: [], rolePermissions: permissions }).length > 0) throw notHeld();
+  const roleNow: Held = { userPermissions: [], rolePermissions: currentEntries };
+  if (current && holdsMoreThan(roleNow, actor.held)) throw holdsMore();
+  if (gainsNotHeld(actor.held, roleNow, { userPermissions: [], rolePermissions: permissions }).length > 0) throw notHeld();
 
   // Its holders: those of its name now, and of the name it is given.
   const names = [current?.name, newName].filter((n): n is string => !!n);
-  const holders = names.length
-    ? await UserModel.find({ roles: { $in: names } }).select("roles permissions").lean<UserRecord[]>()
+  const holds = (user: UserRecord) => names.some((n) => (user.roles ?? []).includes(n));
+  const others = names.length
+    ? await UserModel.find({ roles: { $in: names }, _id: { $ne: actor.id } }).select("roles permissions").lean<UserRecord[]>()
     : [];
+  const holders = holds(actor.account) ? [...others, actor.account] : others;
   if (current && newName !== undefined && holders.some((u) => (u.roles ?? []).includes(current.name))) {
     throw new AccessRefusalError(409, "This role is assigned to users, so it cannot be renamed", "ROLE_IN_USE");
   }
 
-  // Every role as it would be: one changed in place keeps its place in the order.
-  const after = new Map(roles);
-  if (current && (remove || newName !== undefined)) after.delete(current.name);
+  // Every role as it would be, where it would be in their order.
+  const changed = new Map(roles);
+  if (current && (remove || newName !== undefined)) changed.delete(current.name);
   const nameAfter = remove ? undefined : (newName ?? current?.name);
-  if (nameAfter) after.set(nameAfter, permissions);
-  const self = canonicalObjectId(actorId);
+  if (nameAfter) changed.set(nameAfter, permissions);
+  const after = inOrder(changed);
   for (const holder of holders) {
     const before = heldBy(holder, roles);
-    if (String(holder._id) !== self && holdsMoreThan(before, actor)) throw holdsMore();
-    if (gainsNotHeld(actor, before, heldBy(holder, after)).length > 0) throw notHeld();
+    if (holder !== actor.account && holdsMoreThan(before, actor.held)) throw holdsMore();
+    if (gainsNotHeld(actor.held, before, heldBy(holder, after)).length > 0) throw notHeld();
   }
 
-  return { updatedAt: current?.updatedAt ?? null };
+  return current ? checked(actor, current, (actor.account.roles ?? []).includes(current.name)) : ABSENT;
 }
 
 /**
@@ -224,27 +280,22 @@ export async function adminOffer(actorId: string): Promise<{
   roles: string[];
 }> {
   await connectDB();
-  const roles = await allRoles();
-  const actor = await actorHeld(actorId, roles);
-  const selfId = canonicalObjectId(actorId) ?? "";
+  const records = await rolesInOrder();
+  const roles = byName(records);
+  const actor = await readActor(actorId, roles);
 
-  const [users, roleDocs] = await Promise.all([
-    UserModel.find().select("roles permissions").lean<UserRecord[]>(),
-    RoleModel.find().select("name permissions").lean(),
-  ]);
-  const mayChange = (u: UserRecord) => String(u._id) === selfId || !holdsMoreThan(heldBy(u, roles), actor);
-  const alone = (perms: PermissionEntry[]): Held => ({ userPermissions: [], rolePermissions: perms });
+  const users = await UserModel.find().select("roles permissions").lean<UserRecord[]>();
+  const mayChange = (u: UserRecord) => String(u._id) === actor.id || !holdsMoreThan(heldBy(u, roles), actor.held);
+  const alone = (role: RoleRecord): Held => ({ userPermissions: [], rolePermissions: role.permissions ?? [] });
 
   return {
-    selfId,
+    selfId: actor.id,
     users: users.filter(mayChange).map((u) => String(u._id)),
-    givableRoles: roleDocs
-      .filter((r) => gainsNotHeld(actor, NOTHING, alone((r.permissions ?? []) as PermissionEntry[])).length === 0)
-      .map((r) => r.name),
-    roles: roleDocs
+    givableRoles: records.filter((r) => gainsNotHeld(actor.held, NOTHING, alone(r)).length === 0).map((r) => r.name),
+    roles: records
       .filter(
         (r) =>
-          !holdsMoreThan(alone((r.permissions ?? []) as PermissionEntry[]), actor) &&
+          !holdsMoreThan(alone(r), actor.held) &&
           users.filter((u) => (u.roles ?? []).includes(r.name)).every(mayChange),
       )
       .map((r) => String(r._id)),

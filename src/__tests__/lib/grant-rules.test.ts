@@ -95,3 +95,29 @@ describe("who holds more", () => {
     expect(gainsNotHeld(ADMINISTRATOR, NOTHING, own(allow("server.read:65f0c0ffee0000000000abcd")))).toHaveLength(1);
   });
 });
+
+describe("what stands for every name under a wildcard is no name anyone can enter", () => {
+  const NUL = "\u0000";
+  const MANAGER = own(allow("admin.users"));
+
+  it("does not hide \"*\" behind a denial of it", () => {
+    expect(gainsNotHeld(MANAGER, MANAGER, own(allow("admin.users"), allow("*"), deny(NUL)))).not.toHaveLength(0);
+    expect(gainsNotHeld(MANAGER, NOTHING, byRole(allow("*"), deny(NUL)))).not.toHaveLength(0);
+  });
+
+  it("does not hide a wildcard of one scope behind a denial of it", () => {
+    const after = own(allow("admin.users"), allow("project.*"), deny(`project.${NUL}`));
+    expect(gainsNotHeld(MANAGER, MANAGER, after)).not.toHaveLength(0);
+  });
+
+  it("does not hide who holds more", () => {
+    expect(holdsMoreThan(own(allow("*"), deny(NUL)), MANAGER)).toBe(true);
+    expect(holdsMoreThan(byRole(allow("*"), deny(NUL)), MANAGER)).toBe(true);
+  });
+
+  it("does not make who holds it a holder of every name", () => {
+    const odd = own(allow("admin.users"), allow(NUL));
+    expect(holdsMoreThan(SUPER, odd)).toBe(true);
+    expect(gainsNotHeld(odd, NOTHING, own(allow("*")))).not.toHaveLength(0);
+  });
+});

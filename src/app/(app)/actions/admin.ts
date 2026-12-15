@@ -128,7 +128,7 @@ export async function createRoleAction(payload: {
   const session = await requirePermission("admin.roles");
   assertNotInMaintenance();
   return refusing(async () => {
-    await assertMayChangeRole(session.userId, null, { name: payload.name, permissions: payload.permissions ?? [] });
+    await assertMayChangeRole(session.userId, null, payload);
     const role = await roleService.createRole(payload);
     revalidatePath("/admin/roles");
     return JSON.parse(JSON.stringify(role));
