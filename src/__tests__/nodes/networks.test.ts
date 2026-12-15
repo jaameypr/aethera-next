@@ -112,29 +112,3 @@ describe("creating a network", () => {
     });
   });
 });
-
-describe("the free networks", () => {
-  it("are those without a pending or active node", async () => {
-    const pending = await networks.createNetwork("Pending", "pending", owner.toString());
-    const active = await networks.createNetwork("Active", "active", owner.toString());
-    const revoked = await networks.createNetwork("Revoked", "revoked", owner.toString());
-    const removed = await networks.createNetwork("Removed", "removed", owner.toString());
-    const unused = await networks.createNetwork("Unused", "unused", owner.toString());
-    const node = (name: string, network: string, state: string) =>
-      NodeModel.create({ name, createdBy: owner, role: "cloudnet", network, state });
-    await node("n1", pending.id, "pending");
-    await node("n2", active.id, "active");
-    await node("n3", revoked.id, "revoked");
-    await node("n4", removed.id, "removed");
-
-    const free = await networks.listFreeNetworks();
-    expect(free.map((n) => n.key).sort()).toEqual(["removed", "revoked", "unused"]);
-    expect(free.find((n) => n.key === "unused")).toEqual({ id: unused.id, name: unused.name, key: unused.key });
-  });
-
-  it("are sorted by name", async () => {
-    await networks.createNetwork("b", "bb", owner.toString());
-    await networks.createNetwork("a", "aa", owner.toString());
-    expect((await networks.listFreeNetworks()).map((n) => n.name)).toEqual(["a", "b"]);
-  });
-});

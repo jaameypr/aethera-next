@@ -373,7 +373,6 @@ export const en = {
         notHttpsHint:
           "A runner talks to the panel over https only. Put the panel behind a Cloudflare tunnel (./cloudflared-setup.sh in the install directory) or a reverse proxy with a certificate, and set APP_PUBLIC_URL to that address.",
         noRunnerImageHint: "Nodes come with the release images of the panel. Update to a release to add nodes.",
-        noCloudnetRunner: "This panel build has no CloudNet runner. Release builds have one.",
       },
       dialog: {
         title: "Add node",
@@ -394,25 +393,9 @@ export const en = {
         online: "Node {name} is online.",
         expired:
           "The command ran out before the node connected. Close this, open “Add node” again with the same name, and you get a new command for it.",
-        waitingNetwork: "{name} waits for its install in this network. You get a new command for it; its network stays.",
-        roleQuestion: "What runs on this node?",
-        network: "Network",
-        newNetwork: "New network",
-        networkName: "Network name",
-        networkKey: "Network key",
-        networkKeyHint:
-          "Lower-case letters and digits, in groups joined by single dashes; 2 to 32 characters. It cannot be changed later.",
-        proxyPort: "Proxy port",
-        proxyPortHint: "The port players connect to: 25565, or another one from 1024 to 65535.",
-        cloudnetHint:
-          "Run this on a fresh Debian 12+ or Ubuntu 22.04+ machine without Docker. It asks you once to accept the Minecraft EULA.",
         errors: {
           NODE_ENROLLED: "A node of this name is enrolled already. Pick another name.",
           NODE_BEING_ADDED: "A node of this name is being added right now. Wait a moment, then try again.",
-          NETWORK_HAS_NODE: "This network has a node already. Pick another network, or make a new one.",
-          NETWORK_KEY_TAKEN: "A network with this key exists. Pick another key.",
-          WAITING_OTHER_NETWORK:
-            "A node of this name waits for its install in another network. To move it, remove it in the list first, then add it again.",
           WAITING_OTHER_ROLE:
             "A node of this name waits for its install with the other role. To change its role, remove it in the list first, then add it again.",
         },

@@ -23,7 +23,7 @@ import { b64url, sha256Hex } from "@/host/protocol/codec";
 import { fingerprint, signBytes, verifyBytes } from "@/host/protocol/keys";
 import { parseEnrollRequest, statement, type NodeRole } from "@/host/protocol/messages";
 import { NetworkModel } from "@/lib/db/models/network";
-import { createNetwork, isNetworkKey, networkName } from "@/lib/networks/network.service";
+import { canonicalId } from "@/lib/networks/ids";
 import { forgetActiveNodeIds } from "./gateway";
 import { roleFilter, roleOf } from "./roles";
 import { getPanelIdentity } from "./identity";
@@ -65,10 +65,14 @@ export interface AddedNode {
   expiresAt: Date;
 }
 
-/** What a CloudNet node is added as: in a network the panel has, or in a new one made with it. */
+/**
+ * What a CloudNet node is added as: in a network the panel has, by its id.
+ * Networks are made on their own (#57), and a CloudNet node is added from its
+ * network's Nodes tab.
+ */
 export interface CloudnetKind {
   role: "cloudnet";
-  network: { id: string } | { name: string; key: string };
+  network: { id: string };
 }
 
 export function isNodeName(name: unknown): name is string {
@@ -93,48 +97,37 @@ function addRefused(code: keyof typeof ADD_REFUSED): HttpError {
 }
 
 /**
- * The network a CloudNet node goes into: one the panel has, checked free,
- * or made now (`made`: then a failed add takes it away again).
+ * The network a CloudNet node goes into: one the panel has, checked free (a
+ * node that waits for its install there may be added again).
  */
 async function networkFor(
-  network: CloudnetKind["network"],
-  actorId: string,
+  networkId: string,
   waiting: { _id: mongoose.Types.ObjectId; network?: mongoose.Types.ObjectId } | null,
-): Promise<{ id: mongoose.Types.ObjectId; made: boolean }> {
-  if ("id" in network) {
-    if (!mongoose.Types.ObjectId.isValid(network.id)) throw badRequest("Not a network");
-    const found = await NetworkModel.findById(network.id).select("_id").lean();
-    if (!found) throw notFound("Network not found");
-    if (waiting && waiting.network?.toString() !== found._id.toString()) throw addRefused("WAITING_OTHER_NETWORK");
-    const other = await NodeModel.exists({
-      network: found._id,
-      state: { $in: ["pending", "active"] },
-      ...(waiting ? { _id: { $ne: waiting._id } } : {}),
-    });
-    if (other) throw addRefused("NETWORK_HAS_NODE");
-    return { id: found._id, made: false };
-  }
-  // A new network: a waiting node is in one already.
-  if (waiting) throw addRefused("WAITING_OTHER_NETWORK");
-  const made = await createNetwork(network.name, network.key, actorId);
-  return { id: new mongoose.Types.ObjectId(made.id), made: true };
+): Promise<mongoose.Types.ObjectId> {
+  const found = await NetworkModel.findById(networkId).select("_id").lean();
+  if (!found) throw notFound("Network not found");
+  if (waiting && !(waiting.network && found._id.equals(waiting.network))) throw addRefused("WAITING_OTHER_NETWORK");
+  const other = await NodeModel.exists({
+    network: found._id,
+    state: { $in: ["pending", "active"] },
+    ...(waiting ? { _id: { $ne: waiting._id } } : {}),
+  });
+  if (other) throw addRefused("NETWORK_HAS_NODE");
+  return found._id;
 }
 
-/** Checks what a CloudNet node is added as, before anything is made. */
-function checkKind(kind: CloudnetKind): void {
+/**
+ * Checks what a CloudNet node is added as, before anything is made: a
+ * network named by its id, and nothing else. Answers the id, canonical.
+ */
+function checkKind(kind: CloudnetKind): string {
   if (!kind || kind.role !== "cloudnet") throw badRequest("Not a role");
   const n = kind.network as Record<string, unknown> | null;
   if (!n || typeof n !== "object" || Array.isArray(n)) throw badRequest("A CloudNet node needs a network");
-  const keys = Object.keys(n).sort().join(",");
-  if (keys === "id") {
-    if (typeof n.id !== "string" || !mongoose.Types.ObjectId.isValid(n.id)) throw badRequest("Not a network");
-    return;
-  }
-  if (keys !== "key,name") throw badRequest("A network is named by its id, or made with a name and a key");
-  if (!networkName(n.name)) throw badRequest("A network's name has 1 to 40 characters");
-  if (!isNetworkKey(n.key)) {
-    throw badRequest("A network's key has 2 to 32 lower-case letters and digits, in groups joined by single dashes");
-  }
+  if (Object.keys(n).join(",") !== "id") throw badRequest("A network is named by its id");
+  const id = canonicalId(n.id);
+  if (!id) throw badRequest("Not a network");
+  return id;
 }
 
 /**
@@ -143,9 +136,9 @@ function checkKind(kind: CloudnetKind): void {
  * node that were not used end now.
  *
  * Without `kind` the node is a servers node. With it, a CloudNet node in a
- * network: one the panel has, which no pending or active node is in, or a
- * new one made here. Node and token are bound to the role (and the network),
- * and a pending node of the name with the other role is refused.
+ * network the panel has, which no pending or active node is in. Node and
+ * token are bound to the role (and the network), and a pending node of the
+ * name with the other role is refused.
  */
 export async function addNode(
   name: string,
@@ -157,7 +150,7 @@ export async function addNode(
       "A node name has 1 to 40 lower-case letters, digits and dashes, and does not start or end with a dash",
     );
   }
-  if (kind !== undefined) checkKind(kind);
+  const networkId = kind !== undefined ? checkKind(kind) : null;
   const role: NodeRole = kind ? "cloudnet" : "servers";
   await connectDB();
   // The panel's key is made now, not by the first runner that asks.
@@ -172,18 +165,11 @@ export async function addNode(
       "WAITING_OTHER_ROLE",
     );
   }
-  const chosen = kind ? await networkFor(kind.network, actorId, node) : null;
-  const network = chosen?.id ?? null;
+  const network = networkId !== null ? await networkFor(networkId, node) : null;
   if (!node) {
     try {
       node = await NodeModel.create({ name, createdBy: actorId, ...(network ? { role, network } : {}) });
     } catch (err) {
-      // A network made for this node goes again with it (its NETWORK_CREATED entry stays: the log is only added to).
-      if (chosen?.made) {
-        await NetworkModel.deleteOne({ _id: chosen.id }).catch((cleanup: unknown) =>
-          console.warn(`[nodes] The network made for node ${name} could not be taken away again:`, cleanup),
-        );
-      }
       if ((err as { code?: number }).code === 11000) {
         const index = (err as { keyPattern?: Record<string, unknown> }).keyPattern ?? {};
         if ("network" in index) throw addRefused("NETWORK_HAS_NODE");

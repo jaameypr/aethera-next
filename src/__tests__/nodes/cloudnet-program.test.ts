@@ -233,10 +233,9 @@ const TIMING = {
 
 /** Adds a CloudNet node in a new network and enrolls its runner, as the install does. */
 async function enrolled(name = "lobby") {
-  const { token, nodeId } = await nodes.addNode(name, admin, {
-    role: "cloudnet",
-    network: { name: "Main", key: "main" },
-  });
+  const { createNetwork } = await import("@/lib/networks/network.service");
+  const network = await createNetwork("Main", "main", admin);
+  const { token, nodeId } = await nodes.addNode(name, admin, { role: "cloudnet", network: { id: network.id } });
   await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch, role: "cloudnet" });
   // The REST credentials the install created, which only the runner reads.
   await writeFile(

@@ -181,8 +181,12 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
     let usedToken = "";
     let networkCount = 0;
     const command = (token: string, more = "") => `${setup.cloudnetInstallCommand(harness.panelUrl, token, 25565)} --ca-cert ${CA_FILE}${more}`;
-    const addCloudnetNode = (name: string) =>
-      nodes.addNode(name, admin, { role: "cloudnet", network: { name: `Network ${m.name} ${++networkCount}`, key: `n${networkCount}${m.name.slice(-6)}` } });
+    // Networks are made on their own, and a node joins one by its id (#57).
+    const addCloudnetNode = async (name: string) => {
+      const { createNetwork } = await import("@/lib/networks/network.service");
+      const network = await createNetwork(`Network ${m.name} ${++networkCount}`, `n${networkCount}${m.name.slice(-6)}`, admin);
+      return nodes.addNode(name, admin, { role: "cloudnet", network: { id: network.id } });
+    };
     /** Nothing of a CloudNet install is on the machine: no user, unit, folder or rule. */
     function nothingInstalled() {
       expect(exec(m.name, "getent passwd aethera-runner || getent passwd cloudnet").status).not.toBe(0);

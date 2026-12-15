@@ -377,7 +377,6 @@ export const de = {
           "Ein Runner spricht mit dem Panel nur über https. Stelle das Panel hinter einen Cloudflare-Tunnel (./cloudflared-setup.sh im Installationsverzeichnis) oder einen Reverse-Proxy mit Zertifikat und setze APP_PUBLIC_URL auf diese Adresse.",
         noRunnerImageHint:
           "Nodes gibt es mit den Release-Images des Panels. Aktualisiere auf ein Release, um Nodes hinzuzufügen.",
-        noCloudnetRunner: "Dieser Panel-Build hat keinen CloudNet-Runner. Release-Builds haben einen.",
       },
       dialog: {
         title: "Node hinzufügen",
@@ -398,26 +397,9 @@ export const de = {
         online: "Node {name} ist online.",
         expired:
           "Der Befehl ist abgelaufen, bevor sich der Node verbunden hat. Schließ das hier, öffne „Node hinzufügen“ noch einmal mit demselben Namen, dann bekommst du einen neuen Befehl dafür.",
-        waitingNetwork:
-          "{name} wartet in diesem Netzwerk auf seine Installation. Du bekommst einen neuen Befehl dafür; sein Netzwerk bleibt.",
-        roleQuestion: "Was läuft auf diesem Node?",
-        network: "Netzwerk",
-        newNetwork: "Neues Netzwerk",
-        networkName: "Name des Netzwerks",
-        networkKey: "Schlüssel des Netzwerks",
-        networkKeyHint:
-          "Kleinbuchstaben und Ziffern, in Gruppen mit einzelnen Bindestrichen verbunden; 2 bis 32 Zeichen. Du kannst ihn später nicht mehr ändern.",
-        proxyPort: "Proxy-Port",
-        proxyPortHint: "Der Port, mit dem sich Spieler verbinden: 25565 oder ein anderer von 1024 bis 65535.",
-        cloudnetHint:
-          "Führe das auf einer frischen Maschine mit Debian 12+ oder Ubuntu 22.04+ ohne Docker aus. Es fragt dich einmal, ob du die Minecraft-EULA akzeptierst.",
         errors: {
           NODE_ENROLLED: "Ein Node mit diesem Namen ist schon verbunden. Wähl einen anderen Namen.",
           NODE_BEING_ADDED: "Ein Node mit diesem Namen wird gerade hinzugefügt. Warte kurz und versuch es dann noch einmal.",
-          NETWORK_HAS_NODE: "Dieses Netzwerk hat schon einen Node. Wähl ein anderes Netzwerk oder erstelle ein neues.",
-          NETWORK_KEY_TAKEN: "Ein Netzwerk mit diesem Schlüssel gibt es schon. Wähl einen anderen Schlüssel.",
-          WAITING_OTHER_NETWORK:
-            "Ein Node mit diesem Namen wartet in einem anderen Netzwerk auf seine Installation. Um ihn zu verschieben, entferne ihn zuerst in der Liste und füge ihn dann neu hinzu.",
           WAITING_OTHER_ROLE:
             "Ein Node mit diesem Namen wartet mit der anderen Rolle auf seine Installation. Um seine Rolle zu ändern, entferne ihn zuerst in der Liste und füge ihn dann neu hinzu.",
         },

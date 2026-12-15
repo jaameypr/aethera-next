@@ -26,6 +26,18 @@ const EXPECTED: Record<string, Record<string, Row>> = {
     PATCH: { wrap: "withNetwork", perm: "network.members" },
     DELETE: { wrap: "withNetwork", perm: "network.members" },
   },
+  "[key]/nodes/route.ts": {
+    GET: { wrap: "withNetwork", perm: "network.view" },
+    POST: { wrap: "withNetwork", perm: "network.view", global: "nodes.manage" },
+  },
+  "[key]/nodes/[nodeId]/revoke/route.ts": {
+    POST: { wrap: "withNetwork", perm: "network.view", global: "nodes.manage" },
+  },
+  "[key]/nodes/[nodeId]/ports/route.ts": {
+    GET: { wrap: "withNetwork", perm: "network.view", global: "nodes.manage" },
+    POST: { wrap: "withNetwork", perm: "network.view", global: "nodes.manage" },
+    DELETE: { wrap: "withNetwork", perm: "network.view", global: "nodes.manage" },
+  },
 };
 
 const ROOT = join(process.cwd(), "src", "app", "api", "networks");

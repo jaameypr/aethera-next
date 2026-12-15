@@ -276,17 +276,11 @@ describe("updating and removing a node", () => {
   });
 });
 
-describe("adding a CloudNet node", () => {
+describe("adding a CloudNet node from the node list (#57)", () => {
   const PIN = `1.4.0 ${"a".repeat(64)} ${"b".repeat(64)}`;
-  const body = (extra: Record<string, unknown> = {}) => ({
-    name: "lobby-1",
-    role: "cloudnet",
-    network: { name: "Main", key: "main" },
-    ...extra,
-  });
 
   beforeEach(async () => {
-    delete process.env.AETHERA_CLOUDNET_RUNNER;
+    process.env.AETHERA_CLOUDNET_RUNNER = PIN;
     await mongoose.connection.collection("networks").deleteMany({});
   });
 
@@ -294,69 +288,35 @@ describe("adding a CloudNet node", () => {
     delete process.env.AETHERA_CLOUDNET_RUNNER;
   });
 
-  it("is refused with no-cloudnet-runner while the panel has no CloudNet runner, and makes nothing", async () => {
-    const { POST, GET } = await import("@/app/api/nodes/route");
+  it("is refused with 400 ADD_FROM_NETWORK, and makes nothing: it is added from its network's Nodes tab", async () => {
+    const { POST } = await import("@/app/api/nodes/route");
+    const { createNetwork } = await import("@/lib/networks/network.service");
+    const network = await createNetwork("Main", "main", new mongoose.Types.ObjectId().toString());
     const headers = await headersFor(MANAGER);
-    const res = await POST(req("/api/nodes", "POST", headers, body()), ctx());
-    expect(res.status).toBe(409);
-    expect((await res.json()).reason).toBe("no-cloudnet-runner");
+    for (const extra of [{ network: { id: network.id } }, { network: { name: "Main", key: "main2" } }, {}]) {
+      const res = await POST(req("/api/nodes", "POST", headers, { name: "cn1", role: "cloudnet", ...extra }), ctx());
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        error: "CloudNet nodes are added from their network's Nodes tab",
+        code: "ADD_FROM_NETWORK",
+      });
+    }
     expect(await NodeModel.countDocuments()).toBe(0);
-    expect(await mongoose.connection.collection("networks").countDocuments()).toBe(0);
-    const list = await (await GET(req("/api/nodes", "GET", headers), ctx())).json();
-    expect(list.cloudnetSetup).toEqual({ ready: false, reason: "no-cloudnet-runner" });
-    // Servers nodes are added as before.
-    expect(list.setup).toEqual({ ready: true });
+    expect(await mongoose.connection.collection("networks").countDocuments()).toBe(1);
   });
 
-  it("answers with the CloudNet install command, its proxy's port in it", async () => {
-    process.env.AETHERA_CLOUDNET_RUNNER = PIN;
-    const { POST } = await import("@/app/api/nodes/route");
-    const res = await POST(req("/api/nodes", "POST", await headersFor(MANAGER), body({ proxyPort: 25570 })), ctx());
-    expect(res.status).toBe(201);
-    const answer = await res.json();
-    expect(answer.role).toBe("cloudnet");
-    expect(answer.command).toMatch(
-      /^curl -fsSL https:\/\/panel\.example\.com\/api\/nodes\/install\.sh \| sudo sh -s -- --token [A-Za-z0-9_-]{43} --role cloudnet --proxy-port 25570$/,
-    );
-    const node = await NodeModel.findById(answer.nodeId).lean();
-    expect(node).toMatchObject({ role: "cloudnet", state: "pending" });
-    expect(String(node?.network)).toBe(answer.networkId);
+  it("lists no networks and no CloudNet setup", async () => {
+    const { GET } = await import("@/app/api/nodes/route");
+    const body = await (await GET(req("/api/nodes", "GET", await headersFor(MANAGER)), ctx())).json();
+    expect("networks" in body).toBe(false);
+    expect("waitingNetworks" in body).toBe(false);
+    expect("cloudnetSetup" in body).toBe(false);
+    expect(body.setup).toEqual({ ready: true });
   });
 
-  it("leaves the proxy's port out of the command when it is 25565, and needs no runner image", async () => {
-    process.env.AETHERA_CLOUDNET_RUNNER = PIN;
-    delete process.env.AETHERA_RUNNER_IMAGE;
+  it("refuses a role that is not one with 400", async () => {
     const { POST } = await import("@/app/api/nodes/route");
-    const res = await POST(req("/api/nodes", "POST", await headersFor(MANAGER), body()), ctx());
-    expect(res.status).toBe(201);
-    expect((await res.json()).command).toMatch(/--role cloudnet$/);
-  });
-
-  it("is refused while the panel is not on https", async () => {
-    process.env.AETHERA_CLOUDNET_RUNNER = PIN;
-    process.env.APP_PUBLIC_URL = "http://panel.example.com";
-    const { POST } = await import("@/app/api/nodes/route");
-    const res = await POST(req("/api/nodes", "POST", await headersFor(MANAGER), body()), ctx());
-    expect(res.status).toBe(409);
-    expect((await res.json()).reason).toBe("not-https");
-  });
-
-  it.each([
-    ["a port below 1024", { proxyPort: 1023 }],
-    ["CloudNet's node port", { proxyPort: 1410 }],
-    ["CloudNet's REST port", { proxyPort: 2812 }],
-    ["WireGuard's port", { proxyPort: 51820 }],
-    ["a port above 65535", { proxyPort: 65536 }],
-    ["a port as text", { proxyPort: "25570" }],
-    ["a port that is not whole", { proxyPort: 25570.5 }],
-    ["a role that is not one", { role: "proxy" }],
-    ["no network", { network: undefined }],
-    ["a network of the wrong shape", { network: { id: "x", name: "Main" } }],
-    ["a network key the panel would refuse", { network: { name: "Main", key: "Main Net" } }],
-  ])("refuses %s with 400", async (_what, extra) => {
-    process.env.AETHERA_CLOUDNET_RUNNER = PIN;
-    const { POST } = await import("@/app/api/nodes/route");
-    const res = await POST(req("/api/nodes", "POST", await headersFor(MANAGER), body(extra)), ctx());
+    const res = await POST(req("/api/nodes", "POST", await headersFor(MANAGER), { name: "cn1", role: "proxy" }), ctx());
     expect(res.status).toBe(400);
     expect(await NodeModel.countDocuments()).toBe(0);
   });
@@ -370,28 +330,6 @@ describe("adding a CloudNet node", () => {
     }
     expect(await NodeModel.countDocuments()).toBe(0);
   });
-
-  it("lists the networks a new CloudNet node may join, and says whether CloudNet nodes can be added", async () => {
-    process.env.AETHERA_CLOUDNET_RUNNER = PIN;
-    const { POST, GET } = await import("@/app/api/nodes/route");
-    const headers = await headersFor(MANAGER);
-    await POST(req("/api/nodes", "POST", headers, body()), ctx());
-    const { createNetwork } = await import("@/lib/networks/network.service");
-    const free = await createNetwork("Spare", "spare", new mongoose.Types.ObjectId().toString());
-    const list = await (await GET(req("/api/nodes", "GET", headers), ctx())).json();
-    expect(list.cloudnetSetup).toEqual({ ready: true });
-    expect(list.networks).toEqual([{ id: free.id, name: free.name, key: free.key }]);
-    // The network the waiting node holds, by its name: added again, it keeps it.
-    const main = await mongoose.connection.collection("networks").findOne({ key: "main" });
-    expect(list.waitingNetworks).toEqual([{ id: main!._id.toString(), name: "Main", key: "main", nodeName: "lobby-1" }]);
-    // Added again by its name and that network: a new command for the same node.
-    const again = await POST(req("/api/nodes", "POST", headers, body({ network: { id: main!._id.toString() } })), ctx());
-    expect(again.status).toBe(201);
-    expect(await NodeModel.countDocuments({ name: "lobby-1" })).toBe(1);
-    // An enrolled node waits no more.
-    await NodeModel.updateOne({ name: "lobby-1" }, { $set: { state: "active" } });
-    expect((await (await GET(req("/api/nodes", "GET", headers), ctx())).json()).waitingNetworks).toEqual([]);
-  });
 });
 
 describe("the node list's roles", () => {
@@ -400,14 +338,13 @@ describe("the node list's roles", () => {
     try {
       // The tests before may have left a network keyed "main".
       await mongoose.connection.collection("networks").deleteMany({});
-      const { POST, GET } = await import("@/app/api/nodes/route");
+      const { GET } = await import("@/app/api/nodes/route");
+      const { addNode } = await import("@/lib/nodes/node.service");
+      const { createNetwork } = await import("@/lib/networks/network.service");
       const headers = await headersFor(MANAGER);
-      const res = await POST(
-        req("/api/nodes", "POST", headers, { name: "lobby", role: "cloudnet", network: { name: "Main", key: "main" } }),
-        ctx(),
-      );
-      expect(res.status).toBe(201);
-      const added = await res.json();
+      const admin = new mongoose.Types.ObjectId().toString();
+      const network = await createNetwork("Main", "main", admin);
+      const added = await addNode("lobby", admin, { role: "cloudnet", network: { id: network.id } });
       await NodeModel.updateOne({ _id: added.nodeId }, { $set: { cloudnetVersion: "4.0.0-RC17" } });
       await NodeModel.collection.insertOne({
         name: "old",

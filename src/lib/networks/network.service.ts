@@ -12,7 +12,6 @@ import {
   NetworkModel,
   type INetwork,
 } from "@/lib/db/models/network";
-import { NodeModel } from "@/lib/db/models/node";
 import { CLOUDNET_VERSION } from "@/lib/nodes/cloudnet-pins";
 import { badRequest, HttpError } from "@/lib/api/errors";
 import { canonicalId, objectIdOf } from "./ids";
@@ -186,53 +185,4 @@ export async function updateNetwork(
   });
   if (!changed) throw new HttpError(409, "The network was changed meanwhile: load it again", "NETWORK_CHANGED");
   return toRow(after);
-}
-
-/** The ids of the networks a pending or active node belongs to. */
-async function takenNetworks(): Promise<mongoose.Types.ObjectId[]> {
-  return NodeModel.distinct("network", {
-    state: { $in: ["pending", "active"] },
-    network: { $type: "objectId" },
-  });
-}
-
-/** A network as the "Add node" dialog offers it. */
-export type NetworkOptionRow = Pick<NetworkRow, "id" | "name" | "key">;
-
-/** A network a CloudNet node waits in for its install, with the node's name. */
-export interface WaitingNetworkRow extends NetworkOptionRow {
-  nodeName: string;
-}
-
-/**
- * The networks of the CloudNet nodes that wait for their install, by node
- * name: the "Add node" dialog keeps such a node in its network when it is
- * added again (a new command for it).
- */
-export async function listWaitingNetworks(): Promise<WaitingNetworkRow[]> {
-  await connectDB();
-  const waiting = await NodeModel.find({ state: "pending", role: "cloudnet", network: { $type: "objectId" } })
-    .select("name network")
-    .sort({ name: 1 })
-    .lean<{ name: string; network: mongoose.Types.ObjectId }[]>();
-  if (!waiting.length) return [];
-  const docs = await NetworkModel.find({ _id: { $in: waiting.map((n) => n.network) } })
-    .select("name key")
-    .lean<{ _id: mongoose.Types.ObjectId; name: string; key: string }[]>();
-  const byId = new Map(docs.map((n) => [n._id.toString(), n]));
-  return waiting.flatMap((node) => {
-    const net = byId.get(node.network.toString());
-    return net ? [{ id: net._id.toString(), name: net.name, key: net.key, nodeName: node.name }] : [];
-  });
-}
-
-/** The networks a new CloudNet node may join: those without a pending or active node, by name. */
-export async function listFreeNetworks(): Promise<NetworkOptionRow[]> {
-  await connectDB();
-  const taken = await takenNetworks();
-  const docs = await NetworkModel.find({ _id: { $nin: taken } })
-    .select("name key")
-    .sort({ name: 1, key: 1 })
-    .lean<{ _id: mongoose.Types.ObjectId; name: string; key: string }[]>();
-  return docs.map((n) => ({ id: n._id.toString(), name: n.name, key: n.key }));
 }
