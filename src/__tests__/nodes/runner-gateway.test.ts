@@ -630,6 +630,16 @@ describe("sessions", () => {
     }
   });
 
+  it("refuses a node's calls past those a node has in a minute, and no other node's", async () => {
+    const loud = await enrolled("node-a");
+    const calm = await enrolled("node-b");
+    const ofLoud = as(await session(loud.nodeId, loud.key), loud.nodeId);
+    const ofCalm = as(await session(calm.nodeId, calm.key), calm.nodeId);
+    for (let i = 0; i < limits.RATES.perNode; i++) limits.withinRate("nodes", loud.nodeId, limits.RATES.perNode, 60_000);
+    expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, ofLoud)).status).toBe(429);
+    expect((await call(routes.heartbeat, "/api/runner/heartbeat", {}, ofCalm)).status).toBe(200);
+  });
+
   it("ends a session when it runs out", async () => {
     const { key, nodeId } = await enrolled();
     const token = await session(nodeId, key);
