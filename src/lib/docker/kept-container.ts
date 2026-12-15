@@ -6,9 +6,10 @@ import { CONFIG_LABEL } from "@/lib/docker/config-fingerprint";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { holdLifecycleOp, isLifecycleOpActive, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-ops";
 import { droppedEnvKeys } from "@/lib/docker/reserved-env";
-import { isContainerNotFound } from "@/lib/docker/status-sync";
+import { isContainerNotFound, syncServerStatusChanged } from "@/lib/docker/status-sync";
 import { fingerprintDataDir, hostFor, LOCAL_HOST_ID, onHost } from "@/lib/hosts";
 import { hostHardens } from "@/lib/servers/hardening";
+import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { HARDENED_LABEL } from "@/host/rules/hardening";
 
 /**
@@ -153,6 +154,7 @@ function isUp(seen: ContainerInspection): boolean {
  * is current (see isCurrentContainer): those kept before the panel checked
  * them at a stop. Run when a node's runner connects, before its next boot
  * could start them. A server the panel is busy with is left to that.
+ * One whose container the node's runner started meanwhile is stored running.
  */
 export async function removeOutdatedKeptContainers(hostId: string): Promise<void> {
   const listed = await ServerModel.find({
@@ -161,18 +163,34 @@ export async function removeOutdatedKeptContainers(hostId: string): Promise<void
     move: null,
     ...onHost(hostId),
   })
-    .select("_id containerId")
-    .lean<Pick<IServer, "_id" | "containerId">[]>();
-  for (const { _id, containerId } of listed) {
+    .select("_id containerId name")
+    .lean<Pick<IServer, "_id" | "containerId" | "name">[]>();
+  for (const { _id, containerId, name } of listed) {
     const serverId = _id.toString();
     if (isLifecycleOpActive(serverId)) continue;
     const release = holdLifecycleOp(serverId);
+    let startedMeanwhile = false;
     try {
-      await removeIfOutdated(hostId, _id, containerId!);
+      startedMeanwhile = await removeIfOutdated(hostId, _id, containerId!);
     } catch (err) {
       console.warn(`[kept-container] Could not check the kept container of server ${serverId}:`, err);
     } finally {
       release();
+    }
+    // Its start event came while the pass held the server, and was let go:
+    // stored now, and said, as that event would have (#121).
+    if (startedMeanwhile) {
+      try {
+        // Said by this write only: the start event's handler may have
+        // stored it running first, and said so.
+        const { changed } = await syncServerStatusChanged(serverId);
+        if (changed?.to === "running") {
+          // Never rejects: the Discord module being away does not hold the pass.
+          void sendServerEventToDiscordModule(serverId, "SERVER_STARTED", name, "Server is now online.");
+        }
+      } catch (err) {
+        console.warn(`[kept-container] Could not sync server ${serverId}:`, err);
+      }
     }
   }
 }
@@ -180,22 +198,23 @@ export async function removeOutdatedKeptContainers(hostId: string): Promise<void
 /**
  * One server's kept container, for removeOutdatedKeptContainers. A held
  * lifecycle op is a count, not a lock: a user's start of the server can run
- * meanwhile, and so can the node's own start after its boot.
+ * meanwhile, and so can the node's own start after its boot. True when
+ * that start was found: the container is left running.
  */
-async function removeIfOutdated(hostId: string, _id: IServer["_id"], containerId: string): Promise<void> {
+async function removeIfOutdated(hostId: string, _id: IServer["_id"], containerId: string): Promise<boolean> {
   // The server as it is now, still stopped with this container: the list
   // was read before the loop, and the server's settings may have changed
   // since, or changed back, or a start may have taken it.
   const stillKept = { _id, status: "stopped", containerId, move: null, ...onHost(hostId) };
   const server = await ServerModel.findOne(stillKept);
-  if (!server) return;
+  if (!server) return false;
 
   const current = await isCurrentContainer(server, containerId);
-  if (current) return;
+  if (current) return false;
   if (current === null) {
     // Gone: nothing to remove, only the id to drop.
     await ServerModel.updateOne(stillKept, { $unset: { containerId: 1, containerStatus: 1 } });
-    return;
+    return false;
   }
 
   // Taken first, and only while it is still stopped with this container: a
@@ -207,18 +226,20 @@ async function removeIfOutdated(hostId: string, _id: IServer["_id"], containerId
   // pass find it (the compare stores it stopped, with the container while
   // that is still there).
   const taken = await ServerModel.updateOne(stillKept, { $set: { status: "stopping" } });
-  if (taken.modifiedCount === 0) return;
+  if (taken.modifiedCount === 0) return false;
 
   let removed = false;
   try {
     // Started since the record said stopped, by the node's runner after its
-    // boot: not taken down under its players. The sync stores it running,
-    // and the server's page says what it holds. Looked at last, right before
-    // the removal: the runner may have started it while the pass judged it.
+    // boot: not taken down under its players. Stored running once the pass
+    // lets the server go, and the server's page says what it holds. Looked at
+    // last, right before the removal: the runner may have started it while
+    // the pass judged it.
     const seen = await hostFor(server).containers.inspect(containerId);
-    if (seen && isUp(seen)) return;
+    if (seen && isUp(seen)) return true;
     await removeKept(server, containerId);
     removed = true;
+    return false;
   } finally {
     // Stopped again, without the container once it is gone. Still there (up,
     // or the removal failed): kept on the record, for the next pass.

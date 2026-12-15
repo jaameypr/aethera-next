@@ -44,6 +44,13 @@ const fakeDocker = {
       if (!c) throw noSuchContainer();
       c.running = false;
     },
+    // The host's stop sends the container its stop signal: it ends on it.
+    kill: async () => {
+      const c = containers.get(id);
+      if (!c) throw noSuchContainer();
+      if (!c.running) throw Object.assign(new Error("container is not running"), { statusCode: 409 });
+      await mockStopSignal(fakeDocker, id);
+    },
     remove: async () => {
       if (!containers.delete(id)) throw noSuchContainer();
       removed.push(id);
@@ -53,7 +60,8 @@ const fakeDocker = {
   listContainers: async () => [],
 };
 
-const mockStopContainer = vi.fn(async (_docker: unknown, id: string) => {
+/** The stop signal reaching a container (a kill with it, as the host's stop sends it). */
+const mockStopSignal = vi.fn(async (_docker: unknown, id: string) => {
   const c = containers.get(id);
   if (c) c.running = false;
 });
@@ -70,10 +78,15 @@ vi.mock("@/lib/docker/orchestrator", () => ({
   getDockerClient: vi.fn(async () => fakeDocker),
 }));
 
-vi.mock("@pruefertit/docker-orchestrator", () => ({
-  subscribeEvents: (...args: unknown[]) => mockSubscribeEvents(...(args as [])),
-  stopContainer: (docker: unknown, id: string) => mockStopContainer(docker, id),
-}));
+vi.mock("@pruefertit/docker-orchestrator", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@pruefertit/docker-orchestrator")>();
+  return {
+    subscribeEvents: (...args: unknown[]) => mockSubscribeEvents(...(args as [])),
+    // The library's errors are its own: a stop says them as Docker's stop did.
+    ContainerAlreadyStoppedError: real.ContainerAlreadyStoppedError,
+    ContainerNotFoundError: real.ContainerNotFoundError,
+  };
+});
 
 vi.mock("@/lib/services/discord-module.service", () => ({
   sendServerEventToDiscordModule: (...args: unknown[]) => mockDiscord(...args),
@@ -113,7 +126,7 @@ beforeEach(async () => {
   await ServerModel.deleteMany({});
   containers.clear();
   removed.length = 0;
-  mockStopContainer.mockClear();
+  mockStopSignal.mockClear();
   mockDiscord.mockClear();
 });
 
@@ -179,7 +192,7 @@ describe("a server that crashes", () => {
     expect(doc.crash).toMatchObject({ count: 1, lastExitCode: 1 });
     expect(mockDiscord).toHaveBeenCalledTimes(1);
     expect(mockDiscord.mock.calls[0][1]).toBe("SERVER_ERROR");
-    expect(mockStopContainer).not.toHaveBeenCalled();
+    expect(mockStopSignal).not.toHaveBeenCalled();
   });
 
   it("is stopped after crashing three times in a row", async () => {
@@ -191,7 +204,7 @@ describe("a server that crashes", () => {
 
     await events.handleContainerEvent(crash(containerId, 1));
 
-    expect(mockStopContainer).toHaveBeenCalledTimes(1);
+    expect(mockStopSignal).toHaveBeenCalledTimes(1);
     const doc = await stored(id);
     expect(doc.status).toBe("error");
     expect(doc.containerStatus).toBe("crashed (exit 1), 3 times in a row — stopped");
@@ -216,7 +229,7 @@ describe("a server that crashes", () => {
     const doc = await stored(id);
     expect(doc.status).toBe("running");
     expect(doc.crash.count).toBe(1);
-    expect(mockStopContainer).not.toHaveBeenCalled();
+    expect(mockStopSignal).not.toHaveBeenCalled();
   });
 
   it("names an out-of-memory kill", async () => {
@@ -267,7 +280,7 @@ describe("a server stopped from inside (\"/stop\" in the game or console)", () =
 
     // Docker's restart policy brings the container straight back up. Only a
     // stop through Docker makes it leave the container down.
-    expect(mockStopContainer).toHaveBeenCalledWith(expect.anything(), containerId);
+    expect(mockStopSignal).toHaveBeenCalledWith(expect.anything(), containerId);
     const doc = await stored(id);
     expect(doc.status).toBe("stopped");
     expect(doc.containerStatus).toBe("exited");
@@ -376,7 +389,11 @@ describe("a server stopped from inside (\"/stop\" in the game or console)", () =
 
   it("keeps running when Docker cannot stop it (Docker restarts it anyway)", async () => {
     const { id, containerId } = await makeServer();
-    mockStopContainer.mockRejectedValueOnce(new Error("docker did not answer"));
+    // Refused while it runs: a failure the stop does not ride out, as it
+    // does one Docker may get over.
+    mockStopSignal.mockRejectedValueOnce(
+      Object.assign(new Error("Docker refused the stop signal"), { statusCode: 409 }),
+    );
 
     await events.handleContainerEvent(cleanExit(containerId));
 
@@ -392,7 +409,7 @@ describe("a server stopped from inside (\"/stop\" in the game or console)", () =
     try {
       await events.handleContainerEvent(cleanExit(containerId));
 
-      expect(mockStopContainer).not.toHaveBeenCalled();
+      expect(mockStopSignal).not.toHaveBeenCalled();
       expect((await stored(id)).status).toBe("starting");
     } finally {
       release();
