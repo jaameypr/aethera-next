@@ -105,6 +105,7 @@ After=network-online.target aethera-wireguard.service
 Wants=network-online.target aethera-wireguard.service
 
 [Service]
+OOMPolicy=continue
 Type=simple
 User=cloudnet
 Group=cloudnet
@@ -1435,7 +1436,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         [`${RUNNER}.old`]: OLD_RUNNER,
         "var/lib/aethera-runner/session-ok": RUNNER_VERSION,
         [`${UNIT}/aethera-runner.service`]: `[Service]\n${runnerPaths()} -${sys(BACKUPS)}\nProtectHome=yes\n`,
-        [`${UNIT}/cloudnet.service`]: `[Service]\n${cloudnetPaths()} -${sys(BACKUPS)}\n\n[Install]\n`,
+        [`${UNIT}/cloudnet.service`]: `[Service]\nOOMPolicy=continue\n${cloudnetPaths()} -${sys(BACKUPS)}\n\n[Install]\n`,
         [`${UNIT}/aethera-cloudnet-files.socket`]: expect.any(String),
         [`${UNIT}/aethera-cloudnet-files@.service`]: expect.any(String),
         [RESULT]: expect.stringContaining('"ok":true'),
@@ -1476,9 +1477,12 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       expect(again.calls).not.toMatch(CHANGES);
     });
 
-    it("gives a node from before it the CloudNet unit that is started again whatever ended it, and stops nothing for it", () => {
+    it.each([
+      ["of neither", (unit: string) => unit.replace("OOMPolicy=continue\n", "").replace("StartLimitIntervalSec=0\n", "").replace("Restart=always", "Restart=on-failure")],
+      ["that stopped whole when memory ran out", (unit: string) => unit.replace("OOMPolicy=continue\n", "")],
+    ])("gives a node from before it (%s) the CloudNet unit that is started again whatever ended it, and loses one service to a lack of memory, not all", (_, before) => {
       const now = cloudnetUnit("/usr/lib/jvm/java/bin/java");
-      const then = now.replace("StartLimitIntervalSec=0\n", "").replace("Restart=always", "Restart=on-failure");
+      const then = before(now);
       expect(then).not.toBe(now);
       const unit = sys(`${UNIT}/cloudnet.service`);
       writeFileSync(unit, then);
@@ -1498,12 +1502,13 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       expect(run(UPDATE).out).toContain("nothing to update");
     });
 
-    it("leaves how often CloudNet is started again to an owner who changed it", () => {
+    it("leaves how often CloudNet is started again, and what a lack of memory ends, to an owner who changed it", () => {
       const unit = sys(`${UNIT}/cloudnet.service`);
-      writeFileSync(unit, cloudnetUnit("/usr/lib/jvm/java/bin/java").replace("Restart=always", "Restart=no"));
+      writeFileSync(unit, cloudnetUnit("/usr/lib/jvm/java/bin/java").replace("Restart=always", "Restart=no").replace("OOMPolicy=continue", "OOMPolicy=kill"));
       const res = run(UPDATE);
       expect(res.status, res.out).toBe(0);
       expect(readFileSync(unit, "utf-8")).toContain("\nRestart=no\n");
+      expect(readFileSync(unit, "utf-8").match(/^OOMPolicy=.*$/gm)).toEqual(["OOMPolicy=kill"]);
     });
 
     it("leaves a unit the owner changed, and says what to add to it", () => {

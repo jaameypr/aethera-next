@@ -631,20 +631,28 @@ cn_unit() {
   cat > "$UNIT_DIR/$1" && chmod 0644 "$UNIT_DIR/$1" || fail "$CN_FAILED"
 }
 
-# Whether CloudNet's unit is from before it had Restart=always (see step 7).
-# One whose owner chose another Restart stays as it is.
+# Whether CloudNet's unit is from before it had Restart=always and OOMPolicy
+# (see step 7). What its owner chose instead of them stays as it is.
 cn_restart_old() {
   grep -qsx 'Restart=on-failure' "$UNIT_DIR/cloudnet.service"
 }
+cn_oom_old() {
+  [ -f "$UNIT_DIR/cloudnet.service" ] && ! grep -q '^OOMPolicy=' "$UNIT_DIR/cloudnet.service"
+}
 
-# Gives it that. systemd reads it with the next daemon-reload, and CloudNet
+# Gives it them. systemd reads it with the next daemon-reload, and CloudNet
 # keeps running.
-cn_restart_add() {
-  cn_restart_old || return 0
-  awk '
-    $0 == "Restart=on-failure" { $0 = "Restart=always" }
+cn_cloudnet_renew() {
+  cn_again=
+  cn_oom=
+  if cn_restart_old; then cn_again=1; fi
+  if cn_oom_old; then cn_oom=1; fi
+  [ -n "$cn_again$cn_oom" ] || return 0
+  awk -v again="$cn_again" -v oom="$cn_oom" '
+    again && $0 == "Restart=on-failure" { $0 = "Restart=always" }
     { print }
-    /^Description=/ { print "StartLimitIntervalSec=0" }
+    again && /^Description=/ { print "StartLimitIntervalSec=0" }
+    oom && $0 == "[Service]" { print "OOMPolicy=continue" }
   ' "$UNIT_DIR/cloudnet.service" > "$CN_TMP/unit" && cn_unit cloudnet.service < "$CN_TMP/unit" || fail "$CN_FAILED"
 }
 
@@ -767,6 +775,9 @@ AETHERA_LAUNCHER_CNL
   # says all went well. Whoever means to stop CloudNet stops the unit. It is
   # started again without a limit: past one, systemd refuses every start, the
   # panel's, and the one that puts the CloudNet before an update back, too.
+  # OOMPolicy=continue: a service of CloudNet's the kernel ends as memory ran
+  # out is one service less, which CloudNet sees; systemd's own choice would
+  # be to stop all of them.
   cn_step=7
   cn_unit cloudnet.service <<AETHERA_UNIT
 [Unit]
@@ -776,6 +787,7 @@ After=network-online.target aethera-wireguard.service
 Wants=network-online.target aethera-wireguard.service
 
 [Service]
+OOMPolicy=continue
 Type=simple
 User=cloudnet
 Group=cloudnet
@@ -1150,7 +1162,7 @@ cn_update() {
   [ -f "$CN_BIN/aethera-runner" ] && [ ! -L "$CN_BIN/aethera-runner" ] && [ -d "$CN_HELPER_STATE" ] ||
     fail "The runner of this CloudNet node is not as the install left it ($CN_BIN/aethera-runner, $CN_HELPER_STATE). $CN_FAILED"
   if [ "$(sha256sum "$CN_BIN/aethera-runner" | cut -d' ' -f1)" = "$CN_RUNNER_SHA256" ]; then
-    if cn_files_missing || cn_restart_old; then
+    if cn_files_missing || cn_restart_old || cn_oom_old; then
       cn_units_update
       return 0
     fi
@@ -1170,7 +1182,7 @@ cn_update() {
   systemctl stop aethera-runner.service || fail "The runner did not stop. $CN_FAILED"
   # What the new runner needs of the machine, where the node is from before
   # it. The runner before runs with it too, should it come back.
-  cn_restart_add
+  cn_cloudnet_renew
   cn_files_add
   # The runner before gets its second name first; the new one then takes the
   # first in one step.
