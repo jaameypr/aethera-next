@@ -439,7 +439,7 @@ function Shell({
 
         <main
           ref={mainRef}
-          className="h-full overflow-y-auto px-4 pb-12 pt-[5.25rem] sm:px-6 lg:px-8"
+          className="h-full scroll-pt-[5.25rem] overflow-y-auto px-4 pb-12 pt-[5.25rem] sm:px-6 lg:px-8"
         >
           <div className="mx-auto w-full max-w-[88rem]">{children}</div>
         </main>

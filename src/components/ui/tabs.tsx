@@ -129,7 +129,7 @@ const TabsContent = React.forwardRef<
   <TabsPrimitive.Content
     ref={ref}
     className={cn(
-      "mt-4 focus-visible:outline-none data-[state=active]:animate-fade-in",
+      "focus-ring mt-4 rounded-md data-[state=active]:animate-fade-in",
       className,
     )}
     {...props}
