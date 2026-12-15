@@ -3717,7 +3717,8 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
       expect(res.calls).not.toMatch(/^ufw (delete|--force)/m);
     });
 
-    it("ends what still runs as the node's users, and nothing else", () => {
+    // This test's own processes stand in for theirs, and the script ends none of root's.
+    it.skipIf(process.getuid?.() === 0)("ends what still runs as the node's users, and nothing else", () => {
       installed();
       const child = spawn("sleep", ["60"]);
       const other = spawn("sleep", ["60"]);

@@ -24,15 +24,17 @@ vi.mock("@/context/locale-context", async () => {
 
 import { ServerLogsTab } from "@/components/servers/ServerLogsTab";
 import { ConsoleTab } from "@/components/servers/tabs/ConsoleTab";
+import { stubStorage } from "./fake-storage";
 
 const line = (id: number, message: string, stream = "stdout") => ({ id, message, stream, timestamp: "2026-12-15T10:00:00Z" });
 const HISTORY = "aethera:console-history:s1";
+let kept: Map<string, string>;
 let sent: [string, unknown][];
 let answer: () => Promise<Response>;
 
 beforeEach(() => {
   vi.clearAllMocks();
-  window.localStorage.clear();
+  kept = stubStorage();
   sent = [];
   answer = async () => ({ ok: true, status: 200, json: async () => ({}) }) as Response;
   logs.asked = [];
@@ -64,7 +66,7 @@ describe("the console of a Docker server", () => {
   });
 
   it("sends a command and keeps it for the arrow keys, also one that fails, which is not given back", async () => {
-    window.localStorage.setItem(HISTORY, JSON.stringify(["list"]));
+    kept.set(HISTORY, JSON.stringify(["list"]));
     tab();
     await run(" say hi ");
     expect(sent).toEqual([["/api/servers/s1/console", { command: "say hi" }]]);
@@ -77,7 +79,7 @@ describe("the console of a Docker server", () => {
     };
     await run("stop");
     expect(toast.error).toHaveBeenCalledTimes(2);
-    expect(JSON.parse(window.localStorage.getItem(HISTORY)!)).toEqual(["list", "say hi", "stop"]);
+    expect(JSON.parse(kept.get(HISTORY)!)).toEqual(["list", "say hi", "stop"]);
     const typed = ["ArrowUp", "ArrowUp", "ArrowUp", "ArrowUp", "ArrowDown", "ArrowDown", "ArrowDown"].map((key) => {
       fireEvent.keyDown(input(), { key });
       return input().value;

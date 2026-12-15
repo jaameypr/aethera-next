@@ -24,6 +24,8 @@ import { unzipOne } from "@/host/cloudnet/unzip";
 // settings and its database as they were.
 
 const linux = process.platform === "linux";
+/** As CloudNet's user, who may be kept from a file: root never is. */
+const asUser = linux && process.getuid?.() !== 0;
 const sha256 = (data: Buffer | string) => createHash("sha256").update(data).digest("hex");
 const OLD = "4.0.0-RC16";
 const NEW = "4.0.0-RC17";
@@ -687,7 +689,7 @@ describe("the files in CloudNet's folder", () => {
     for (const one of [["local", "plugin"], ["local", "plugin", "secret"], ["modules", "Closed"]]) await chmod(path.join(dir, ...one), 0o700).catch(() => {});
   };
 
-  it.skipIf(!linux)("names what it cannot copy before CloudNet stops, updates all the same, time and again, and loses none of it on the way back", async () => {
+  it.skipIf(!asUser)("names what it cannot copy before CloudNet stops, updates all the same, time and again, and loses none of it on the way back", async () => {
     await awkward();
     const files = { dir, staged: path.join(workFolder(helperDir), "files"), files: FILES };
     const left = { no: null, leftOut: ["local/pipe", "local/plugin/pipe", "local/plugin/secret"] };
@@ -716,7 +718,7 @@ describe("the files in CloudNet's folder", () => {
     expect((await readdir(path.join(dir, "modules"))).filter((name) => name.includes("aethera"))).toEqual([]);
   });
 
-  it.skipIf(!linux)("keeps and names what was moved aside where something in it can neither be copied nor moved", async () => {
+  it.skipIf(!asUser)("keeps and names what was moved aside where something in it can neither be copied nor moved", async () => {
     await awkward();
     await swap();
     const aside = `local/plugin.aethera-old-${ID}`;
@@ -731,7 +733,7 @@ describe("the files in CloudNet's folder", () => {
     expect(await readFile(path.join(dir, aside, "secret", "key"), "utf-8")).toBe("mine");
   });
 
-  it.skipIf(!linux)("does not take settings it cannot read for none", async () => {
+  it.skipIf(!asUser)("does not take settings it cannot read for none", async () => {
     await chmod(path.join(dir, "local"), 0o300);
     const said = await makeReady({ dir, id: ID, staged: path.join(workFolder(helperDir), "files"), files: FILES });
     expect(said.no).toMatch(/EACCES.*\/local/);

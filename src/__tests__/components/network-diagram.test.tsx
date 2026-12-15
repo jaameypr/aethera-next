@@ -5,6 +5,7 @@ import { NetworkDiagram } from "@/components/networks/diagram/network-diagram";
 import type { NetworkState } from "@/lib/networks/state-types";
 import type { NetworkTabId } from "@/lib/networks/tabs";
 import { NODE_1, NODE_2, fullNetwork, largeNetwork, letGo, network, node, oneSilent, service, task } from "../networks/diagram-fixture";
+import { stubStorage } from "./fake-storage";
 
 // The start page of a network: its live state as diagrams and as a list. It
 // only shows. The real diagram library draws here, in both views.
@@ -60,7 +61,7 @@ beforeEach(() => {
     const { status, body } = String(input).endsWith("/log") ? log : { status: 404, body: {} };
     return { ok: status < 300, status, json: async () => body } as Response;
   }));
-  window.localStorage?.clear();
+  stubStorage();
 });
 afterEach(() => {
   cleanup();

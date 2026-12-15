@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { NodesOverview } from "@/components/networks/diagram/nodes-overview";
 import type { OverviewNodeRow } from "@/components/networks/diagram/overview";
+import { stubStorage } from "./fake-storage";
 
 // The overview on Admin → Nodes, as a diagram and as a list. It only shows.
 
@@ -36,7 +37,7 @@ const NETWORKS = [{ ...HUB, players: 3, old: false, nodes: [{ id: "own", cloudne
 beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} });
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
-  window.localStorage?.clear();
+  stubStorage();
 });
 afterEach(() => {
   cleanup();
