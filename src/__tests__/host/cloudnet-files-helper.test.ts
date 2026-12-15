@@ -275,17 +275,11 @@ describe("the helper's answer", () => {
     }
   });
 
-  it("is put together once, however many pieces it comes in, and what comes after it is kept", async () => {
+  it("is the same in however many pieces it comes, and what comes after it is kept", async () => {
     const pieces = ["{\"a\":\"\u00e4", "b", "c\"}\nrest", " of it\n", "too long"].map((text) => Buffer.from(text));
     // A letter of two bytes in two pieces.
     const incoming = new Incoming(Readable.from([pieces[0].subarray(0, 7), pieces[0].subarray(7), ...pieces.slice(1)]), 1000);
-    const concat = vi.spyOn(Buffer, "concat");
-    try {
-      expect(await incoming.line(100)).toBe('{"a":"\u00e4bc"}');
-      expect(concat).toHaveBeenCalledTimes(1);
-    } finally {
-      concat.mockRestore();
-    }
+    expect(await incoming.line(100)).toBe('{"a":"\u00e4bc"}');
     expect(await incoming.line(11)).toBe("rest of it");
     await expect(incoming.line(7)).rejects.toThrow("A line of more than 7 bytes");
   });

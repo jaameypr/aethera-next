@@ -6,6 +6,7 @@ import { receiveMargin } from "../limits";
 import { bulkDownloadMax, TEMPLATE_UPLOAD_MAX_BYTES, type BulkDownload, type BulkUpload } from "../protocol/cloudnet";
 import { sizeText } from "../rules/sizes";
 import type { RunnerTransfers } from "../runner/transfer";
+import { Gathered } from "./gathered";
 import { disk } from "./metrics";
 import { unreachable, type RestRelay } from "./rest";
 
@@ -53,7 +54,7 @@ const FILE_INFO_MAX_BYTES = 64 * 1024;
 /** What came so far: in memory while it is small, else in a file of its own, which is gone with close(). */
 class Spool {
   size = 0;
-  private held: Uint8Array[] | null = [];
+  private held: Gathered | null = new Gathered(BULK_PART_BYTES);
   private file: FileHandle | null = null;
 
   constructor(
@@ -63,8 +64,7 @@ class Spool {
 
   async write(chunk: Uint8Array): Promise<void> {
     if (this.held) {
-      if (this.size + chunk.byteLength <= BULK_PART_BYTES) {
-        this.held.push(chunk);
+      if (this.held.add(chunk)) {
         this.size += chunk.byteLength;
         return;
       }
@@ -73,7 +73,7 @@ class Spool {
       const held = this.held;
       this.held = null;
       this.size = 0;
-      for (const one of held) await this.append(one);
+      await this.append(held.bytes());
     }
     await this.append(chunk);
   }
@@ -90,7 +90,7 @@ class Spool {
     const want = Math.max(0, Math.min(max, this.size - at));
     const out = new Uint8Array(want);
     if (this.held) {
-      out.set(Buffer.concat(this.held).subarray(at, at + want));
+      out.set(this.held.bytes().subarray(at, at + want));
       return out;
     }
     for (let got = 0; got < want; ) {

@@ -6,6 +6,7 @@ import { BodyFailed, ConnectionBroken, Incoming, sendBody, write } from "./frame
 import { FILES_ANSWER_MAX, FILES_ANSWER_SHAPE, FILES_SAID_MAX, filesRequestLine, READ_TEXT_MAX, type FilesRequest } from "./request";
 import type { Measured } from "./operations";
 import type { TarLimits } from "./tar";
+import { Gathered } from "../gathered";
 import { Turns } from "../turns";
 
 /**
@@ -237,14 +238,11 @@ export class FilesClient {
   /** A file of at most READ_TEXT_MAX bytes, whole. */
   async readText(service: string, path: string[]): Promise<Buffer> {
     const { bytes } = await this.receive({ op: "read", service, path, text: true }, () => ({}));
-    const parts: Buffer[] = [];
-    let total = 0;
+    const text = new Gathered(READ_TEXT_MAX);
     for await (const part of bytes) {
-      total += part.byteLength;
-      if (total > READ_TEXT_MAX) throw new HostError("TOO_LARGE", "The file is larger than the editor takes");
-      parts.push(part);
+      if (!text.add(part)) throw new HostError("TOO_LARGE", "The file is larger than the editor takes");
     }
-    return Buffer.concat(parts);
+    return text.bytes();
   }
 
   /** A file as it is, with the size it has now: its bytes are exactly that many, or the stream fails. */

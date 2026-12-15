@@ -1,4 +1,5 @@
 import { HostError } from "../errors";
+import { Gathered } from "./gathered";
 import { JsonCut, TooLarge } from "./json-cut";
 import { followLines, type Following } from "./live-log";
 import { Turns } from "./turns";
@@ -113,9 +114,9 @@ async function eachPiece(res: Response, max: number, take: (piece: Uint8Array) =
 
 /** The body of `res`, read up to `max` bytes; TooLarge past that. */
 async function readAtMost(res: Response, max: number): Promise<string> {
-  const chunks: Uint8Array[] = [];
-  await eachPiece(res, max, (piece) => chunks.push(piece));
-  return Buffer.concat(chunks).toString("utf-8");
+  const body = new Gathered(max);
+  await eachPiece(res, max, (piece) => void body.add(piece));
+  return body.bytes().toString("utf-8");
 }
 
 /**
