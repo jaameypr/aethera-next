@@ -770,12 +770,18 @@ export function guardHost(host: Host, options: GuardOptions = {}): Host {
       stageStream: async (stream, by) => {
         if (!(stream instanceof ReadableStream)) refuse("Not a stream");
         // A download that is refused is let go of unread.
-        let download: { owner: string; id: string; size: number };
+        let download: { owner: string; id: string; size: number; grows?: boolean };
         try {
           const b = plainObject(by, "The download");
           if (typeof b.owner !== "string" || !OWNER.test(b.owner)) refuse("Not a user a download can belong to");
           if (typeof b.id !== "string" || !DOWNLOAD_ID.test(b.id)) refuse("Not a download id");
-          download = { owner: b.owner, id: b.id, size: whole(b.size, 0, Number.MAX_SAFE_INTEGER, "A size") };
+          if (b.grows !== undefined && typeof b.grows !== "boolean") refuse("Not whether a download grows");
+          download = {
+            owner: b.owner,
+            id: b.id,
+            size: whole(b.size, 0, Number.MAX_SAFE_INTEGER, "A size"),
+            ...(b.grows === true ? { grows: true } : {}),
+          };
         } catch (err) {
           await stream.cancel().catch(() => {});
           throw err;

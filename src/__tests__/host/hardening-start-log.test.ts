@@ -39,6 +39,7 @@ vi.mock("@/lib/services/panel-move.service", () => ({
 vi.mock("@/lib/workers/backup-runner", () => ({ resetStuckJobs: async () => {} }));
 vi.mock("@/lib/services/backup.service", () => ({ reportBackupsOutsideFolder: async () => {} }));
 vi.mock("@/lib/services/staged-uploads", () => ({ scheduleStagedUploadSweep: () => {} }));
+vi.mock("@/lib/services/ended-jobs", () => ({ scheduleEndedJobSweep: () => {} }));
 vi.mock("@/lib/services/server-folders.service", () => ({
   reportSharedServerFolders: async () => {},
   assignFolderKeys: async () => {},

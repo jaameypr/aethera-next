@@ -81,6 +81,7 @@ import {
   withServerNamesLock,
 } from "@/lib/services/server-folders.service";
 import { assertNotRestoring } from "@/lib/services/server-restore";
+import { takeKeptPack, type TakenPack } from "@/lib/services/pack-uploads.service";
 import { assertNoMoveLeft, assertNotMoving, SERVER_MOVING, SERVER_MOVING_MESSAGE } from "@/lib/services/server-move-gate";
 import { logTailLines } from "@/host/limits";
 import {
@@ -409,16 +410,21 @@ export async function createServer(
     const uploadId = data.packReference.mrpackUploadId;
     const packs = panelStore().packs;
     let opened = false;
+    let pack: TakenPack | null = null;
     try {
       // Streamed from the panel's store into the server's folder (on a node:
       // in checked pieces, as work the panel does itself, which may take a
-      // transfer slot kept for it). Only a pack the creating user uploaded.
-      const pack = await packs.open(uploadId, actorId);
+      // transfer slot kept for it). Only a pack the creating user uploaded,
+      // taken in the user's turn: a new upload of theirs meanwhile does not
+      // let go of it.
+      pack = await takeKeptPack(actorId, uploadId);
       if (!pack) throw new Error(`No uploaded .mrpack file with the id ${uploadId}`);
       opened = true;
-      await hostFor(server).files.uploadStream(serverRef(server), "pack.mrpack", pack, { panelWork: true });
+      await hostFor(server).files.uploadStream(serverRef(server), "pack.mrpack", pack.stream, { panelWork: true });
       await packs.remove(uploadId, actorId).catch(() => {});
+      pack.release();
     } catch (err) {
+      pack?.release();
       if (!server.host) {
         // On this machine the server is created all the same, and the
         // panel's copy, which waited for this server only, goes.

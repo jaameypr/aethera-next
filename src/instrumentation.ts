@@ -51,6 +51,15 @@ export async function register() {
       console.error("[instrumentation] resetStuckJobs failed:", error);
     }
 
+    // Jobs that ended more than a week ago: removed now, after the reset has
+    // read the jobs of before, and daily.
+    try {
+      const { scheduleEndedJobSweep } = await import("@/lib/services/ended-jobs");
+      scheduleEndedJobSweep();
+    } catch (error) {
+      console.error("[instrumentation] scheduleEndedJobSweep failed:", error);
+    }
+
     // Backups whose file is not in the backup folder (it was moved): said once.
     try {
       const { reportBackupsOutsideFolder } = await import("@/lib/services/backup.service");
