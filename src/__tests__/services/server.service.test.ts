@@ -1393,6 +1393,43 @@ describe("the pass over the kept containers, while a server is started", () => {
     expect(after!.status).toBe("running");
   });
 
+  it("counts a container as removed that somebody else removed in between", async () => {
+    const { serverId, containerId } = await keptServer(1);
+    await setMemory(serverId, 4096);
+    const removal = holdNext("remove");
+    const passing = kept.removeOutdatedKeptContainers(localHost);
+    await removal.reached;
+    containers.delete(containerId);
+    removal.release(Object.assign(new Error(`No such container: ${containerId}`), { statusCode: 404 }));
+    await passing;
+
+    const after = await serverService.getServer(serverId);
+    expect(after!.status).toBe("stopped");
+    expect(after!.containerId).toBeFalsy();
+  });
+
+  it("removes it as before on a node whose runner does not know the way for a stopped one only", async () => {
+    const { serverId, containerId } = await keptServer(1);
+    await setMemory(serverId, 4096);
+    const { hostFor } = await import("@/lib/hosts");
+    const { HostError } = await import("@/host/errors");
+    const host = hostFor((await serverService.getServer(serverId))!);
+    const real = host.containers.remove.bind(host.containers);
+    const asked: string[] = [];
+    const remove = vi.spyOn(host.containers, "remove").mockImplementation(async (id, how) => {
+      asked.push(how.mode);
+      // The words of v1.3.0's runner.
+      if (how.mode === "stopped") throw new HostError("REFUSED", "Not a way to remove a container");
+      return real(id, how);
+    });
+    undo.push(() => remove.mockRestore());
+
+    await kept.removeOutdatedKeptContainers(localHost);
+    expect(asked).toEqual(["stopped", "replace"]);
+    expect(containers.has(containerId)).toBe(false);
+    expect((await serverService.getServer(serverId))!.containerId).toBeFalsy();
+  });
+
   it("refuses a start while the pass removes the server's container, and starts it anew after", async () => {
     const { serverId, containerId } = await keptServer(1);
     await setMemory(serverId, 4096);
