@@ -270,7 +270,7 @@ export function FileManager({ source }: { source: FileSource }) {
   async function handleDelete(filepath: string, isDirectory: boolean) {
     try {
       await source.remove(filepath, isDirectory);
-      toast.success(t("servers.files.deleted"));
+      toast.success((isDirectory && source.folderDelete?.done) || t("servers.files.deleted"));
       if (selectedFile === filepath || (isDirectory && selectedFile?.startsWith(`${filepath}/`))) closeFile();
       if (isDirectory) forgetBelow(filepath);
     } catch (err) {
@@ -447,7 +447,7 @@ export function FileManager({ source }: { source: FileSource }) {
   const dialogDescription =
     pendingAction?.type === "delete"
       ? pendingAction.isDirectory
-        ? t("servers.files.deleteFolder", { path: pendingAction.path })
+        ? (source.folderDelete?.ask(pendingAction.path) ?? t("servers.files.deleteFolder", { path: pendingAction.path }))
         : t("servers.files.deleteFile", { path: pendingAction.path })
       : pendingAction?.type === "move"
         ? t("servers.files.moveFile", { from: pendingAction.from, to: pendingAction.to })
@@ -647,18 +647,20 @@ export function FileManager({ source }: { source: FileSource }) {
             {searchResults.length === 0 ? (
               <p className="px-2 py-4 text-center text-xs text-muted-foreground">{t("servers.files.noResults")}</p>
             ) : (
-              searchResults.map((node) => (
-                <SearchResultRow
-                  key={node.path}
-                  node={node}
-                  selectedFile={selectedFile}
-                  onSelect={handleSelect}
-                  onDelete={requestDelete}
-                  onDownload={handleDownload}
-                  search={search}
-                  can={can}
-                />
-              ))
+              <Rows key={search} all={searchResults} atOnce={source.rowsAtOnce}>
+                {(node) => (
+                  <SearchResultRow
+                    key={node.path}
+                    node={node}
+                    selectedFile={selectedFile}
+                    onSelect={handleSelect}
+                    onDelete={requestDelete}
+                    onDownload={handleDownload}
+                    search={search}
+                    can={can}
+                  />
+                )}
+              </Rows>
             )}
             </>
           ) : (
@@ -680,24 +682,27 @@ export function FileManager({ source }: { source: FileSource }) {
                   />
                 </div>
               )}
-              {tree.map((node) => (
-                <TreeNode
-                  key={node.path}
-                  node={node}
-                  depth={0}
-                  selectedFile={selectedFile}
-                  dragOverPath={dragOverPath}
-                  onSelect={handleSelect}
-                  onDelete={requestDelete}
-                  onDownload={handleDownload}
-                  onDragOver={setDragOverPath}
-                  onDrop={handleDrop}
-                  onUploadInput={handleUploadInput}
-                  onOpenFolder={fetchFolder}
-                  onMake={(what, folder) => setMaking({ what, folder })}
-                  can={can}
-                />
-              ))}
+              <Rows all={tree} atOnce={source.rowsAtOnce}>
+                {(node) => (
+                  <TreeNode
+                    key={node.path}
+                    node={node}
+                    depth={0}
+                    rowsAtOnce={source.rowsAtOnce}
+                    selectedFile={selectedFile}
+                    dragOverPath={dragOverPath}
+                    onSelect={handleSelect}
+                    onDelete={requestDelete}
+                    onDownload={handleDownload}
+                    onDragOver={setDragOverPath}
+                    onDrop={handleDrop}
+                    onUploadInput={handleUploadInput}
+                    onOpenFolder={fetchFolder}
+                    onMake={(what, folder) => setMaking({ what, folder })}
+                    can={can}
+                  />
+                )}
+              </Rows>
             </>
           )}
         </div>
@@ -747,6 +752,27 @@ export function FileManager({ source }: { source: FileSource }) {
         )}
       </div>
     </div>
+    </>
+  );
+}
+
+/** The first of `all`, more of them with each press of the button below: thousands of rows at once would hold up the page. */
+function Rows<T>({ all, atOnce, children }: { all: T[]; atOnce?: number; children: (one: T) => React.ReactNode }) {
+  const { t } = useLocale();
+  const [shown, setShown] = useState(atOnce ?? Infinity);
+  const left = all.length - shown;
+  return (
+    <>
+      {(left > 0 ? all.slice(0, shown) : all).map(children)}
+      {left > 0 && (
+        <button
+          type="button"
+          onClick={() => setShown(shown + atOnce!)}
+          className="w-full rounded px-2 py-1 text-left text-xs text-muted-foreground hover:bg-muted hover:text-foreground"
+        >
+          {t("networkTemplates.manager.showMore", { count: left })}
+        </button>
+      )}
     </>
   );
 }
@@ -851,6 +877,7 @@ function TrashButton({ path, onClick }: { path: string; onClick: (e: React.Mouse
 function TreeNode({
   node,
   depth,
+  rowsAtOnce,
   selectedFile,
   dragOverPath,
   onSelect,
@@ -865,6 +892,7 @@ function TreeNode({
 }: {
   node: FileEntry;
   depth: number;
+  rowsAtOnce?: number;
   selectedFile: string | null;
   dragOverPath: string | null;
   onSelect: (path: string) => void;
@@ -976,25 +1004,29 @@ function TreeNode({
                 {t("networkTemplates.manager.emptyFolder")}
               </p>
             )}
-            {open &&
-              node.children?.map((child) => (
-                <TreeNode
-                  key={child.path}
-                  node={child}
-                  depth={depth + 1}
-                  selectedFile={selectedFile}
-                  dragOverPath={dragOverPath}
-                  onSelect={onSelect}
-                  onDelete={onDelete}
-                  onDownload={onDownload}
-                  onDragOver={onDragOver}
-                  onDrop={onDrop}
-                  onUploadInput={onUploadInput}
-                  onOpenFolder={onOpenFolder}
-                  onMake={onMake}
-                  can={can}
-                />
-              ))}
+            {open && node.children && (
+              <Rows all={node.children} atOnce={rowsAtOnce}>
+                {(child) => (
+                  <TreeNode
+                    key={child.path}
+                    node={child}
+                    depth={depth + 1}
+                    rowsAtOnce={rowsAtOnce}
+                    selectedFile={selectedFile}
+                    dragOverPath={dragOverPath}
+                    onSelect={onSelect}
+                    onDelete={onDelete}
+                    onDownload={onDownload}
+                    onDragOver={onDragOver}
+                    onDrop={onDrop}
+                    onUploadInput={onUploadInput}
+                    onOpenFolder={onOpenFolder}
+                    onMake={onMake}
+                    can={can}
+                  />
+                )}
+              </Rows>
+            )}
             {open && node.truncated && (
               <p
                 className="px-1 py-1 text-xs italic text-muted-foreground"
