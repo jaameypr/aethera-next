@@ -301,7 +301,7 @@ describe.skipIf(!ENABLED)("a network as a whole, against a real CloudNet", () =>
     let latest: NetworkState | null = null;
     const leave = states.watchNetworkState(NETWORK, (state) => {
       latest = state;
-      for (const { phase } of state.services) phases.add(phase);
+      for (const { name, phase } of state.services) phases.add(`${name} ${phase}`);
       const { stale, problem } = state;
       const last = said.at(-1);
       if (last?.stale !== stale || last?.problem !== problem) said.push({ stale, problem });
@@ -318,7 +318,7 @@ describe.skipIf(!ENABLED)("a network as a whole, against a real CloudNet", () =>
     }
     expect(said.filter((one) => one.stale).every((one) => one.problem !== null)).toBe(true);
     // CloudNet takes its services down with it: none is seen to start.
-    expect([...phases]).not.toContain("starting");
+    expect([...phases].filter((one) => one.endsWith(" starting"))).toEqual([]);
     expect((await view.listNetworkServices(access)).services.map((one) => [one.name, one.phase, one.listed])).toEqual([[STATIC, "stopped", false]]);
     expect(await change(STATIC, "start")).toMatchObject({ outcome: "done", name: STATIC });
     await inPhase(STATIC, "running");
