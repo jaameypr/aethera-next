@@ -215,13 +215,17 @@ async function carryOut(
     }
     case "wireguardOff":
       return { answer: { ok: true, cluster: await cluster().wireguard(null, await o.config()) } };
+    // The next three stop or restart CloudNet, under the update that is swapping it.
     case "clusterConfig": {
+      await notWhileCloudnetUpdates(o);
       const spec = { clusterId: r.clusterId, self: r.self, nodes: r.nodes, restart: r.restart };
       return { answer: { ok: true, state: await cluster().config(spec) } };
     }
     case "clusterLocal":
+      await notWhileCloudnetUpdates(o);
       return { answer: { ok: true, state: await cluster().config(null) } };
     case "stopCloudnet":
+      await notWhileCloudnetUpdates(o);
       await cluster().stop();
       return { answer: { ok: true, state: "stopping" } };
   }

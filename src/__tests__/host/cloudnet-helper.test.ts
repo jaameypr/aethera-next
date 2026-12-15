@@ -95,7 +95,7 @@ async function ask(
   sent: string | null,
   options: { system?: HelperSystem; config?: CloudnetConfig; end?: boolean; lockWaitMs?: number } & Pick<
     Parameters<typeof runHelper>[0],
-    "update" | "updateCloudnet" | "cloudnetUpdating"
+    "update" | "updateCloudnet" | "cloudnetUpdating" | "cluster"
   > = {},
 ) {
   const input = new PassThrough();
@@ -115,6 +115,7 @@ async function ask(
     update: options.update,
     updateCloudnet: options.updateCloudnet,
     cloudnetUpdating: options.cloudnetUpdating,
+    cluster: options.cluster,
     log: (line) => logs.push(line),
   });
   if (sent !== null) {
@@ -470,6 +471,26 @@ describe("the helper", () => {
     }
     expect(calls).toEqual([]);
     expect(update).not.toHaveBeenCalled();
+  });
+
+  it("changes no cluster and stops no CloudNet into an update of it", async () => {
+    const cluster = { status: vi.fn(), wireguard: vi.fn(), config: vi.fn(async () => "restarting" as const), stop: vi.fn(async () => {}) };
+    const requests = [
+      { verb: "clusterConfig", clusterId: "3f0e8f1c-9c1e-4a7e-8d37-6f1f0a2b9c10", self: "Node-1", nodes: [], restart: true },
+      { verb: "clusterLocal" },
+      { verb: "stopCloudnet" },
+    ];
+    const answers = async (updating: boolean) => {
+      const said = [];
+      for (const request of requests) {
+        said.push((await ask(`${JSON.stringify(request)}\n`, { cluster, cloudnetUpdating: async () => updating })).answer);
+      }
+      return said;
+    };
+    for (const answer of await answers(true)) expect(answer).toMatchObject({ ok: false, code: "UPDATE_REFUSED" });
+    expect(cluster.config).not.toHaveBeenCalled();
+    expect(cluster.stop).not.toHaveBeenCalled();
+    for (const answer of await answers(false)) expect(answer).toMatchObject({ ok: true });
   });
 
   it("acts on no port when its book is not one it wrote", async () => {

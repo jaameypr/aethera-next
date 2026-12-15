@@ -15,6 +15,7 @@ import { NodeModel, type INode } from "@/lib/db/models/node";
 import { recordedSupport } from "@/lib/nodes/node-update.service";
 import { OrderError, sendOrder } from "@/lib/nodes/outbox";
 import { isOnline, onRunnerVersion } from "@/lib/nodes/presence";
+import { noJobRuns } from "./cluster-job";
 import { cloudnetVersionState, noteCloudnetVersion, supportedCloudnetVersions, type CloudnetVersionState } from "./cloudnet-version";
 import { sanitizeConsoleLine } from "./console-text";
 import { canonicalId, objectIdOf } from "./ids";
@@ -172,7 +173,8 @@ const details = (network: Pick<INetwork, "_id" | "key" | "name">) => ({
 /**
  * Starts the update of the network's CloudNet to `version`: checked, logged
  * and put on its record here, carried out in the background. Only a version
- * of the list, only when every node is ready, and one at a time.
+ * of the list, only when every node is ready, one at a time, and not while
+ * the network's cluster is changed, which restarts CloudNet itself.
  */
 export async function startNetworkCloudnetUpdate(access: NetworkAccess, actorId: string, version: unknown): Promise<void> {
   const release = typeof version === "string" ? cloudnetRelease(version) : null;
@@ -200,7 +202,7 @@ export async function startNetworkCloudnetUpdate(access: NetworkAccess, actorId:
     { ...details(network), result: "started", from: update.from ?? "?", to: update.to, nodes: update.nodes.map((n) => n.name).join(", ") },
     async () => {
       const res = await NetworkModel.updateOne(
-        { _id: network._id, "cloudnetUpdate.state": { $ne: "running" }, ...whileHolding(actor, "network.view") },
+        { _id: network._id, "cloudnetUpdate.state": { $ne: "running" }, $and: [noJobRuns(), whileHolding(actor, "network.view")] },
         { $set: { cloudnetUpdate: update } },
         { runValidators: true },
       );
@@ -209,6 +211,9 @@ export async function startNetworkCloudnetUpdate(access: NetworkAccess, actorId:
   );
   if (!claimed) {
     await assertStillHolding(access.id, actorId, "network.view");
+    if (!(await cloudnetUpdateRuns(access.id))) {
+      throw new HttpError(409, "The network's nodes are being changed already: wait until that is done", "CLUSTER_BUSY");
+    }
     throw new HttpError(409, "An update of this network's CloudNet is under way", "CLOUDNET_UPDATE_RUNNING");
   }
   followCloudnetUpdate(access.id);

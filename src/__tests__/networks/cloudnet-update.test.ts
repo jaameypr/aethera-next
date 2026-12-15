@@ -180,6 +180,33 @@ describe("starting an update of CloudNet", () => {
     expect(await (await start()).json()).toMatchObject({ code: "CLOUDNET_UPDATE_RUNNING" });
     expect(await entries()).toHaveLength(1);
   });
+
+  it("not while the network's cluster is changed, and no change of it starts while the update runs", async () => {
+    const nodeId = await node("n1");
+    const { JOB_STALE_MS, jobDone, startJob } = await import("@/lib/networks/cluster-job");
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const change = (work: () => Promise<void>) => startJob(f.id, f.users.manager, { kind: "apply", nodeId: null, nodeName: "" }, work);
+    await change(() => held);
+    const busy = await start();
+    expect(busy.status).toBe(409);
+    expect(await busy.json()).toMatchObject({ code: "CLUSTER_BUSY" });
+    expect(await updateOf()).toBeUndefined();
+    expect(await entries()).toEqual([]);
+    release();
+    await jobDone(f.id);
+    // One whose panel is gone holds nothing up.
+    await NetworkModel.updateOne({ _id: f.id }, { $set: { "cluster.job.state": "running", "cluster.job.beat": new Date(Date.now() - JOB_STALE_MS - 1000) } });
+    expect((await start()).status).toBe(202);
+
+    const work = vi.fn(async () => {});
+    await expect(change(work)).rejects.toMatchObject({ code: "CLOUDNET_UPDATE_RUNNING" });
+    plays(nodeId);
+    await service.carryOutCloudnetUpdate(f.id, PACE);
+    await change(work);
+    await jobDone(f.id);
+    expect(work).toHaveBeenCalledOnce();
+  });
 });
 
 describe("the update of a network's nodes", () => {

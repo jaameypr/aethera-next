@@ -6,7 +6,7 @@ import { connectDB } from "@/lib/db/connection";
 import { NetworkModel, type ClusterJob, type ClusterJobKind } from "@/lib/db/models/network";
 import { NodeModel } from "@/lib/db/models/node";
 import type { ProjectLogAction } from "@/lib/db/models/project-log";
-import { publicErrorMessage } from "@/lib/api/errors";
+import { HttpError, publicErrorMessage } from "@/lib/api/errors";
 import { logNetworkAction } from "./network-log";
 import { ClusterProblem } from "./cluster-nodes";
 
@@ -52,6 +52,15 @@ export interface JobHandle {
 
 const idOf = (id: string) => new mongoose.Types.ObjectId(id);
 
+/** Matches a network none of whose changes is under way: there is none, it ended, or its panel is gone. */
+export const noJobRuns = (now = Date.now()) => ({
+  $or: [
+    { "cluster.job": null },
+    { "cluster.job.state": { $ne: "running" } },
+    { "cluster.job.beat": { $lt: new Date(now - JOB_STALE_MS) } },
+  ],
+});
+
 /** The job of a network as its record has it; a running one of a panel that is gone is told as failed. */
 export function settled(job: ClusterJob | null | undefined): ClusterJob | null {
   if (!job) return null;
@@ -61,7 +70,9 @@ export function settled(job: ClusterJob | null | undefined): ClusterJob | null {
 
 /**
  * Takes the network for a job and runs `work` in the background; answers
- * once it is taken and logged. CLUSTER_BUSY while another runs. When the
+ * once it is taken and logged. CLUSTER_BUSY while another runs, and
+ * CLOUDNET_UPDATE_RUNNING while its CloudNet is updated: each node's is
+ * stopped and swapped then. When the
  * entry in the log cannot be written, nothing is done.
  */
 export async function startJob(
@@ -87,18 +98,14 @@ export async function startJob(
     errorNodes: [],
   };
   const network = await NetworkModel.findOneAndUpdate(
-    {
-      _id: idOf(networkId),
-      $or: [
-        { "cluster.job": null },
-        { "cluster.job.state": { $ne: "running" } },
-        { "cluster.job.beat": { $lt: new Date(now.getTime() - JOB_STALE_MS) } },
-      ],
-    },
+    { _id: idOf(networkId), "cloudnetUpdate.state": { $ne: "running" }, ...noJobRuns(now.getTime()) },
     { $set: { "cluster.job": job } },
   )
     .select("name key")
     .lean<{ name: string; key: string }>();
+  if (!network && (await NetworkModel.exists({ _id: idOf(networkId), "cloudnetUpdate.state": "running" }))) {
+    throw new HttpError(409, "This network's CloudNet is being updated: wait until that is done", "CLOUDNET_UPDATE_RUNNING");
+  }
   if (!network) throw new ClusterProblem("CLUSTER_BUSY", "The network's nodes are being changed already: wait until that is done");
 
   const mine = { _id: idOf(networkId), "cluster.job.id": job.id };
