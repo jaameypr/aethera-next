@@ -263,7 +263,7 @@ cn_remove() {
   trap '' HUP PIPE
   say "Stopping the runner..."
   for cn_unit_name in $CN_UNITS; do
-    [ "$cn_unit_name" != cloudnet.service ] || say "Stopping CloudNet and its services (up to 90 seconds)..."
+    [ "$cn_unit_name" != cloudnet.service ] || say "Stopping CloudNet and its services (they save their worlds first, which can take minutes)..."
     case "$cn_unit_name" in
       *@.service) systemctl stop "\${cn_unit_name%.service}*.service" >/dev/null 2>&1 ;;
       *)

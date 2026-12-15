@@ -173,12 +173,16 @@ cl_paths() {
 
 # The address of Docker's own bridge, at which the panel's router reaches a
 # proxy, in CL_BRIDGE; empty where Docker has none or the machine lacks it.
+# CloudNet's name for a proxy's address stands for it here, and for 127.0.0.1
+# without it: never for every address of the panel's machine.
 cl_bridge() {
   CL_BRIDGE=
+  CN_PUBLIC_ADDRESS=127.0.0.1
   for cl_ip in $(docker network inspect bridge -f '{{range .IPAM.Config}}{{println .Gateway}}{{end}}' 2>/dev/null); do
     printf '%s' "$cl_ip" | grep -Eq '^[0-9]{1,3}([.][0-9]{1,3}){3}$' || continue
     if ip -4 -o addr show 2>/dev/null | awk -v want="$cl_ip" '{ sub("/.*", "", $4); if ($4 == want) found = 1 } END { exit !found }'; then
       CL_BRIDGE=$cl_ip
+      CN_PUBLIC_ADDRESS=$cl_ip
       return 0
     fi
   done
@@ -507,9 +511,6 @@ $(cl_bind_deny)"
   else
     say "This systemd cannot limit the ports a service opens. A service of CloudNet's on another port gets no connection; the node's page names such a port."
   fi
-  # CloudNet takes both for its config.json at its first start.
-  cl_settings="CLOUDNET_CONFIG_MAXMEMORY=$CL_HEAP_MB"
-  [ -z "$CL_BRIDGE" ] || cl_settings="\\"CLOUDNET_CONFIG_IPALIASES=public;$CL_BRIDGE\\" $cl_settings"
   cl_dropin cloudnet.service 50-aethera-local.conf <<AETHERA_UNIT
 # Aethera: CloudNet next to the panel, with a limit on its memory and fewer
 # rights. When memory runs out, CloudNet's services end before the panel.
@@ -533,7 +534,7 @@ RemoveIPC=yes
 ProtectProc=invisible
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM$cl_deny
-Environment=$cl_settings
+Environment=CLOUDNET_CONFIG_MAXMEMORY=$CL_HEAP_MB
 AETHERA_UNIT
   # The firewall is the owner's: the helper cannot write its rules.
   cl_dropin aethera-cloudnet-helper@.service 50-aethera-local.conf <<AETHERA_UNIT

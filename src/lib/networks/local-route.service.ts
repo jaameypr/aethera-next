@@ -10,6 +10,7 @@ import { playersDomainOf, syncRoutes } from "@/lib/routing/routes-sync";
 import { routerView } from "@/lib/routing/routing.service";
 import { assertRouteNameFree, holdRouteName, parseRouteName } from "@/lib/routing/server-routing.service";
 import { withServerNamesLock } from "@/lib/services/server-folders.service";
+import { PUBLIC_ADDRESS_NAME } from "@/host/protocol/cloudnet";
 import { routeHostname } from "@/host/rules/routing";
 import type { RouteReason } from "@/host/types";
 import { objectIdOf } from "./ids";
@@ -49,12 +50,13 @@ export interface LocalNodeSetup {
   commands: string[];
 }
 
-/** The name the install gives Docker's bridge in CloudNet: the address the router reaches this machine by. */
-const BRIDGE_ALIAS = "public";
-
-/** For CloudNet's console, with "Proxy" in the place of the proxy task's name. */
+/**
+ * For CloudNet's console, with "Proxy" in the place of the proxy task's name.
+ * On this node the name for a proxy's address stands for Docker's bridge, by
+ * which the router reaches this machine.
+ */
 export function proxyCommands(port: number): string[] {
-  return [`tasks task Proxy set startPort ${port}`, `tasks task Proxy set hostAddress ${BRIDGE_ALIAS}`];
+  return [`tasks task Proxy set startPort ${port}`, `tasks task Proxy set hostAddress ${PUBLIC_ADDRESS_NAME}`];
 }
 
 /** The node on the panel's machine, when it is this network's. */

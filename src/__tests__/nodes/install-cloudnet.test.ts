@@ -24,7 +24,7 @@ import { MANIFEST_NAME, SIGNATURE_NAME, cloudnetAsset, manifestText } from "@/ho
 import { LOCAL_PROOF_LABEL, localProofText } from "@/host/rules/local-node";
 import { ADOPTIUM_FINGERPRINT, ADOPTIUM_KEY, CLOUDNET_FILES } from "@/lib/nodes/cloudnet-pins";
 import { installScript, type CloudnetInstall } from "@/lib/nodes/install-script";
-import { CLOUDNET_FUNCTIONS, cloudnetFunctions } from "@/lib/nodes/install-cloudnet";
+import { CLOUDNET_FUNCTIONS, CLOUDNET_STOP_SECONDS, SERVICE_STOP_SECONDS, cloudnetFunctions } from "@/lib/nodes/install-cloudnet";
 import { CLOUDNET_UNINSTALL_ON_NODE } from "@/lib/constants/nodes";
 
 // The install script's CloudNet part (--role cloudnet), run by `sh` with its
@@ -101,7 +101,7 @@ const FAKE_FILES: Record<string, Buffer> = Object.fromEntries(
 );
 
 /** The units, as Task 16 has them, with S4's SuccessExitStatus and PR A's helper lines. */
-const cloudnetUnit = (java: string) => `[Unit]
+const cloudnetUnit = (java: string, address = "0.0.0.0") => `[Unit]
 Description=CloudNet node (Aethera)
 After=network-online.target
 Wants=network-online.target
@@ -114,12 +114,13 @@ WorkingDirectory=/opt/cloudnet
 RuntimeDirectory=cloudnet
 RuntimeDirectoryMode=0700
 Environment=CLOUDNET_CONFIG_LISTENERS=127.0.0.1%%1410 CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1 CLOUDNET_CONFIG_IPWHITELIST=127.0.0.1 CLOUDNET_CONFIG_JVMCOMMAND=${java}
+Environment=CLOUDNET_CONFIG_IPALIASES=public;${address} CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS=60
 ExecStartPre=/usr/bin/mkfifo -m 0600 /run/cloudnet/console
 ExecStart=/bin/sh -c 'exec 3<>/run/cloudnet/console; exec "$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' ${java}
 Restart=on-failure
 RestartSec=10
 SuccessExitStatus=143
-TimeoutStopSec=90
+TimeoutStopSec=900
 LimitNOFILE=65535
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -767,6 +768,26 @@ describe("the CloudNet part's values", () => {
         .join("\n"),
     );
     expect(rest).not.toMatch(/(^|[\s"'=(-])\/[a-z]/m);
+  });
+
+  it("gives CloudNet one name for the address a proxy is reached at, and keeps the node and all else on 127.0.0.1", () => {
+    // One value, in one place: a node on the panel's machine gets another.
+    expect(CLOUDNET_FUNCTIONS.split("0.0.0.0")).toHaveLength(2);
+    expect(CLOUDNET_FUNCTIONS).toContain("\nCN_PUBLIC_ADDRESS=0.0.0.0\n");
+    const set = [...CLOUDNET_FUNCTIONS.matchAll(/^Environment=(CLOUDNET_CONFIG_.*)$/gm)].flatMap((line) => line[1].split(" "));
+    expect(set).toContain("CLOUDNET_CONFIG_IPALIASES=public;$CN_PUBLIC_ADDRESS");
+    expect(set).toContain("CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1");
+    expect(set.filter((one) => /PUBLIC_ADDRESS|0\.0\.0\.0/.test(one))).toHaveLength(1);
+  });
+
+  it("gives a service the time to save its world, CloudNet the time for all of them, and a reboot its end", () => {
+    expect(SERVICE_STOP_SECONDS).toBeGreaterThanOrEqual(60);
+    expect(CLOUDNET_FUNCTIONS).toContain(`CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS=${SERVICE_STOP_SECONDS}\n`);
+    // CloudNet waits for one service after the other.
+    expect(CLOUDNET_STOP_SECONDS).toBeGreaterThanOrEqual(10 * SERVICE_STOP_SECONDS);
+    // reboot.target's JobTimeoutSec.
+    expect(CLOUDNET_STOP_SECONDS).toBeLessThan(30 * 60);
+    expect(CLOUDNET_FUNCTIONS).toContain(`\nTimeoutStopSec=${CLOUDNET_STOP_SECONDS}\n`);
   });
 });
 
@@ -1510,7 +1531,8 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       expect(res.calls).toContain("  passes AETHERA_INSTALL_TOKEN,AETHERA_RUNNER_STATE,NODE_EXTRA_CA_CERTS,AETHERA_LOCAL_NODE");
 
       // The units are every node's; what differs is in drop-ins.
-      expect(read("etc/systemd/system/cloudnet.service")).toBe(cloudnetUnit("/usr/lib/jvm/temurin-25-jre-amd64/bin/java"));
+      // One value is another here: "public" is Docker's bridge, never every address of the panel's machine.
+      expect(read("etc/systemd/system/cloudnet.service")).toBe(cloudnetUnit("/usr/lib/jvm/temurin-25-jre-amd64/bin/java", "172.17.0.1"));
       expect(read("etc/systemd/system/aethera-runner.service")).toBe(runnerUnit(""));
       expect(read("etc/systemd/system/aethera-cloudnet-helper@.service")).toBe(HELPER_SERVICE);
       expect(read("etc/systemd/system/cloudnet.service.d/50-aethera-local.conf")).toBe(`# Aethera: CloudNet next to the panel, with a limit on its memory and fewer
@@ -1535,7 +1557,7 @@ RemoveIPC=yes
 ProtectProc=invisible
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
-Environment="CLOUDNET_CONFIG_IPALIASES=public;172.17.0.1" CLOUDNET_CONFIG_MAXMEMORY=5184
+Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
 `);
       // The helper, which is root, cannot write ufw's rules here.
       expect(read("etc/systemd/system/aethera-cloudnet-helper@.service.d/50-aethera-local.conf")).toContain(
@@ -1634,7 +1656,8 @@ Environment="CLOUDNET_CONFIG_IPALIASES=public;172.17.0.1" CLOUDNET_CONFIG_MAXMEM
       expect(res.status, res.out).toBe(0);
       expect(res.out).toContain("Docker has no bridge of its own here (docker0)");
       expect(res.out).not.toContain("set hostAddress public");
-      expect(read("etc/systemd/system/cloudnet.service.d/50-aethera-local.conf")).toContain("\nEnvironment=CLOUDNET_CONFIG_MAXMEMORY=");
+      // A proxy that is given the name all the same is open to nobody.
+      expect(read("etc/systemd/system/cloudnet.service")).toBe(cloudnetUnit("/usr/lib/jvm/temurin-25-jre-amd64/bin/java", "127.0.0.1"));
       expect(read("etc/aethera-runner/cloudnet.nft")).not.toContain("chain in {");
       expect(config().local?.proxyAddress).toBeNull();
     });

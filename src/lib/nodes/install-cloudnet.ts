@@ -1,4 +1,11 @@
-import { CLOUDNET_NODE_PORT, CLOUDNET_REST_PORT, PORT_MIN, PROXY_PORT_DEFAULT, WIREGUARD_PORT } from "@/host/protocol/cloudnet";
+import {
+  CLOUDNET_NODE_PORT,
+  CLOUDNET_REST_PORT,
+  PORT_MIN,
+  PROXY_PORT_DEFAULT,
+  PUBLIC_ADDRESS_NAME,
+  WIREGUARD_PORT,
+} from "@/host/protocol/cloudnet";
 import { isVersion } from "@/host/protocol/messages";
 import { MANIFEST_NAME, SIGNATURE_NAME } from "@/host/protocol/release";
 import {
@@ -125,6 +132,23 @@ var cloudnet.installation.skip true
 var cloudnet.net.leak-detection-enabled false
 `;
 
+/**
+ * How long CloudNet waits for a service it stops, before it kills it. Its own
+ * default, 5 s, can cut off a server that still writes its world.
+ */
+export const SERVICE_STOP_SECONDS = 60;
+/**
+ * How long systemd waits for CloudNet's unit to stop, before it kills what is
+ * left of it. A stop asks CloudNet and every service at once (the unit's
+ * processes all get the signal), so the worlds are saved side by side, but
+ * CloudNet waits for its services one after the other: this is room for
+ * fifteen that each take their whole SERVICE_STOP_SECONDS. Not without an
+ * end: a CloudNet that hangs must not hold up a reboot for good. A reboot
+ * waits for it, as long as it stays below the 30 minutes after which
+ * reboot.target forces it.
+ */
+export const CLOUDNET_STOP_SECONDS = 15 * SERVICE_STOP_SECONDS;
+
 export const CLOUDNET_FUNCTIONS = `# ── A CloudNet node (--role cloudnet) ───────────────────────────────────────
 
 # Every path of the system the CloudNet install touches is in one of these,
@@ -162,6 +186,11 @@ CN_NODE_PORT=${CLOUDNET_NODE_PORT}
 CN_REST_PORT=${CLOUDNET_REST_PORT}
 CN_WIREGUARD_PORT=${WIREGUARD_PORT}
 CN_REST_USER=aethera
+# The address CloudNet's name "${PUBLIC_ADDRESS_NAME}" stands for: where a proxy listens that has
+# it as its hostAddress, the port of which is the one the firewall opens. The
+# node's own hostAddress stays 127.0.0.1: a server behind the proxy believes
+# the proxy who a player is, so nobody else may reach one.
+CN_PUBLIC_ADDRESS=0.0.0.0
 
 cn_step=
 cn_stopped=
@@ -745,7 +774,10 @@ AETHERA_LAUNCHER_CNL
   chown -R cloudnet:cloudnet "$CN_DIR" || fail "$CN_FAILED"
 
   # 7: the units. CloudNet first, until its REST API answers on 127.0.0.1;
-  # then its REST user, for the runner alone.
+  # then its REST user, for the runner alone. CloudNet writes the settings
+  # of its unit's environment into its config.json at its first start; from
+  # then on it reads one of them only if the file does not have it any more,
+  # so what the owner changes there stays.
   cn_step=7
   cn_unit cloudnet.service <<AETHERA_UNIT
 [Unit]
@@ -761,12 +793,13 @@ WorkingDirectory=$CN_DIR
 RuntimeDirectory=cloudnet
 RuntimeDirectoryMode=0700
 Environment=CLOUDNET_CONFIG_LISTENERS=127.0.0.1%%$CN_NODE_PORT CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1 CLOUDNET_CONFIG_IPWHITELIST=127.0.0.1 CLOUDNET_CONFIG_JVMCOMMAND=$JAVA25
+Environment=CLOUDNET_CONFIG_IPALIASES=${PUBLIC_ADDRESS_NAME};$CN_PUBLIC_ADDRESS CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS=${SERVICE_STOP_SECONDS}
 ExecStartPre=/usr/bin/mkfifo -m 0600 $CN_CONSOLE
 ExecStart=/bin/sh -c 'exec 3<>$CN_CONSOLE; exec "\\$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' $JAVA25
 Restart=on-failure
 RestartSec=10
 SuccessExitStatus=143
-TimeoutStopSec=90
+TimeoutStopSec=${CLOUDNET_STOP_SECONDS}
 LimitNOFILE=65535
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -1150,6 +1183,8 @@ cn_main() {
   if [ -n "$FORCE_LOCAL" ]; then
     CL_HERE=1
     CN_PROXY_DEFAULT=${LOCAL_PROXY_DEFAULT}
+    # Until cl_bridge knows better.
+    CN_PUBLIC_ADDRESS=127.0.0.1
     CN_FREE_GIB=$CL_FREE_GIB
   elif [ -n "$MEMORY$SERVICE_PORTS" ]; then
     fail "--memory and --service-ports go with --force-local, on the panel's own machine."
