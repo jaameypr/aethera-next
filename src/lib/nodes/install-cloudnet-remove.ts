@@ -205,7 +205,9 @@ cn_uninstall() {
   [ "$(id -u)" = 0 ] || fail "Run this as root (sudo)."
   cn_is_local=
   if cn_marked_local; then cn_is_local=1; fi
-  if [ -z "$cn_is_local" ] && command -v docker >/dev/null 2>&1 && panel_machine 2>/dev/null; then
+  # Data an uninstall kept here says that a node was next to the panel.
+  if [ -z "$cn_is_local" ] && ! cn_is_kept "$CN_DIR" && ! cn_is_kept "$CN_BACKUPS" &&
+    command -v docker >/dev/null 2>&1 && panel_machine 2>/dev/null; then
     fail "This is the panel's machine, and no CloudNet install marked it as a node. Nothing was removed."
   fi
   for cn_path in "$CN_ETC" "$CN_STATE" "$CN_HELPER_STATE" "\${CN_HELPER_STATE%/*}" "$CN_DIR" "$CN_BACKUPS"; do

@@ -553,6 +553,9 @@ cl_quoted() {
 
 # What the units get on the panel's machine, on top of what they have
 # everywhere: drop-ins, so that the units are the same on every node.
+# No MemoryHigh: without swap to free, one greedy service would hold all of
+# CloudNet at that brake, where the kernel ends nobody. Restart=always: when
+# the kernel ends CloudNet's own process, its launcher says all went well.
 cl_units() {
   cl_deny=
   if systemctl --version 2>/dev/null | grep -q '+BPF_FRAMEWORK'; then
@@ -569,8 +572,8 @@ After=docker.service aethera-cloudnet-net.service
 Requires=aethera-cloudnet-net.service
 
 [Service]
+Restart=always
 MemoryAccounting=yes
-MemoryHigh=$((CL_MAX_MB * 9 / 10))M
 MemoryMax=\${CL_MAX_MB}M
 MemorySwapMax=0
 OOMPolicy=continue

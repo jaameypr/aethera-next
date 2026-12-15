@@ -1575,8 +1575,8 @@ After=docker.service aethera-cloudnet-net.service
 Requires=aethera-cloudnet-net.service
 
 [Service]
+Restart=always
 MemoryAccounting=yes
-MemoryHigh=6912M
 MemoryMax=7680M
 MemorySwapMax=0
 OOMPolicy=continue
@@ -1921,6 +1921,26 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
           expect(existsSync(sys("etc/aethera-runner"))).toBe(false);
           expect(mode(sys("opt/cloudnet"))).toBe(0o700);
           expect(readFileSync(sys("opt/cloudnet/world.dat"), "utf-8")).toBe("a world");
+        });
+
+        it("deletes the data it kept when asked later, and nothing that is not such data", () => {
+          expect(install().status).toBe(0);
+          writeFileSync(sys("opt/cloudnet/world.dat"), "a world");
+          expect(run(UNINSTALL, {}, DOCKER).status).toBe(0);
+          expect(existsSync(sys("opt/cloudnet/world.dat"))).toBe(true);
+          const purged = run([...UNINSTALL, "--purge"], {}, DOCKER);
+          expect(purged.status, purged.out).toBe(0);
+          expect(purged.out).toContain("Done: CloudNet's data is deleted.");
+          expect(existsSync(sys("opt/cloudnet"))).toBe(false);
+          expect(purged.calls).not.toMatch(CHANGES);
+          for (const folder of ["srv/data", "srv/backup", "srv/aethera"]) expect(existsSync(sys(folder)), folder).toBe(true);
+
+          // A folder of the name without the uninstall's note is somebody's own.
+          mkdirSync(sys("opt/cloudnet"), { recursive: true });
+          const own = run([...UNINSTALL, "--purge"], {}, DOCKER);
+          expect(own.status).toBe(1);
+          expect(own.out).toContain("no CloudNet install marked it as a node. Nothing was removed.");
+          expect(existsSync(sys("opt/cloudnet"))).toBe(true);
         });
 
         it("takes an install away that was cut short, and one can be made again", () => {

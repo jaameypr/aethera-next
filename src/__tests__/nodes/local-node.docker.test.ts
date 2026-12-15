@@ -539,9 +539,9 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       const killsBefore = kills();
       const pid = pidOf("cloudnet.service");
       const started = Date.now();
-      // As a service of CloudNet's that eats memory without an end. Above
-      // MemoryHigh the kernel slows it down, so the rest takes its time.
-      await execAsync(m.name, `echo $$ > ${group}/cgroup.procs && exec runuser -u cloudnet -- tail /dev/zero`, { timeoutMs: 20 * MINUTE });
+      // As a service of CloudNet's that eats memory without an end: in its
+      // unit, and as ready to be ended as all that CloudNet starts.
+      await execAsync(m.name, `echo $$ > ${group}/cgroup.procs && echo 500 > /proc/self/oom_score_adj && exec runuser -u cloudnet -- tail /dev/zero`, { timeoutMs: 5 * MINUTE });
       console.log(`--- ${m.name}: ${MEMORY_MB} MB were eaten up in ${Math.round((Date.now() - started) / 1000)} s`);
       expect(kills()).toBeGreaterThan(killsBefore);
       expect(on("systemctl is-active cloudnet").trim()).toBe("active");
@@ -550,6 +550,12 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       expect(on("docker exec aethera-mongo mongosh --quiet -u aethera -p db-secret --eval 'db.runCommand({ ping: 1 }).ok'").trim()).toBe("1");
       expect(on("curl -s --max-time 5 http://127.0.0.1:3000/")).toBe("panel");
       await until("online", () => presence.isOnline(nodeId), 2 * MINUTE);
+
+      // Should the kernel end CloudNet's own process, its launcher ends too, and says all went well: it is started again.
+      on(`kill -9 $(pgrep -P ${pid} java)`);
+      await until("CloudNet again", () => exec(m.name, "systemctl is-active cloudnet").status === 0 && pidOf("cloudnet.service") !== pid, 2 * MINUTE);
+      await until("its REST API", () => listening(2812).length > 0, 5 * MINUTE);
+      expect(containers()).toBe(containersBefore);
     }, 25 * MINUTE);
 
     it("9: the servers run on with their ports, and the machine's firewall is as it was", () => {
