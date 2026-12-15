@@ -1,7 +1,23 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor, fireEvent, cleanup, act } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, act } from "@testing-library/react";
 import { NetworkNodesPanel } from "@/components/networks/network-nodes-panel";
+
+/**
+ * The testing library's own asks again by setInterval, which is faked here: it
+ * would see nothing that changes without the page changing, such as the focus.
+ */
+async function waitFor(check: () => void): Promise<void> {
+  const end = Date.now() + 5_000;
+  for (;;) {
+    try {
+      return check();
+    } catch (error) {
+      if (Date.now() >= end) throw error;
+    }
+    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+  }
+}
 
 // The Nodes tab: everyone who can see the network sees its nodes; adding,
 // revoking and ports only for who may (canManage, from the server).

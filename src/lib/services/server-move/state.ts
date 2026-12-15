@@ -52,6 +52,8 @@ declare global {
         copied?: Map<string, number>;
         /** The movings back of a move's target backups that run in this process, by their claim's run id. */
         movingBack?: Set<string>;
+        /** Per move, the end of the last turn at its cleanups (cleanupTurn). */
+        cleanups?: Map<string, Promise<void>>;
       }
     | undefined;
 }
@@ -88,6 +90,31 @@ export function movingBack(): Set<string> {
 /** Bytes of each move's copy that passed through this process so far (stepCopy, stepBackups). */
 export function copiedBytes(): Map<string, number> {
   return (moves().copied ??= new Map());
+}
+
+/**
+ * The next turn at the cleanups a move owes: they are done (settleMoves) or
+ * given up (giveUpWait) one after another, never both at once, and each reads
+ * the move again in its turn. Call what it returns to end the turn. null: the
+ * turns before did not end within `waitMs`, and this one is not taken.
+ */
+export async function cleanupTurn(moveId: string, waitMs?: number): Promise<(() => void) | null> {
+  const turns = (moves().cleanups ??= new Map());
+  const before = turns.get(moveId) ?? Promise.resolve();
+  let end!: () => void;
+  const mine = new Promise<void>((resolve) => (end = resolve));
+  const after = before.then(() => mine);
+  turns.set(moveId, after);
+  void after.then(() => {
+    if (turns.get(moveId) === after) turns.delete(moveId);
+  });
+  if (waitMs === undefined) {
+    await before;
+    return end;
+  }
+  if (await Promise.race([before.then(() => true), sleep(waitMs).then(() => false)])) return end;
+  end();
+  return null;
 }
 
 /** For tests: until the move this process drives now has stopped (at once if none). */

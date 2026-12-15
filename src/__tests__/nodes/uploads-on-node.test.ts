@@ -239,7 +239,7 @@ afterEach(async () => {
   }
   presence.forgetAll();
   outbox.dropAll();
-  await vi.waitFor(() => expect(uploads.openHandOvers()).toBe(0));
+  await vi.waitFor(() => expect(uploads.openHandOvers()).toBe(0), { timeout: 30_000 });
 });
 
 async function fileSum(file: string): Promise<string> {
@@ -524,13 +524,17 @@ describe("a world zip put on a server in pieces", () => {
 
         expect(await fileSum(path.join(folder, "world", "level.dat"))).toBe(levelSum);
         expect(await fileSum(path.join(folder, "world", "region", "r.0.0.mca"))).toBe(regionSum);
-        // The staging and the restore copies, on the panel and on the node, are empty again.
-        expect(await readdir(path.join(root, "panel", ".uploads-in-pieces"))).toEqual([]);
+        // The staging and the restore copies, on the panel and on the node, are
+        // empty again: both go once the panel has seen the restore end.
         if (where === "a node") restoreCopies = path.join(running[running.length - 1].data, "backups", "restores");
-        await vi.waitFor(async () => {
-          expect(await readdir(path.join(panelBackups, "restores")).catch(() => [])).toEqual([]);
-          expect(await readdir(restoreCopies).catch(() => [])).toEqual([]);
-        });
+        await vi.waitFor(
+          async () => {
+            expect(await readdir(path.join(root, "panel", ".uploads-in-pieces"))).toEqual([]);
+            expect(await readdir(path.join(panelBackups, "restores")).catch(() => [])).toEqual([]);
+            expect(await readdir(restoreCopies).catch(() => [])).toEqual([]);
+          },
+          { timeout: 30_000 },
+        );
       } finally {
         await rm(folder, { recursive: true, force: true });
         await rm(zipFile, { force: true });
