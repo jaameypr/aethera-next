@@ -68,7 +68,7 @@ function linesOf(answer: RestAnswer): string[] {
  * A call that only a runner from #57 on takes. An older one refuses its path
  * by itself: told as what to do about it.
  */
-async function consoleCall(nodeId: string, call: RestCall): Promise<RestAnswer> {
+export async function consoleCall(nodeId: string, call: RestCall): Promise<RestAnswer> {
   try {
     return await cloudnetRest(nodeId, call);
   } catch (err) {

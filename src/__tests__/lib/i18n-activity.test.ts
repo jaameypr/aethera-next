@@ -130,3 +130,24 @@ describe("the network actions (#57)", () => {
     }
   });
 });
+
+describe("the player actions (#62)", () => {
+  const kicked = { networkName: "Hub", playerName: "Anna", outcome: "requested" };
+  const sent = { ...kicked, server: "Lobby-1" };
+
+  it.each([
+    ["en", en, "ada kicked Anna from network Hub", "ada sent Anna to Lobby-1 in network Hub"],
+    ["de", de, "ada hat Anna aus dem Netzwerk Hub geworfen", "ada hat Anna im Netzwerk Hub zu Lobby-1 geschickt"],
+  ])("says who was kicked or sent, in %s", (_name, dict, k, s) => {
+    const t = buildT(dict);
+    expect(formatActivityLabel(t, "NETWORK_PLAYER_KICKED", "ada", kicked)).toBe(k);
+    expect(formatActivityLabel(t, "NETWORK_PLAYER_SENT", "ada", sent)).toBe(s);
+  });
+
+  it("says that a refused one was not done, and writes out what cannot be seen in a name", () => {
+    const t = buildT(en);
+    expect(formatActivityLabel(t, "NETWORK_PLAYER_KICKED", "ada", { ...kicked, outcome: "refused" })).toContain("not done");
+    expect(formatActivityLabel(t, "NETWORK_PLAYER_SENT", "ada", { ...sent, outcome: "refused" })).toContain("not done");
+    expect(formatActivityLabel(t, "NETWORK_PLAYER_KICKED", "ada", { ...kicked, playerName: "A\u200bnna" })).not.toContain("\u200b");
+  });
+});

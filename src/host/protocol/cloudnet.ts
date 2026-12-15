@@ -174,6 +174,54 @@ export function consoleCommandPath(nodeId: string): string {
 }
 
 // ---------------------------------------------------------------------------
+// Players of the network (#62)
+// ---------------------------------------------------------------------------
+
+/** A player's id as the panel sends it: the UUID in lower case, with its hyphens. */
+export const PLAYER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** A CloudNet service's name, as the `target` of a send names it: one plain word, Task-1. */
+export const CLOUDNET_SERVICE_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
+/** Characters of a kick reason, at most. */
+export const KICK_REASON_MAX = 100;
+/** What CloudNet gets for a kick the user gave no reason for (its endpoint needs one). */
+export const KICK_REASON_DEFAULT = "You were removed from the network.";
+/**
+ * What a reason may not hold. CloudNet reads the text with Bungee's legacy
+ * and JSON forms: a section sign or an ampersand makes a colour or a style,
+ * a brace or bracket at the start a whole JSON component (click events
+ * included), angle brackets and a backslash are markup of other kinds, and a
+ * quote has no use in a plain line.
+ */
+const KICK_REASON_FORBIDDEN = /[\u00a7&<>{}\[\]\\"]/u;
+
+/**
+ * Why `reason` is not a kick reason, or null: a text of 1 to KICK_REASON_MAX
+ * characters on one line, of visible characters only, with no formatting
+ * (see KICK_REASON_FORBIDDEN) and not blank. Never a second command: a
+ * line break or any control character is refused.
+ */
+export function kickReasonProblem(reason: unknown): string | null {
+  if (typeof reason !== "string") return "The reason is not a text";
+  if (reason.length < 1 || reason.length > KICK_REASON_MAX) return `A reason has 1 to ${KICK_REASON_MAX} characters`;
+  if (/[\p{C}\p{Zl}\p{Zp}]/u.test(reason)) return "A reason is one line without control or invisible characters";
+  if (KICK_REASON_FORBIDDEN.test(reason)) return "A reason is plain text: no colour codes, markup or quotes";
+  if (reason.trim() === "") return "The reason is blank";
+  return null;
+}
+
+/** The path of a player's kick endpoint. */
+export function playerKickPath(playerId: string): string {
+  if (typeof playerId !== "string" || !PLAYER_ID.test(playerId)) fail("Not the id of a player");
+  return `/api/v3/player/online/${playerId}/kick`;
+}
+
+/** The path of the endpoint that sends a player to a service; the service is its query `target`. */
+export function playerSendPath(playerId: string): string {
+  if (typeof playerId !== "string" || !PLAYER_ID.test(playerId)) fail("Not the id of a player");
+  return `/api/v3/player/online/${playerId}/connectService`;
+}
+
+// ---------------------------------------------------------------------------
 // The REST relay
 // ---------------------------------------------------------------------------
 
@@ -205,6 +253,13 @@ const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
  *   GET  /api/v3/task                     the tasks (#58)
  *   GET  /api/v3/player/online            the players online, 25 at most
  *                                         (#58)
+ *   POST /api/v3/player/online/<uuid>/kick
+ *                                         kicks one online player (#62); the
+ *                                         player is a UUID in checked form
+ *   POST /api/v3/player/online/<uuid>/connectService
+ *                                         sends one online player to a
+ *                                         service, named by the query
+ *                                         `target` (#62)
  *
  * The answers of the four of #58 hold more than the panel's pages need:
  * passwords in environment variables and Java options, players' addresses.
@@ -243,6 +298,8 @@ export const RELAY_ALLOWED: RelayPairs = [
   ["GET", /^\/api\/v3\/service$/],
   ["GET", /^\/api\/v3\/task$/],
   ["GET", /^\/api\/v3\/player\/online$/],
+  ["POST", /^\/api\/v3\/player\/online\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/kick$/],
+  ["POST", /^\/api\/v3\/player\/online\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/connectService$/],
 ];
 
 /**
@@ -284,6 +341,39 @@ const BODY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (body: unknown) =
     (body) => {
       const problem = consoleCommandProblem(object(body, ["command"]).command);
       if (problem) fail(problem);
+    },
+  ],
+  [
+    "POST",
+    /^\/api\/v3\/player\/online\/[^/]+\/kick$/,
+    (body) => {
+      const problem = kickReasonProblem(object(body, ["kickMessage"]).kickMessage);
+      if (problem) fail(problem);
+    },
+  ],
+  [
+    "POST",
+    /^\/api\/v3\/player\/online\/[^/]+\/connectService$/,
+    (body) => {
+      // The target is in the query; a body would be ignored by CloudNet, so none is taken.
+      if (body !== undefined) fail("A send takes no body");
+    },
+  ],
+];
+
+/**
+ * What the query of a pair must be, as BODY_RULES says for the body: a
+ * ProtocolError for any other.
+ */
+const QUERY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (query: Record<string, string>) => void]> = [
+  [
+    "POST",
+    /^\/api\/v3\/player\/online\/[^/]+\/connectService$/,
+    (query) => {
+      const names = Object.keys(query);
+      if (names.length !== 1 || names[0] !== "target" || !CLOUDNET_SERVICE_NAME.test(query.target)) {
+        fail("A send takes the query target=<service name> and no other");
+      }
     },
   ],
 ];
@@ -363,6 +453,9 @@ export function parseRestCall(v: unknown, o: RelayCheckOptions = {}): RestCall {
   }
   for (const [method, pattern, check] of BODY_RULES) {
     if (method === call.method && pattern.test(call.path)) check(call.body);
+  }
+  for (const [method, pattern, check] of QUERY_RULES) {
+    if (method === call.method && pattern.test(call.path)) check(call.query);
   }
   return call;
 }

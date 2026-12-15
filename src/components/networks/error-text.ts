@@ -33,6 +33,16 @@ const CODE_KEYS: Readonly<Record<string, string>> = {
   USER_NOT_FOUND: "networks.members.errors.userNotFound",
   BAD_USER: "networks.members.errors.badUser",
   BAD_ROLE: "networks.members.errors.badRole",
+  // Players
+  PLAYER_NOT_FOUND: "networkPlayers.errors.playerNotFound",
+  NO_BRIDGE: "networkPlayers.errors.noBridge",
+  BAD_REASON: "networkPlayers.errors.badReason",
+  BAD_PLAYER: "networkPlayers.errors.badPlayer",
+  BAD_TARGET: "networkPlayers.errors.badTarget",
+  TARGET_NOT_FOUND: "networkPlayers.errors.targetNotFound",
+  TARGET_UNAVAILABLE: "networkPlayers.errors.targetUnavailable",
+  NODE_OFFLINE: "networkPlayers.errors.nodeOffline",
+  RUNNER_TOO_OLD: "networkPlayers.errors.runnerTooOld",
 };
 
 /** Why the panel cannot add a CloudNet node now (its setup), each with its own text. */

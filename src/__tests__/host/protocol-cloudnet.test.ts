@@ -80,6 +80,8 @@ describe("a call the relay makes", () => {
       ["GET", "^\\/api\\/v3\\/service$"],
       ["GET", "^\\/api\\/v3\\/task$"],
       ["GET", "^\\/api\\/v3\\/player\\/online$"],
+      ["POST", "^\\/api\\/v3\\/player\\/online\\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\/kick$"],
+      ["POST", "^\\/api\\/v3\\/player\\/online\\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\/connectService$"],
     ]);
     expect(relayCallProblem("GET", "/api/v3/node")).toBeNull();
     expect(relayCallProblem("GET", "/api/v3/node/ping")).toBeNull();
