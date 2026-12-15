@@ -14,6 +14,7 @@ import {
   LOCAL_SERVICE_PORTS_DEFAULT,
   localProofText,
 } from "@/host/rules/local-node";
+import { ROUTER_BRIDGE } from "@/host/rules/routing";
 import type { CloudnetInstall } from "@/lib/nodes/install-script";
 import {
   CA_FILE,
@@ -644,6 +645,39 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
         { timeoutMs: 3 * MINUTE },
       );
       expect(neighbour.status, neighbour.out).toBe(0);
+      // Nor does a container that is not on the router's network, and the
+      // services' ports there are for the machine alone, also from that network.
+      on(
+        [
+          // A file: systemd would take the $ of a program on its command line for variables.
+          "cat > /tmp/listener.pl <<'PERL'",
+          "use IO::Socket::INET;",
+          `my $s = IO::Socket::INET->new(Listen => 5, LocalAddr => "${bridge()}", LocalPort => ${FROM + 6}, ReuseAddr => 1) or exit 3;`,
+          'while (my $c = $s->accept) { print $c "here\\n"; close $c }',
+          "PERL",
+          "systemd-run --quiet --unit=test-listener perl /tmp/listener.pl",
+        ].join("\n"),
+      );
+      try {
+        await until("the listener", () => listening(FROM + 6).length > 0, 10_000);
+        const reaches = (network: string, port: number) =>
+          exec(
+            m.name,
+            `docker run --rm --network ${network} node:26-slim node -e 'const s = require("net").connect(${port}, "${bridge()}", () => process.exit(0)); s.on("error", () => process.exit(1)); s.setTimeout(4000, () => process.exit(1))'`,
+            { timeoutMs: MINUTE },
+          ).status === 0;
+        expect(on(`docker network inspect aethera-router-net -f '{{index .Options "com.docker.network.bridge.name"}}'`).trim()).toBe(ROUTER_BRIDGE);
+        expect(reaches("aethera-router-net", PROXY_PORT)).toBe(true);
+        expect(reaches("bridge", PROXY_PORT)).toBe(false);
+        expect(reaches("aethera-router-net", FROM + 6)).toBe(false);
+        expect(reaches("bridge", FROM + 6)).toBe(false);
+        expect(exec(m.name, `timeout 5 perl -MIO::Socket::INET -e 'exit(IO::Socket::INET->new("${bridge()}:${FROM + 6}") ? 0 : 1)'`).status).toBe(0);
+        // The machine's own connections to a container still get their answers, whatever port they come from.
+        const app = on(`docker inspect -f '{{range .NetworkSettings.Networks}}{{println .IPAddress}}{{end}}' aethera-app`).trim().split("\n")[0];
+        expect(exec(m.name, `curl -sS -o /dev/null --max-time 10 --local-port ${FROM + 20} http://${app}:3000/`).status).toBe(0);
+      } finally {
+        on("systemctl stop test-listener 2>/dev/null; rm -f /tmp/listener.pl");
+      }
       // The router is one of the panel's containers from here on.
       containersBefore = containers();
     }, 15 * MINUTE);
@@ -680,6 +714,21 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       await new Promise((r) => setTimeout(r, 5000));
       await until("online", () => presence.isOnline(nodeId), MINUTE);
       const cloudnetWas = pidOf("cloudnet.service");
+      // A bridge of the owner's with a name of Docker's since: neither update touches anything.
+      on("ip link add br-lan type bridge");
+      try {
+        pin(next);
+        const was = pidOf("aethera-runner.service");
+        const byHand = await script("--role cloudnet --update");
+        expect(byHand.out).toContain("br-lan is not the bridge of a Docker network");
+        expect(byHand.status).toBe(1);
+        await updates.startRunnerUpdate(nodeId, admin);
+        await until("the refusal", async () => (await row(nodeId))?.update?.state === "failed", 2 * MINUTE);
+        expect((await row(nodeId))?.update?.error).toContain("br-lan is named like a bridge of Docker's");
+        expect(pidOf("aethera-runner.service")).toBe(was);
+      } finally {
+        on("ip link del br-lan");
+      }
       pin(next);
       await updates.startRunnerUpdate(nodeId, admin);
       await until("the new version", async () => (await row(nodeId))?.runnerVersion === next.version, 3 * MINUTE);
@@ -735,7 +784,7 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
       await installs();
       const added = ufwRules().filter((line) => !mine.includes(line));
       expect(added).toHaveLength(1);
-      expect(added[0]).toContain(`to ${bridge()} port ${PROXY_PORT}`);
+      expect(added[0]).toContain(`in on ${ROUTER_BRIDGE} to ${bridge()} port ${PROXY_PORT}`);
       expect(added[0]).toContain("comment 'aethera-cloudnet'");
       walledOff();
 

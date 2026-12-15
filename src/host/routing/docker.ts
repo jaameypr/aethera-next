@@ -35,6 +35,8 @@ export interface RoutingDocker {
     subnet?: string;
     gateway?: string;
     ipRange?: string;
+    /** The name of its interface on the machine; Docker's own (br-<id>) without one. */
+    bridge?: string;
   }): Promise<void>;
   removeNetwork(name: string): Promise<void>;
   /** `container`: a name or an id; the router is put on a network by the id it was checked under. */
@@ -153,6 +155,7 @@ export function createRoutingDocker(client: DockerClient): RoutingDocker {
         Name: o.name,
         Driver: "bridge",
         Labels: o.labels,
+        ...(o.bridge ? { Options: { "com.docker.network.bridge.name": o.bridge } } : {}),
         ...(config.length > 0 ? { IPAM: { Driver: "default", Config: config } } : {}),
       });
     },

@@ -607,6 +607,8 @@ const STUBS: Record<string, string[]> = {
     'cp "$f" "$out"',
   ],
 };
+/** Docker's networks on the panel's machine: its own bridge, and one named by its id. */
+const BRIDGES = `${"a".repeat(64)} docker0\\n0123456789ab${"c".repeat(52)}`;
 /** The stubs of the panel's own machine (#64), put over the ones above where --force-local is tested. */
 const LOCAL_STUBS: Record<string, string[]> = {
   // The machine's containers are folders in $STUB_DIR/docker: a file for
@@ -621,6 +623,10 @@ const LOCAL_STUBS: Record<string, string[]> = {
     '  "ps -aq") for c in "$d"/*; do [ ! -d "$c" ] || echo "${c##*/}"; done; exit 0 ;;',
     '  "ps -a"*) for c in "$d"/*; do [ ! -d "$c" ] || case "$*" in *"{{.ID}}"*) echo "${c##*/} ${c##*/} $(cat "$c/image")" ;; *) echo "${c##*/} $(cat "$c/image")" ;; esac; done; exit 0 ;;',
     '  "network inspect bridge "*) printf "%b" "${STUB_GATEWAY-172.17.0.1\\n}"; exit 0 ;;',
+    // Docker's bridge networks: STUB_BRIDGES's lines, each "<id> <its bridge's name option, or nothing>"; STUB_ROUTER_NET: the router's id.
+    '  "network ls -q --no-trunc --filter driver=bridge --filter label=aethera.type=router-net") echo "${STUB_ROUTER_NET:-}"; exit 0 ;;',
+    `  "network ls -q --no-trunc --filter driver=bridge") printf "%b\\n" "\${STUB_BRIDGES:-${BRIDGES}}" | sed "s/ .*//"; exit 0 ;;`,
+    `  "network inspect --format "*) shift 4; for id; do printf "%b\\n" "\${STUB_BRIDGES:-${BRIDGES}}" | grep "^$id" | sed "s/ *$//; s/^[^ ]*$/& <no value>/"; done; exit 0 ;;`,
     '  "volume rm "*) rm -f "$STUB_DIR/volume"; exit 0 ;;',
     '  "volume create --label "*) [ -z "${STUB_NO_VOLUME:-}" ] || exit 1; echo "$4" > "$STUB_DIR/volume"; echo "$5"; exit 0 ;;',
     '  "cp aethera-runner:"*" -") [ -f "$d/aethera-runner/state.json" ] && exec tar -cf - -C "$d/aethera-runner" state.json; exit 1 ;;',
@@ -646,7 +652,16 @@ const LOCAL_STUBS: Record<string, string[]> = {
     '  if [ "$k" = ports ]; then sed "s|$| /${c##*/}|" "$c/ports" 2>/dev/null || true; else cat "$c/$k" 2>/dev/null || true; fi',
     "done",
   ],
-  ip: ['[ "$*" = "-4 -o addr show" ] || exit 1', 'echo "1: lo    inet 127.0.0.1/8 scope host lo"', 'echo "3: docker0    inet ${STUB_DOCKER0:-172.17.0.1}/16 brd 172.17.255.255 scope global docker0"'],
+  // STUB_ROUTE_DEV, STUB_ROUTE6_DEV: what a default route leaves through; STUB_LINK: one more interface.
+  ip: [
+    'case "$*" in',
+    '  "-4 -o addr show") echo "1: lo    inet 127.0.0.1/8 scope host lo"; echo "3: docker0    inet ${STUB_DOCKER0:-172.17.0.1}/16 brd 172.17.255.255 scope global docker0" ;;',
+    '  "route show default") echo "default via 10.0.0.1 dev ${STUB_ROUTE_DEV:-eth0} proto static" ;;',
+    '  "-6 route show default") [ -z "${STUB_ROUTE6_DEV:-}" ] || echo "default via fe80::1 dev $STUB_ROUTE6_DEV proto ra metric 1024 pref medium" ;;',
+    '  "-o link show") for l in lo eth0 docker0 br-0123456789ab veth1a2b3c4@if2 ${STUB_LINK:-}; do echo "7: $l: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500"; done ;;',
+    "  *) exit 1 ;;",
+    "esac",
+  ],
   // The users useradd made, each with the number it was given.
   useradd: [
     "for name; do :; done",
@@ -692,6 +707,7 @@ const LOCAL_STUBS: Record<string, string[]> = {
     '  --version) log "$@"; echo "systemd 255 (255.4-1ubuntu8)"; echo "+PAM +AUDIT ${STUB_BPF:--BPF_FRAMEWORK} +XKBCOMMON"; exit 0 ;;',
     '  "show -p MainPID --value "*) log "$@"; echo "${STUB_PID-4242}"; exit 0 ;;',
     '  "show -p ControlGroup --value cloudnet.service") log "$@"; echo "/a.slice/cloudnet.service"; exit 0 ;;',
+    '  "try-reload-or-restart aethera-cloudnet-net.service") log "$@"; [ -z "${STUB_NO_NET:-}" ] || exit 1; exit 0 ;;',
     '  "enable --now aethera-cloudnet-net.service") log "$@"; [ -z "${STUB_NO_NET:-}" ] || exit 1; exit 0 ;;',
     '  "enable --now cloudnet.service aethera-cloudnet-helper.socket")',
     // The kernel's limit, as systemd sets it from the unit.
@@ -1324,6 +1340,8 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
     }
     const install = (args: string[] = [], env: Record<string, string> = {}) => run(local(...args), { ...ROOM, ...env }, DOCKER);
     const config = () => parseCloudnetConfig(JSON.parse(readFileSync(sys("etc/aethera-runner/cloudnet.json"), "utf-8")));
+    /** The bridges the rules name. */
+    const defined = () => read("etc/aethera-runner/bridges.nft").split("\n").filter((line) => line.startsWith("define "));
 
     /** Everything of an install gone from the test's machine, as after an uninstall. */
     function wipe() {
@@ -1350,7 +1368,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       const users = path.join(dir, "users");
       expect(existsSync(users) ? readFileSync(users, "utf-8") : "").toBe("");
       // Never ufw's on and off, never a container, never another volume.
-      expect(res.calls).not.toMatch(/^ufw (?!status|show|allow in proto tcp to |delete |--force delete )/m);
+      expect(res.calls).not.toMatch(/^ufw (?!status|show|allow in on br-aethera-rt proto tcp to |delete |--force delete )/m);
       expect(res.calls).not.toMatch(/^docker (run|rm|stop|restart|exec|kill|system|pull)/m);
       expect(res.calls).not.toMatch(/^docker volume (rm (?!aethera-local-node-proof$)|create (?!--label ))/m);
       for (const folder of ["srv/data", "srv/backup", "srv/aethera"]) expect(existsSync(sys(folder)), folder).toBe(true);
@@ -1384,6 +1402,21 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         refusedHere(local(), {}, "systemd cannot limit CloudNet's memory here");
         rmSync(sys("sys/fs/cgroup/cgroup.controllers"));
         refusedHere(local(), {}, "systemd cannot limit CloudNet's memory here");
+      });
+
+      it.each<[string, Record<string, string>, string]>([
+        ["a bridge of its owner's called br-lan", { STUB_LINK: "br-lan" }, "br-lan is not the bridge of a Docker network, but is named like one"],
+        ["a bridge named as one of a Docker network that is gone", { STUB_LINK: "br-fedcba987654" }, "br-fedcba987654 is not the bridge of a Docker network"],
+        ["a default route through a br-* bridge", { STUB_ROUTE_DEV: "br-0123456789ab" }, "This machine's default route leaves through br-0123456789ab, which counts as a bridge of Docker's"],
+        ["a default route through docker0", { STUB_ROUTE_DEV: "docker0" }, "This machine's default route leaves through docker0"],
+        ["an IPv6 default route through a br-* bridge", { STUB_ROUTE6_DEV: "br-0123456789ab" }, "This machine's IPv6 default route leaves through br-0123456789ab"],
+      ])("a machine with %s: its network would pass for the containers", (_what, env, text) => {
+        const res = refusedHere(local(), env, text);
+        expect(res.out).toContain("a name that does not start with br-, such as br0, then run this again. Nothing was changed.");
+      });
+
+      it("a Docker network whose bridge no rule can name", () => {
+        refusedHere(local(), { STUB_BRIDGES: `${BRIDGES}\\n${"b".repeat(64)} my+bridge` }, "The bridge my+bridge of a Docker network has more in its name");
       });
 
       it("a second node here, and what an install left", () => {
@@ -1487,7 +1520,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         "apt-get install -y -qq --no-install-recommends ca-certificates curl openssl libatomic1 unzip iproute2 nftables acl",
       );
       const inDocker = res.calls.split("\n").filter((line) => line.startsWith("docker "));
-      expect(inDocker.filter((line) => !/^docker (info|ps|inspect|network inspect)( |$)/.test(line))).toEqual([
+      expect(inDocker.filter((line) => !/^docker (info|ps|inspect|network (inspect|ls))( |$)/.test(line))).toEqual([
         "docker volume rm aethera-local-node-proof",
         expect.stringMatching(/^docker volume create --label aethera\.local-node=[0-9a-f]{64} aethera-local-node-proof$/),
         "docker volume rm aethera-local-node-proof",
@@ -1582,24 +1615,27 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
         'oifname "lo" tcp dport { 1410, 2812, 44950, 44955-45954 } accept',
         'oifname "lo" udp dport { 44955-45954 } accept',
         'oifname "lo" reject',
-        'oifname "docker0" reject',
+        "oifname $docker_bridges reject",
         'oifname "br-*" reject',
         "ip daddr 169.254.0.0/16 reject",
       ]);
-      // Who may reach a proxy at the bridge's address: the router's container, and no neighbour of the machine's.
+      // At the bridge's address: the proxy for the router's network alone, the
+      // services for the machine alone; no neighbour, no other container.
       expect(rules.slice(rules.indexOf("chain in {"), -2)).toEqual([
         "chain in {",
         "type filter hook input priority filter; policy accept;",
-        "ip daddr 172.17.0.1 tcp dport { 44950, 44955-45954 } jump proxy",
-        "ip daddr 172.17.0.1 udp dport { 44955-45954 } jump proxy",
-        "}",
-        "chain proxy {",
-        'iifname "lo" accept',
-        'iifname "docker0" accept',
-        'iifname "br-*" accept',
-        "drop",
+        // The machine's own connections to its containers have ports of this range too.
+        "ct state established,related accept",
+        'ip daddr 172.17.0.1 iifname != "lo" tcp dport { 44955-45954 } drop',
+        'ip daddr 172.17.0.1 iifname != "lo" udp dport { 44955-45954 } drop',
+        'ip daddr 172.17.0.1 iifname != "lo" iifname != $router_bridges tcp dport 44950 drop',
         "}",
       ]);
+      // Every interface is named there: no pattern lets one in.
+      expect(rules.filter((line) => line.includes("iifname") && line.includes("*"))).toEqual([]);
+      expect(rules).toContain('include "/etc/aethera-runner/bridges.nft"');
+      expect(mode(sys("etc/aethera-runner/bridges.nft"))).toBe(0o644);
+      expect(defined()).toEqual(['define router_bridges = { "br-aethera-rt" }', 'define docker_bridges = { "br-0123456789ab", "docker0" }']);
       const loaded = lines.indexOf("systemctl enable --now aethera-cloudnet-net.service");
       expect(loaded).toBeGreaterThan(0);
       expect(loaded).toBeLessThan(lines.findIndex((line) => line.startsWith("systemctl enable --now cloudnet.service")));
@@ -1677,7 +1713,28 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
       undoneHere(install(), 4, "it does not say which node it is");
     });
 
-    it("adds one rule to a ufw that is on, and nothing to one that is off or has it", () => {
+    it("names the bridge of a router's network that is older, and each of Docker's with a name of its own", () => {
+      const id = `fedcba987654${"d".repeat(52)}`;
+      const state = path.join(dir, "ufw-stub");
+      mkdirSync(state);
+      writeFileSync(path.join(state, "active"), "");
+      const res = run(
+        local(),
+        { ...ROOM, STUB_ROUTER_NET: id, STUB_LINK: "br-fedcba987654 br-lan mybridge", STUB_BRIDGES: `${BRIDGES}\\n${id}\\n${"b".repeat(64)} mybridge\\n${"e".repeat(64)} br-lan` },
+        { with: ["docker", "ufw"] },
+      );
+      expect(res.status, res.out).toBe(0);
+      expect(defined()).toEqual([
+        'define router_bridges = { "br-aethera-rt", "br-fedcba987654" }',
+        'define docker_bridges = { "br-0123456789ab", "br-fedcba987654", "br-lan", "docker0", "mybridge" }',
+      ]);
+      expect(res.calls.split("\n").filter((line) => line.startsWith("ufw allow"))).toEqual([
+        "ufw allow in on br-aethera-rt proto tcp to 172.17.0.1 port 44950 comment aethera-cloudnet",
+        "ufw allow in on br-fedcba987654 proto tcp to 172.17.0.1 port 44950 comment aethera-cloudnet",
+      ]);
+    });
+
+    it("adds one rule to a ufw that is on, for the router's network alone, and nothing to one that is off or has it", () => {
       const state = path.join(dir, "ufw-stub");
       mkdirSync(state);
       const withUfw = { with: ["docker", "ufw"] };
@@ -1690,7 +1747,15 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
       writeFileSync(path.join(state, "rules"), "ufw allow 22/tcp\n");
       res = run(local(), ROOM, withUfw);
       expect(res.status, res.out).toBe(0);
-      expect(changes(res.calls)).toEqual(["ufw allow in proto tcp to 172.17.0.1 port 44950 comment aethera-cloudnet"]);
+      expect(changes(res.calls)).toEqual(["ufw allow in on br-aethera-rt proto tcp to 172.17.0.1 port 44950 comment aethera-cloudnet"]);
+      for (const mine of ["ufw allow to 172.17.0.1 port 44950 proto tcp", "ufw allow in on br-aethera-rt to 172.17.0.1 port 44950 proto tcp comment 'mine'"]) {
+        wipe();
+        writeFileSync(path.join(state, "rules"), `${mine}\n`);
+        res = run(local(), ROOM, withUfw);
+        expect(res.status, res.out).toBe(0);
+        expect(res.out).toContain("already: it stays as it is.");
+        expect(changes(res.calls)).toEqual([]);
+      }
     });
 
     it.each<[string, number, Record<string, string>, string]>([
@@ -1772,6 +1837,37 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
         expect(res.calls).not.toMatch(/^systemctl (restart|stop|start) cloudnet/m);
       });
 
+      it("an update names the bridges Docker has by then, and loads the rules again without a stop of CloudNet", () => {
+        expect(install().status).toBe(0);
+        const rules = read("etc/aethera-runner/cloudnet.nft");
+        const res = run(UPDATE, { STUB_BRIDGES: `${BRIDGES}\\n${"b".repeat(64)} mybridge` }, DOCKER);
+        expect(res.status, res.out).toBe(0);
+        expect(defined()[1]).toBe('define docker_bridges = { "br-0123456789ab", "docker0", "mybridge" }');
+        // Lines of the owner's may be in the other file.
+        expect(read("etc/aethera-runner/cloudnet.nft")).toBe(rules);
+        expect(res.calls).toContain("systemctl try-reload-or-restart aethera-cloudnet-net.service\n");
+        expect(res.calls).not.toMatch(/^systemctl (restart|stop|start) /m);
+      });
+
+      it.each<[string, Record<string, string>, string]>([
+        ["a bridge called br-lan", { STUB_LINK: "br-lan" }, "br-lan is not the bridge of a Docker network"],
+        ["a default route through a br-* bridge", { STUB_ROUTE_DEV: "br-lan" }, "This machine's default route leaves through br-lan"],
+        ["an IPv6 default route through a br-* bridge", { STUB_ROUTE6_DEV: "br-lan" }, "This machine's IPv6 default route leaves through br-lan"],
+      ])("an update refuses a machine that has %s since, and touches nothing", (_what, env, text) => {
+        expect(install().status).toBe(0);
+        // Another runner than this panel's, which an update would replace.
+        writeFileSync(sys("usr/local/bin/aethera-runner"), "#!/bin/sh\nexit 0\n");
+        const files = ["bridges.nft", "cloudnet.nft", "protected"].map((name) => read(`etc/aethera-runner/${name}`));
+        const res = run(UPDATE, env, DOCKER);
+        expect(res.status, res.out).toBe(1);
+        expect(res.out).toContain(text);
+        expect(res.out).toContain("Nothing was updated, and what runs stays as it is.");
+        expect(res.calls).not.toMatch(CHANGES);
+        expect(res.calls).not.toMatch(/^(setfacl|nft) /m);
+        expect(readFileSync(sys("usr/local/bin/aethera-runner"), "utf-8")).toBe("#!/bin/sh\nexit 0\n");
+        expect(["bridges.nft", "cloudnet.nft", "protected"].map((name) => read(`etc/aethera-runner/${name}`))).toEqual(files);
+      });
+
       it("an update says when a new folder is still open to CloudNet", () => {
         expect(install().status).toBe(0);
         mkdirSync(sys("srv/more"));
@@ -1806,7 +1902,7 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
           expect(lines.filter((line) => line.startsWith("docker "))).toEqual([]);
           // The one rule of the install: not a servers node's, nor ufw's on and off.
           expect(lines.filter((line) => line.startsWith("ufw ") && !/^ufw (status|show)/.test(line))).toEqual([
-            "ufw delete allow in proto tcp to 172.17.0.1 port 44950",
+            "ufw delete allow in on br-aethera-rt proto tcp to 172.17.0.1 port 44950",
           ]);
           expect(readFileSync(path.join(state(), "rules"), "utf-8")).toBe("ufw allow 22/tcp\nufw allow 25565/tcp comment 'aethera-port'\n");
           expect(existsSync(path.join(state(), "active"))).toBe(true);

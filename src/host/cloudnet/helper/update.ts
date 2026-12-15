@@ -222,6 +222,8 @@ export async function runUpdate(o: {
   publicKeyPem: string;
   arch: ReleaseArch;
   system: Pick<HelperSystem, "restartRunner">;
+  /** Why this machine takes no update now, or null: asked before anything is read (the panel's machine, links.ts). */
+  machine?: () => Promise<string | null>;
   /** The file the runner writes its version into after each session (session-ok). */
   sessionMarker: string;
   /** Root's folder for the result and the lock. */
@@ -248,6 +250,8 @@ export async function runUpdate(o: {
   try {
     const order = compareVersions(version, o.currentVersion);
     if (order === null || order <= 0) refuse(`The version ${version} is not newer than the runner's (${o.currentVersion})`);
+    const problem = (await o.machine?.()) ?? null;
+    if (problem !== null) refuse(problem);
     const openFile = await updateFolder(o.updateDir);
     await o.beforeRead?.();
     const read = async (name: string, max: number) => {

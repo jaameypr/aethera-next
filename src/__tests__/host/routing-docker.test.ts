@@ -124,7 +124,7 @@ describe("the routing's Docker adapter", () => {
       gateway: "10.213.0.1",
       ipRange: "10.213.0.128/25",
     });
-    await docker.createNetwork({ name: "aethera-router-net", labels: { "aethera.type": "router-net" } });
+    await docker.createNetwork({ name: "aethera-router-net", labels: { "aethera.type": "router-net" }, bridge: "br-aethera-rt" });
     expect(createNetwork.mock.calls).toEqual([
       [
         {
@@ -134,7 +134,14 @@ describe("the routing's Docker adapter", () => {
           IPAM: { Driver: "default", Config: [{ Subnet: "10.213.0.0/24", Gateway: "10.213.0.1", IPRange: "10.213.0.128/25" }] },
         },
       ],
-      [{ Name: "aethera-router-net", Driver: "bridge", Labels: { "aethera.type": "router-net" } }],
+      [
+        {
+          Name: "aethera-router-net",
+          Driver: "bridge",
+          Labels: { "aethera.type": "router-net" },
+          Options: { "com.docker.network.bridge.name": "br-aethera-rt" },
+        },
+      ],
     ]);
   });
 

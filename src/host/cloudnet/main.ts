@@ -14,6 +14,7 @@ import { RUNNER_VERSION } from "../runner/version";
 import { CLOUDNET_CONFIG_PATH, loadCloudnetConfig, loadRestCredentials } from "./config";
 import { createCloudnetHandlers } from "./handlers";
 import { askHelper, type HelperCall } from "./helper-client";
+import { linkProblem } from "./helper/links";
 import { runHelper } from "./helper/main";
 import { peerProblem } from "./helper/peer";
 import { HELPER_STATE_DIR, PORTS_FILE } from "./helper/ports";
@@ -88,6 +89,7 @@ export function helperOptions(instance: string | undefined, io: { input: Readabl
         publicKeyPem: RELEASE_PUBLIC_KEY_PEM,
         arch: releaseArch(process.arch),
         system,
+        machine: async () => ((await loadCloudnetConfig(CLOUDNET_CONFIG_PATH)).local ? linkProblem() : null),
         sessionMarker: path.join(DEFAULT_STATE_DIR, SESSION_OK_FILE),
         resultDir: HELPER_STATE_DIR,
         log,

@@ -412,6 +412,7 @@ cn_check() {
     cl_panel
     cn_check_free
     cl_nftables_off
+    cl_links
     cn_check_room
     cl_machine
     return 0
@@ -1085,6 +1086,7 @@ cn_update() {
     fail "This machine is not a CloudNet node: $CN_ETC/cloudnet.json is not there. To make it one, run the command the panel shows when you add a node."
   [ -f "$CN_BIN/aethera-runner" ] && [ ! -L "$CN_BIN/aethera-runner" ] && [ -d "$CN_HELPER_STATE" ] ||
     fail "The runner of this CloudNet node is not as the install left it ($CN_BIN/aethera-runner, $CN_HELPER_STATE). $CN_FAILED"
+  if cn_marked_local; then cl_update_check; fi
   if [ "$(sha256sum "$CN_BIN/aethera-runner" | cut -d' ' -f1)" = "$CN_RUNNER_SHA256" ]; then
     say "The runner is this panel's already ($CN_RUNNER_VERSION): nothing to update."
     return 0

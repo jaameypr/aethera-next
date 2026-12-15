@@ -8,6 +8,7 @@ import {
   LOCAL_SERVICE_PORTS_LEAST,
   LOCAL_SERVICE_PORTS_MOST,
 } from "@/host/rules/local-node";
+import { ROUTER_BRIDGE } from "@/host/rules/routing";
 import { BASE_PACKAGES } from "./cloudnet-pins";
 
 /**
@@ -68,6 +69,8 @@ CL_HERE=
 CL_PANEL=
 CL_PATHS=
 CL_BRIDGE=
+CL_ROUTER_LINKS=
+CL_DOCKER_LINKS=
 CL_FROM=
 CL_TO=
 CL_MAX_MB=
@@ -126,6 +129,37 @@ cl_nftables_off() {
   if systemctl is-enabled --quiet nftables.service 2>/dev/null; then
     fail "nftables.service is enabled: at boot it loads rules of its own, which may flush the ones that keep CloudNet away from the panel. Turn it off first (systemctl disable nftables)."
   fi
+}
+
+# The rules tell Docker's bridges from the machine's own network by their
+# names, so no name may lie: nothing of the machine's own is called br-*, and
+# no default route leaves through such a bridge. Asked before an install, and
+# before each update, since a machine changes.
+cl_links() {
+  cl_rename="Give the bridge of your own network a name that does not start with br-, such as br0, then run this again. $cl_unchanged"
+  if fw_route_bridge; then
+    fail "This machine's $fw_route leaves through $fw_bridge, which counts as a bridge of Docker's: your network could not be told from the containers. $cl_rename"
+  fi
+  # An update also runs where Docker is gone: nobody can say then whose a bridge is.
+  docker info >/dev/null 2>&1 || return 0
+  if fw_foreign_bridge; then
+    fail "$fw_link is not the bridge of a Docker network, but is named like one: your network could not be told from the containers. $cl_rename"
+  fi
+  cl_link_names
+}
+
+# The bridges the rules name: the one the panel's router comes through, in
+# CL_ROUTER_LINKS, and all of Docker's, in CL_DOCKER_LINKS, a word each. A
+# router's network made since has the one name; one made before is named by
+# its id, which it keeps.
+cl_link_names() {
+  cl_ids=$(docker network ls -q --no-trunc --filter driver=bridge --filter label=aethera.type=router-net 2>/dev/null) || cl_ids=
+  # $cl_ids unquoted: one id per word.
+  CL_ROUTER_LINKS=$(echo ${ROUTER_BRIDGE} $([ -z "$cl_ids" ] || fw_bridge_names $cl_ids) | tr ' ' '\\n' | sort -u)
+  CL_DOCKER_LINKS=$(echo docker0 $(fw_docker_bridges) | tr ' ' '\\n' | sort -u)
+  cl_odd=$(printf '%s\\n' "$CL_ROUTER_LINKS" "$CL_DOCKER_LINKS" | grep -Evx '[A-Za-z0-9][A-Za-z0-9._-]*' | head -n 1)
+  [ -z "$cl_odd" ] ||
+    fail "The bridge $cl_odd of a Docker network has more in its name than letters, digits and . _ -, so no rule can name it. Give that network another name for its bridge, then run this again. $cl_unchanged"
 }
 
 # What CloudNet is kept out of: each folder the panel, its database or a
@@ -437,29 +471,29 @@ AETHERA_UNIT
 # reach. A connection to a port of its own that is none of CloudNet's gets no
 # answer either, which holds where systemd cannot limit its ports.
 # The address of Docker's bridge, where a proxy listens for the panel's
-# router, is the machine's: a neighbour on its network can send for it here.
-# At CloudNet's ports only the machine and its containers are let in to it.
+# router, is the machine's: a neighbour on its network can send for it here,
+# and so can every container. Only the router's network is let in to the
+# proxy's port there, and only the machine itself to the services' ports.
+# Answers to the machine's own connections come to any port.
 cl_nft() {
   cl_number=$(id -u cloudnet) || fail "$CN_FAILED"
   cl_in=
   [ -z "$CL_BRIDGE" ] || cl_in="
   chain in {
     type filter hook input priority filter; policy accept;
-    ip daddr $CL_BRIDGE tcp dport { $PROXY_PORT, $CL_FROM-$CL_TO } jump proxy
-    ip daddr $CL_BRIDGE udp dport { $CL_FROM-$CL_TO } jump proxy
-  }
-  chain proxy {
-    iifname \\"lo\\" accept
-    iifname \\"docker0\\" accept
-    iifname \\"br-*\\" accept
-    drop
+    ct state established,related accept
+    ip daddr $CL_BRIDGE iifname != \\"lo\\" tcp dport { $CL_FROM-$CL_TO } drop
+    ip daddr $CL_BRIDGE iifname != \\"lo\\" udp dport { $CL_FROM-$CL_TO } drop
+    ip daddr $CL_BRIDGE iifname != \\"lo\\" iifname != \\$router_bridges tcp dport $PROXY_PORT drop
   }"
+  cl_nft_links
   cat > "$CN_ETC/cloudnet.nft" <<AETHERA_NFT && chmod 0644 "$CN_ETC/cloudnet.nft" || fail "$CN_FAILED"
 # Aethera: keeps CloudNet (uid $cl_number) away from what else runs on this
 # machine. Loaded by aethera-cloudnet-net.service. For a plugin that needs a
 # port of this machine, add a line before the rejects, such as
 #   ip daddr 127.0.0.1 tcp dport 3306 accept
 # and run: systemctl reload aethera-cloudnet-net
+include "$CN_ETC/bridges.nft"
 table inet aethera_cloudnet
 delete table inet aethera_cloudnet
 table inet aethera_cloudnet {
@@ -477,7 +511,7 @@ table inet aethera_cloudnet {
     oifname "lo" tcp dport { $CN_NODE_PORT, $CN_REST_PORT, $PROXY_PORT, $CL_FROM-$CL_TO } accept
     oifname "lo" udp dport { $CL_FROM-$CL_TO } accept
     oifname "lo" reject
-    oifname "docker0" reject
+    oifname \\$docker_bridges reject
     oifname "br-*" reject
     ip daddr 169.254.0.0/16 reject
   }$cl_in
@@ -499,6 +533,22 @@ ExecStop=-$CL_NFT_BIN delete table inet aethera_cloudnet
 [Install]
 WantedBy=multi-user.target
 AETHERA_UNIT
+}
+
+# The bridges the rules name, in a file of their own: an update writes it again.
+cl_nft_links() {
+  cat > "$CN_ETC/bridges.nft" <<AETHERA_NFT && chmod 0644 "$CN_ETC/bridges.nft" || fail "$CN_FAILED"
+# Aethera: the bridges of this machine's Docker, for the rules in
+# cloudnet.nft. Written again by the install script's --role cloudnet --update:
+# run that once you made a Docker network whose bridge has a name of its own.
+define router_bridges = { $(cl_quoted $CL_ROUTER_LINKS) }
+define docker_bridges = { $(cl_quoted $CL_DOCKER_LINKS) }
+AETHERA_NFT
+}
+
+# The words $1... each in quotes, with commas between.
+cl_quoted() {
+  printf '"%s", ' "$@" | sed 's/, $//'
 }
 
 # What the units get on the panel's machine, on top of what they have
@@ -570,16 +620,21 @@ cl_isolated_unit() {
   cl_isolated "$cl_pid"
 }
 
-# The machine's firewall is its owner's. Only where ufw is on, one rule is
-# added, without which the panel's router does not reach CloudNet's proxy.
+# The machine's firewall is its owner's. Only where ufw is on, a rule is added
+# without which the panel's router does not reach CloudNet's proxy: for what
+# comes in from the router's network alone.
 cl_firewall() {
   [ -n "$CL_BRIDGE" ] && command -v ufw >/dev/null 2>&1 && fw_ufw_active || return 0
-  if LC_ALL=C LANGUAGE=C ufw show added 2>/dev/null | grep -Fq " to $CL_BRIDGE port $PROXY_PORT "; then
-    say "ufw has a rule for CloudNet's proxy ($CL_BRIDGE port $PROXY_PORT) already: it stays as it is."
-    return 0
-  fi
-  ufw allow in proto tcp to "$CL_BRIDGE" port "$PROXY_PORT" comment aethera-cloudnet >/dev/null || fail "ufw did not take the rule for CloudNet's proxy (see above). $CN_FAILED"
-  say "ufw is on: one rule was added, so that the panel's router reaches CloudNet's proxy ($CL_BRIDGE port $PROXY_PORT/tcp)."
+  cl_has=$(LC_ALL=C LANGUAGE=C ufw show added 2>/dev/null | grep -F " to $CL_BRIDGE port $PROXY_PORT ") || cl_has=
+  for cl_link in $CL_ROUTER_LINKS; do
+    # One of the owner's, for this interface or for any, does as well.
+    if printf '%s\\n' "$cl_has" | grep -Fq -e "ufw allow to " -e "ufw allow in on $cl_link to "; then
+      say "ufw has a rule for CloudNet's proxy ($CL_BRIDGE port $PROXY_PORT) already: it stays as it is."
+      continue
+    fi
+    ufw allow in on "$cl_link" proto tcp to "$CL_BRIDGE" port "$PROXY_PORT" comment aethera-cloudnet >/dev/null || fail "ufw did not take the rule for CloudNet's proxy (see above). $CN_FAILED"
+    say "ufw is on: a rule was added, so that the panel's router reaches CloudNet's proxy ($CL_BRIDGE port $PROXY_PORT/tcp, on $cl_link)."
+  done
 }
 
 # What the runner is told of the machine, as cloudnet.json's last field.
@@ -654,10 +709,16 @@ cl_keep_paths() {
   (umask 077 && printf '%s\\n' "$CL_PATHS" > "$CN_ETC/protected") || fail "$CN_FAILED"
 }
 
+# Before the update of such a node, with nothing touched yet.
+cl_update_check() {
+  cl_unchanged="Nothing was updated, and what runs stays as it is."
+  cl_links
+}
+
 # The update of such a node: the panel may use other folders by now, so they
 # are looked up again, shut to CloudNet's users and hidden from its services.
 cl_refresh() {
-  CN_FAILED="The runner is this panel's, but the folders CloudNet is kept out of are not up to date."
+  CN_FAILED="The runner is this panel's, but what keeps CloudNet away from the panel is not up to date."
   if ! command -v docker >/dev/null 2>&1 || ! cl_find_panel; then
     say "The panel does not run on this machine, so what CloudNet is kept out of stays as it is."
     return 0
@@ -669,6 +730,11 @@ cl_refresh() {
   cl_shut
   cl_unit_paths
   systemctl daemon-reload || fail "$CN_FAILED"
+  cl_link_names
+  cl_nft_links
+  # Not a restart, which would stop CloudNet.
+  systemctl try-reload-or-restart aethera-cloudnet-net.service >/dev/null 2>&1 ||
+    fail "The rules that keep CloudNet away from the panel were not loaded again (journalctl -u aethera-cloudnet-net). $CN_FAILED"
   cl_isolated
   say "CloudNet is kept out of: $(printf '%s' "$CL_PATHS" | tr '\\n' ' ')"
   say "A folder that is new in this list is shut to CloudNet's users now, and hidden from CloudNet from its next start on."

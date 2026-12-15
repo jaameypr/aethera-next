@@ -76,8 +76,11 @@ export class FakeRoutingDocker implements RoutingDocker {
     this.calls.push("bridgeGateway");
     return this.bridge;
   }
-  async createNetwork(o: { name: string; labels: Record<string, string>; subnet?: string }) {
+  /** The bridge a network was made with a name for. */
+  bridges = new Map<string, string>();
+  async createNetwork(o: { name: string; labels: Record<string, string>; subnet?: string; bridge?: string }) {
     this.calls.push(`createNetwork ${o.name}`);
+    if (o.bridge) this.bridges.set(o.name, o.bridge);
     this.networks.set(o.name, { name: o.name, labels: o.labels, subnets: o.subnet ? [o.subnet] : [] });
   }
   async removeNetwork(name: string) {
