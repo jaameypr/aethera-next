@@ -459,6 +459,8 @@ describe("a CloudNet node in the list", () => {
     });
     render(<NodesPanel initialLocal={LOCAL} initialNodes={[CN_NODE]} setup={{ ready: true }} updateCommand="curl … --update" />);
     expect(screen.getByText("Update available")).toBeTruthy();
+    // Counted with the runners "update all" covers.
+    expect(screen.getByTestId("runner-banner").textContent).toContain("Runners on 1 nodes need an update");
     fireEvent.click(screen.getByRole("button", { name: "Update lobby" }));
     await waitFor(() => expect(calls).toContain(`POST /api/nodes/${CN_NODE.id}/update`));
     // Ordered, not shown as a command to run on the node.

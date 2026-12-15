@@ -792,7 +792,7 @@ export function NodesPanel({
         </div>
       )}
 
-      <RunnerBanner nodes={serversNodes} t={t} />
+      <RunnerBanner nodes={nodes} t={t} />
 
       <div className="space-y-2">
         <Card data-testid="node-row" className="animate-fade-in">

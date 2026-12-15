@@ -244,6 +244,18 @@ describe("updating a CloudNet node's runner", () => {
   const record = async (nodeId: string) => (await NodeModel.findById(nodeId).lean())?.update;
   const logged = async () => (await ProjectLogModel.find({ action: "NODE_UPDATED" }).lean()).map((l) => ({ by: l.actor.toString(), ...l.details }));
 
+  it("needs no update before its first session: its record has the version of its enrollment, and no protocol yet", async () => {
+    const enrolled = await cloudnetNode({ runnerProtocol: undefined });
+    const shown = async () => (await nodes.listNodes()).find((n) => n.id === enrolled);
+    expect(await shown()).toMatchObject({ runnerSupport: null, updatesItself: false });
+    expect(await updates.startAllRunnerUpdates(admin.toString())).toEqual({ started: [], skipped: [] });
+    await NodeModel.updateOne({ _id: enrolled }, { $set: { runnerProtocol: PROTOCOL } });
+    expect(await shown()).toMatchObject({ runnerSupport: "update", updatesItself: true });
+    // A servers runner without one is from before the protocol had a number.
+    const servers = await activeNode({ runnerProtocol: undefined });
+    expect((await nodes.listNodes()).find((n) => n.id === servers)?.runnerSupport).toBe("too-old");
+  });
+
   it("orders cloudnet.update with the version and the SHA-256s the panel pins, never node.update, and puts it on record", async () => {
     const servers = await activeNode();
     const nodeId = await cloudnetNode();

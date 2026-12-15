@@ -42,10 +42,17 @@ const UPDATES_ITSELF_FROM = 2;
 
 type Recorded = Pick<INode, "runnerVersion" | "runnerProtocol" | "runnerImage" | "role">;
 
-/** Whether the panel serves a node's runner, as its record says; null before the runner said its version. */
+/**
+ * Whether the panel serves a node's runner, as its record says; null before
+ * the runner said its version. A CloudNet node has the version from its
+ * enrollment and the protocol from its first session, minutes later (its
+ * install goes on in between): null until then, not a runner from before the
+ * protocol had a number, of which no CloudNet node has one.
+ */
 export function recordedSupport(node: Recorded): RunnerSupport | null {
   if (!node.runnerVersion) return null;
   return runnerSupport(
+  if (roleOf(node) === "cloudnet" && node.runnerProtocol === undefined) return null;
     {
       version: node.runnerVersion,
       protocol: node.runnerProtocol ?? PROTOCOL_UNNAMED,
