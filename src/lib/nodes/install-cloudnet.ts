@@ -242,7 +242,8 @@ cn_leftovers() {
     "$UNIT_DIR/cloudnet.service" "$UNIT_DIR/aethera-runner.service" \\
     "$UNIT_DIR/aethera-cloudnet-files.socket" "$UNIT_DIR/aethera-cloudnet-files@.service" "$CN_BACKUPS" \\
     "$UNIT_DIR/aethera-cloudnet-helper.socket" "$UNIT_DIR/aethera-cloudnet-helper@.service" \\
-    "$UNIT_DIR/aethera-cloudnet-net.service" "$UNIT_DIR/aethera-cloudnet-update.service" "$UNIT_DIR/aethera-wireguard.service" "$CN_SCRIPT"; do
+    "$UNIT_DIR/aethera-cloudnet-net.service" "$UNIT_DIR/aethera-cloudnet-walls.service" "$UNIT_DIR/aethera-cloudnet-walls.timer" "$UNIT_DIR/$CL_SLICE" \\
+    "$UNIT_DIR/aethera-cloudnet-update.service" "$UNIT_DIR/aethera-wireguard.service" "$CN_SCRIPT"; do
     case " $* " in *" $cn_path "*) continue ;; esac
     if [ -e "$cn_path" ] || [ -L "$cn_path" ]; then cn_left="$cn_left, $cn_path"; fi
   done
@@ -1234,7 +1235,11 @@ cn_update() {
     fail "This machine is not a CloudNet node: $CN_ETC/cloudnet.json is not there. To make it one, run the command the panel shows when you add a node."
   [ -f "$CN_BIN/aethera-runner" ] && [ ! -L "$CN_BIN/aethera-runner" ] && [ -d "$CN_HELPER_STATE" ] ||
     fail "The runner of this CloudNet node is not as the install left it ($CN_BIN/aethera-runner, $CN_HELPER_STATE). $CN_FAILED"
-  if cn_marked_local; then cl_update_check; fi
+  # The walls first: the runner that comes may need them as this panel has them.
+  if cn_marked_local; then
+    cl_update_check
+    cl_refresh
+  fi
   if [ "$(sha256sum "$CN_BIN/aethera-runner" | cut -d' ' -f1)" = "$CN_RUNNER_SHA256" ]; then
     if cn_files_missing || cn_restart_old || cn_oom_old; then
       cn_units_update
@@ -1308,6 +1313,7 @@ ${LOCAL_NODE_FUNCTIONS}
 # --role cloudnet: the options a CloudNet node takes, the checks, the EULA,
 # the install; or with --update or --uninstall, that alone.
 cn_main() {
+  cl_docker_here
   # Before the build's runner is asked for: a build without one removes a node too.
   if [ "$MODE" = uninstall ]; then
     for cn_option in $OPTIONS; do
@@ -1334,7 +1340,6 @@ cn_main() {
       esac
     done
     cn_update
-    if cn_marked_local; then cl_refresh; fi
     return 0
   fi
   for cn_option in $OPTIONS; do

@@ -425,6 +425,18 @@ const NAMED = [
   // --force-local: bind mounts of any container's, which are no data of the panel's.
   "/etc/localtime",
   "/etc/timezone",
+  "/etc/hosts",
+  "/etc/hostname",
+  "/etc/resolv.conf",
+  "/etc/nsswitch.conf",
+  "/etc/passwd",
+  "/etc/group",
+  "/etc/ssl/certs",
+  "/etc/ssl",
+  "/etc/ca-certificates",
+  "/usr/share/zoneinfo",
+  "/usr/share/ca-certificates",
+  "/usr/local/share/ca-certificates",
   "/proc",
   "/sys",
   "/dev",
@@ -676,10 +688,12 @@ const STUBS: Record<string, string[]> = {
   ],
   // As root, chown gives CloudNet's folder to its user; the test's user keeps it.
   chown: ["true"],
+  // ss -Hlun: a program on each of STUB_UDP_PORTS.
   // ss -Hltn: sshd on each of STUB_SSH_PORTS, and CloudNet's two ports on
   // 127.0.0.1, IPv4-mapped as Java binds them, once it runs (unless
   // STUB_NO_REST); STUB_SS_WIDE adds its REST port on every address.
   ss: [
+    'if [ "$*" = -Hlun ]; then for port in ${STUB_UDP_PORTS:-}; do echo "UNCONN 0      0            0.0.0.0:$port      0.0.0.0:*"; done; exit 0; fi',
     '[ "$*" = -Hltn ] || exit 1',
     'for port in ${STUB_SSH_PORTS-22}; do echo "LISTEN 0      128          0.0.0.0:$port      0.0.0.0:*"; done',
     'if [ -f "$STUB_DIR/cloudnet-up" ] && [ -z "${STUB_NO_REST:-}" ]; then',
@@ -768,6 +782,8 @@ const LOCAL_STUBS: Record<string, string[]> = {
   docker: [
     'd="$STUB_DIR/docker"',
     '[ -z "${STUB_NO_DOCKER:-}" ] || { echo "Cannot connect to the Docker daemon" >&2; exit 1; }',
+    // STUB_FAR_DOCKER: the owner's Docker context is of another machine, where no panel is.
+    'if [ -n "${STUB_FAR_DOCKER:-}" ]; then [ "${DOCKER_HOST:-}" = "unix://$STUB_DIR/root/run/docker.sock" ] && [ -z "${DOCKER_CONTEXT:-}" ] || d="$STUB_DIR/far"; fi',
     'case "$*" in',
     "  info) exit 0 ;;",
     '  "info -f "*) echo "$STUB_DIR/root/var/lib/docker"; exit 0 ;;',
@@ -796,12 +812,14 @@ const LOCAL_STUBS: Record<string, string[]> = {
     "    *Config.Env*) k=env ;;",
     "    *.Mounts*) k=binds ;;",
     '    *working_dir*) cat "$c/workdir" 2>/dev/null || echo; continue ;;',
+    '    *config_files*) cat "$c/composed" 2>/dev/null || echo "<no value>,<no value>"; continue ;;',
     '    *HostConfig.Memory*) cat "$c/memory" 2>/dev/null || echo 0; continue ;;',
     '    *Config.User*) cat "$c/user" 2>/dev/null || echo; continue ;;',
     "    *PortBindings*) k=ports ;;",
     "    *) exit 1 ;;",
     "  esac",
-    '  if [ "$k" = ports ]; then sed "s|$| /${c##*/}|" "$c/ports" 2>/dev/null || true; else cat "$c/$k" 2>/dev/null || true; fi',
+    // "<port>" or "<port>/udp" a line, as Docker names the port inside too.
+    '  if [ "$k" = ports ]; then sed "/[/]udp$/!s|^|25565/tcp |; s|^\\(.*\\)/udp$|19132/udp \\1|; s|$| /${c##*/}|" "$c/ports" 2>/dev/null || true; else cat "$c/$k" 2>/dev/null || true; fi',
     "done",
   ],
   // STUB_ROUTE_DEV, STUB_ROUTE6_DEV: what a default route leaves through; STUB_LINK: one more interface.
@@ -858,18 +876,29 @@ const LOCAL_STUBS: Record<string, string[]> = {
     'case "$*" in',
     '  --version) log "$@"; echo "systemd 255 (255.4-1ubuntu8)"; echo "+PAM +AUDIT ${STUB_BPF:--BPF_FRAMEWORK} +XKBCOMMON"; exit 0 ;;',
     '  "show -p MainPID --value "*) log "$@"; echo "${STUB_PID-4242}"; exit 0 ;;',
-    '  "show -p ControlGroup --value cloudnet.service") log "$@"; echo "/a.slice/cloudnet.service"; exit 0 ;;',
-    '  "try-reload-or-restart aethera-cloudnet-net.service") log "$@"; [ -z "${STUB_NO_NET:-}" ] || exit 1; exit 0 ;;',
+    '  "show -p ControlGroup --value cloudnet.service") log "$@"; echo "/a.slice/${STUB_SLICE-system-aethera.slice/}cloudnet.service"; exit 0 ;;',
+    '  "reload-or-restart aethera-cloudnet-net.service") log "$@"; [ -z "${STUB_NO_NET:-}" ] || exit 1; exit 0 ;;',
     '  "enable --now aethera-cloudnet-net.service") log "$@"; [ -z "${STUB_NO_NET:-}" ] || exit 1; exit 0 ;;',
+    '  "enable --now aethera-cloudnet-walls.timer") log "$@"; [ -z "${STUB_NO_TIMER:-}" ] || exit 1; exit 0 ;;',
     '  "enable --now cloudnet.service aethera-cloudnet-helper.socket")',
     // The kernel's limit, as systemd sets it from the unit.
-    '    m=$(sed -n "s/^MemoryMax=\\([0-9]*\\)M$/\\1/p" "$STUB_DIR/root/etc/systemd/system/cloudnet.service.d/50-aethera-local.conf")',
-    '    g="$STUB_DIR/root/sys/fs/cgroup/a.slice/cloudnet.service"; mkdir -p "$g"',
+    '    m=$(sed -n "s/^MemoryMax=\\([0-9]*\\)M$/\\1/p" "$STUB_DIR/root/etc/systemd/system/system-aethera.slice")',
+    '    g="$STUB_DIR/root/sys/fs/cgroup/a.slice/system-aethera.slice"; mkdir -p "$g"; echo max > "$STUB_DIR/root/sys/fs/cgroup/a.slice/memory.max"',
     '    if [ -n "${STUB_NO_LIMIT:-}" ]; then echo max; else echo $((m * 1048576)); fi > "$g/memory.max" ;;',
     "esac",
     'exec "$STUB_DIR/kit/systemctl-of-any" "$@"',
   ],
 };
+/** nft, with the rules the kernel has in $STUB_DIR/kernel; STUB_NFT_FAIL: it takes no file. */
+const NFT = `#!/bin/sh
+echo "nft $*" >> "$STUB_DIR/calls.log"
+case "$*" in
+  "-f "*) [ -z "\${STUB_NFT_FAIL:-}" ] || { echo "Error: syntax error" >&2; exit 1; }; cp "$2" "$STUB_DIR/kernel" ;;
+  "-t list table inet aethera_cloudnet") cat "$STUB_DIR/kernel" ;;
+  "delete table inet aethera_cloudnet") rm -f "$STUB_DIR/kernel" ;;
+  *) exit 1 ;;
+esac
+`;
 /** Stubs a test puts on PATH with `with`. */
 const OPTIONAL = ["docker", "ufw"];
 
@@ -1161,15 +1190,17 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
     with?: string[];
     without?: string[];
     cloudnet?: CloudnetInstall | null;
+    /** The address the script is from; PANEL unless it says another. */
+    panelUrl?: string;
   }
-  const scriptFor = (cloudnet: CloudnetInstall | null) => rewrite(installScript({ panelUrl: PANEL, runnerImage: IMAGE, cloudnet }));
+  const scriptFor = (cloudnet: CloudnetInstall | null, panelUrl = PANEL) => rewrite(installScript({ panelUrl, runnerImage: IMAGE, cloudnet }));
 
   /** Runs the script as `curl ... | sudo sh -s -- <args>` does on a machine nobody watches: no terminal, umask 077. */
   function run(args: string[], env: Record<string, string> = {}, o: RunOptions = {}) {
     fresh(o.with ?? [], o.without ?? []);
     const inner = [sh, "-c", 'umask 077 && exec sh -s -- "$@"', "sh", ...args];
     const res = spawnSync(setsid || sh, setsid ? inner : inner.slice(1), {
-      input: scriptFor(o.cloudnet === undefined ? CLOUDNET : o.cloudnet),
+      input: scriptFor(o.cloudnet === undefined ? CLOUDNET : o.cloudnet, o.panelUrl),
       env: { PATH: bin, STUB_DIR: dir, TMPDIR: sys("tmp"), ...env } as unknown as NodeJS.ProcessEnv,
       timeout: 20_000,
     });
@@ -1438,6 +1469,8 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       env?: string[];
       binds?: string[];
       workdir?: string;
+      /** Its compose file and its env file. */
+      composed?: [string, string];
       memory?: number;
       user?: string;
       ports?: string[];
@@ -1455,6 +1488,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       if (say.env) put("env", lines(say.env));
       if (say.binds) put("binds", lines(say.binds));
       if (say.workdir) put("workdir", `${say.workdir}\n`);
+      if (say.composed) put("composed", `${say.composed.join(",")}\n`);
       if (say.memory !== undefined) put("memory", `${say.memory}\n`);
       if (say.user) put("user", `${say.user}\n`);
       if (say.ports) put("ports", lines(say.ports));
@@ -1487,7 +1521,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       }
       writeFileSync(sys("sys/fs/cgroup/cgroup.controllers"), "cpuset cpu io memory hugetlb pids\n");
       writeFileSync(sys("run/docker.sock"), "");
-      writeFileSync(sys("usr/sbin/nft"), '#!/bin/sh\necho "nft $*" >> "$STUB_DIR/calls.log"\n', { mode: 0o755 });
+      writeFileSync(sys("usr/sbin/nft"), NFT, { mode: 0o755 });
       memory(16384);
       panel();
       container("aethera-mongo", { image: "mongo:7", memory: GIB / 2, ports: ["27017"] });
@@ -1504,6 +1538,12 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
     }
     const install = (args: string[] = [], env: Record<string, string> = {}) => run(local(...args), { ...ROOM, ...env }, DOCKER);
     const config = () => parseCloudnetConfig(JSON.parse(readFileSync(sys("etc/aethera-runner/cloudnet.json"), "utf-8")));
+    /** The lines of a unit's part, and of what a service gets on top here. */
+    const section = (unit: string, name: string) => read(`etc/systemd/system/${unit}`).split(`[${name}]\n`)[1].split("\n\n")[0].trimEnd().split("\n");
+    const dropin = (unit: string) => read(`etc/systemd/system/${unit}.d/50-aethera-local.conf`).split("\n");
+    /** The lines of a chain of the rules. */
+    const chain = (name: string) =>
+      read("etc/aethera-runner/cloudnet.nft").split(`  chain ${name} {\n`)[1].split("\n  }\n")[0].split("\n").map((line) => line.trim());
     /** The bridges the rules name. */
     const defined = () => read("etc/aethera-runner/bridges.nft").split("\n").filter((line) => line.startsWith("define "));
 
@@ -1549,7 +1589,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       });
 
       it.each<[string, () => void, Record<string, string>, string]>([
-        ["without Docker", () => {}, { STUB_NO_DOCKER: "1" }, "no Docker answers here, in which the panel runs"],
+        ["without Docker", () => {}, { STUB_NO_DOCKER: "1" }, "/run/docker.sock), in which the panel runs"],
         ["with no panel in Docker", () => rmSync(path.join(dir, "docker", "aethera-app"), { recursive: true }), {}, "the panel is not here. On any other machine leave --force-local out."],
         ["with the panel stopped", () => panel({ running: false }), {}, "The panel on this machine does not run. Start it first"],
         ["with another panel", () => panel({ env: ["APP_PUBLIC_URL=https://panel.example.org"] }), {}, `is not the one this command is from (${PANEL})`],
@@ -1629,6 +1669,16 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         refusedHere(local(), {}, "Port 44955 is taken by the container aethera-mc-demo-one.");
         container("aethera-mc-demo-one", { ports: ["2812"] });
         refusedHere(local(), {}, "Port 2812 is taken by the container aethera-mc-demo-one.");
+      });
+
+      it("a port of the services' that is taken over udp, but none of CloudNet's other ports", () => {
+        refusedHere(local(), { STUB_UDP_PORTS: "68 45000" }, "Port 45000 (udp) is taken by a program that listens on it.");
+        container("aethera-mc-demo-one", { server: true, running: false, memory: GIB, ports: ["44960/udp"] });
+        refusedHere(local(), {}, "Port 44960 (udp) is taken by the container aethera-mc-demo-one.");
+        container("aethera-mc-demo-one", { ports: ["2812/udp", "44950/udp"] });
+        const res = install();
+        expect(res.status, res.out).toBe(0);
+        expect(res.out).not.toContain("is taken by");
       });
 
       it("too little memory, with the numbers", () => {
@@ -1732,21 +1782,19 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       expect(read("etc/systemd/system/cloudnet.service")).toBe(cloudnetUnit("/usr/lib/jvm/temurin-25-jre-amd64/bin/java", "172.17.0.1"));
       expect(read("etc/systemd/system/aethera-runner.service")).toBe(runnerUnit(""));
       expect(read("etc/systemd/system/aethera-cloudnet-helper@.service")).toBe(HELPER_SERVICE);
-      expect(read("etc/systemd/system/cloudnet.service.d/50-aethera-local.conf")).toBe(`# Aethera: CloudNet next to the panel, with a limit on its memory and fewer
-# rights. When memory runs out, CloudNet's services end before the panel.
+      expect(section("system-aethera.slice", "Slice")).toEqual(["MemoryAccounting=yes", "MemoryMax=7680M", "MemorySwapMax=0", "CPUWeight=50", "IOWeight=50"]);
+      expect(read("etc/systemd/system/cloudnet.service.d/50-aethera-local.conf")).toBe(`# Aethera: CloudNet next to the panel, in the slice with the limit, and with
+# fewer rights. When memory runs out, its services end before the panel.
+# Written again by the install script's --role cloudnet --update: what you
+# change yourself goes into a drop-in of another name.
 [Unit]
 After=docker.service aethera-cloudnet-net.service
 Requires=aethera-cloudnet-net.service
 
 [Service]
-Restart=always
-MemoryAccounting=yes
-MemoryMax=7680M
-MemorySwapMax=0
-OOMPolicy=continue
+Slice=system-aethera.slice
+ExecStartPre=+/usr/sbin/nft -f /etc/aethera-runner/cloudnet.nft
 OOMScoreAdjust=500
-CPUWeight=50
-IOWeight=50
 TasksMax=4096
 UMask=0077
 KeyringMode=private
@@ -1760,50 +1808,109 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
       expect(read("etc/systemd/system/aethera-cloudnet-helper@.service.d/50-aethera-local.conf")).toContain(
         "\nReadOnlyPaths=-/etc/ufw\n",
       );
+      // Every service the install wrote has its walls, whichever it is: but for
+      // the two that load the rules, each one by its name.
+      const services = readdirSync(sys("etc/systemd/system")).filter((name) => name.endsWith(".service"));
+      expect(services.sort()).toEqual([
+        "aethera-cloudnet-files@.service",
+        "aethera-cloudnet-helper@.service",
+        "aethera-cloudnet-net.service",
+        "aethera-cloudnet-update.service",
+        "aethera-cloudnet-walls.service",
+        "aethera-runner.service",
+        "aethera-wireguard.service",
+        "cloudnet.service",
+      ]);
       const hidden =
         "InaccessiblePaths=-/srv/aethera -/srv/backup -/srv/data -/srv/node-data -/var/lib/containerd -/var/lib/docker -/var/run/docker.sock -/run/docker.sock -/run/docker -/run/containerd";
-      for (const [unit, more] of [["cloudnet.service", " -/run/dbus"], ["aethera-runner.service", " -/run/dbus"], ["aethera-cloudnet-helper@.service", ""]]) {
-        expect(read(`etc/systemd/system/${unit}.d/60-aethera-local-paths.conf`).trimEnd().split("\n").at(-1), unit).toBe(`${hidden}${more}`);
+      // Root's own may ask systemd; what runs as one of the two users may not.
+      const users = ["cloudnet.service", "aethera-runner.service", "aethera-cloudnet-files@.service"];
+      for (const unit of services.filter((name) => !/-(net|walls)\.service$/.test(name))) {
+        expect(read(`etc/systemd/system/${unit}.d/60-aethera-local-paths.conf`).trimEnd().split("\n").at(-1), unit).toBe(
+          `${hidden}${users.includes(unit) ? " -/run/dbus" : ""}`,
+        );
+        // None of the two users sees another process of the machine's.
+        expect(dropin(unit).includes("ProtectProc=invisible"), unit).toBe(users.includes(unit));
+      }
+      // One limit for all that works for CloudNet.
+      for (const unit of ["cloudnet.service", "aethera-cloudnet-files@.service", "aethera-cloudnet-update.service"]) {
+        expect(dropin(unit), unit).toContain("Slice=system-aethera.slice");
+      }
+      // Neither CloudNet, nor the runner, nor another node of the network without the rules.
+      for (const unit of ["cloudnet.service", "aethera-runner.service", "aethera-wireguard.service"]) {
+        expect(dropin(unit), unit).toContain("Requires=aethera-cloudnet-net.service");
+        expect(dropin(unit).some((line) => /^After=.*aethera-cloudnet-net\.service$/.test(line)), unit).toBe(true);
       }
 
-      // What CloudNet's user may reach on the machine, loaded before CloudNet runs.
-      const rules = read("etc/aethera-runner/cloudnet.nft").split("\n").map((line) => line.trim());
-      expect(rules).toContain("meta skuid 894 jump cloudnet");
-      expect(rules.slice(rules.indexOf("chain cloudnet {") + 1, rules.indexOf("ip daddr 169.254.0.0/16 reject") + 1)).toEqual([
+      // What each of the two users may reach on the machine, loaded before CloudNet runs.
+      expect(chain("out").slice(1)).toEqual(["meta skuid 894 jump cloudnet", "meta skuid 895 jump runner"]);
+      const bridges = ["oifname $docker_bridges reject", 'oifname "br-*" reject'];
+      const cloud = ["ip daddr { 169.254.0.0/16, 100.100.100.200, 168.63.129.16 } reject", "ip6 daddr { fe80::/10, fd00:ec2::254 } reject"];
+      expect(chain("cloudnet")).toEqual([
         "ct direction reply tcp sport { 1410, 2812, 44950, 44955-45954 } accept",
         "ct direction reply udp sport { 44955-45954 } accept",
         "ct direction reply drop",
         "ct state established,related accept",
         "meta l4proto { tcp, udp } ct original proto-dst 53 accept",
+        'include "/etc/aethera-runner/own.[n]ft"',
         "ct status dnat reject",
         'oifname "lo" tcp dport { 1410, 2812, 44950, 44955-45954 } accept',
         'oifname "lo" udp dport { 44955-45954 } accept',
         'oifname "lo" reject',
-        "oifname $docker_bridges reject",
-        'oifname "br-*" reject',
-        "ip daddr 169.254.0.0/16 reject",
+        // Of the other side of WireGuard: the nodes of its network, from its own address.
+        'oifname "aethera0" ip daddr . ip saddr @cluster_peers meta l4proto tcp accept',
+        'oifname "aethera0" reject',
+        ...bridges,
+        ...cloud,
       ]);
-      // At the bridge's address: the proxy for the router's network alone, the
-      // services for the machine alone; no neighbour, no other container.
-      expect(rules.slice(rules.indexOf("chain in {"), -2)).toEqual([
-        "chain in {",
+      // The runner: name service, CloudNet's REST API and the panel's port. It listens on nothing.
+      expect(chain("runner")).toEqual([
+        "ct direction reply drop",
+        "ct state established,related accept",
+        "meta l4proto { tcp, udp } ct original proto-dst 53 accept",
+        "ct status dnat meta l4proto tcp ct original proto-dst 443 accept",
+        "ct status dnat reject",
+        'oifname "lo" tcp dport { 2812, 443 } accept',
+        'oifname "lo" reject',
+        'oifname "aethera0" reject',
+        ...bridges,
+        ...cloud,
+      ]);
+      // CloudNet's ports, at every address of the machine over IPv4 and IPv6:
+      // the proxy's for the router's network, all others for the machine alone.
+      expect(chain("in")).toEqual([
         "type filter hook input priority filter; policy accept;",
         // The machine's own connections to its containers have ports of this range too.
         "ct state established,related accept",
-        'ip daddr 172.17.0.1 iifname != "lo" tcp dport { 44955-45954 } drop',
-        'ip daddr 172.17.0.1 iifname != "lo" udp dport { 44955-45954 } drop',
-        'ip daddr 172.17.0.1 iifname != "lo" iifname != $router_bridges tcp dport 44950 drop',
-        "}",
+        'iifname "lo" accept',
+        'iifname "aethera0" ip saddr . ip daddr @cluster_peers tcp dport { 1410, 44955-45954 } accept',
+        'iifname "aethera0" drop',
+        "udp dport @cluster_port ip saddr @cluster_from4 accept",
+        "udp dport @cluster_port ip6 saddr @cluster_from6 accept",
+        "udp dport @cluster_port drop",
+        "iifname $router_bridges tcp dport 44950 accept",
+        "tcp dport { 1410, 2812, 44950, 44955-45954 } drop",
+        "udp dport { 44955-45954 } drop",
       ]);
+      // No container gets to another node, and no other node to a container.
+      expect(chain("forward").slice(1)).toEqual(['iifname "aethera0" drop', 'oifname "aethera0" drop']);
+      const rules = read("etc/aethera-runner/cloudnet.nft").split("\n").map((line) => line.trim());
       // Every interface is named there: no pattern lets one in.
       expect(rules.filter((line) => line.includes("iifname") && line.includes("*"))).toEqual([]);
       expect(rules).toContain('include "/etc/aethera-runner/bridges.nft"');
+      // Who the other nodes are is root's helper's to say, after the table is there.
+      expect(rules.filter(Boolean).at(-1)).toBe('include "/var/lib/aethera/cloudnet-helper/firewall/cluster.[n]ft"');
       expect(mode(sys("etc/aethera-runner/bridges.nft"))).toBe(0o644);
       expect(defined()).toEqual(['define router_bridges = { "br-aethera-rt" }', 'define docker_bridges = { "br-0123456789ab", "docker0" }']);
       const loaded = lines.indexOf("systemctl enable --now aethera-cloudnet-net.service");
       expect(loaded).toBeGreaterThan(0);
-      expect(loaded).toBeLessThan(lines.findIndex((line) => line.startsWith("systemctl enable --now cloudnet.service")));
+      const started = lines.findIndex((line) => line.startsWith("systemctl enable --now cloudnet.service"));
+      expect(loaded).toBeLessThan(started);
       expect(read("etc/systemd/system/aethera-cloudnet-net.service")).toContain("\nExecStart=/usr/sbin/nft -f /etc/aethera-runner/cloudnet.nft\n");
+      // And looked after.
+      expect(lines.indexOf("systemctl enable --now aethera-cloudnet-walls.timer")).toBeGreaterThan(loaded);
+      expect(section("aethera-cloudnet-walls.timer", "Timer")).toEqual(["OnActiveSec=30", "OnUnitActiveSec=30", "AccuracySec=5"]);
+      expect(section("aethera-cloudnet-walls.service", "Service")).toContain("ExecStart=/bin/sh /etc/aethera-runner/walls.sh");
 
       expect(config()).toMatchObject({
         proxyPort: 44950,
@@ -1840,6 +1947,99 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
       }
     });
 
+    it("says so when WireGuard's port is another program's, as a VPN of the owner's", () => {
+      const res = install([], { STUB_UDP_PORTS: "51820" });
+      expect(res.status, res.out).toBe(0);
+      expect(res.out).toContain("Port 51820 (udp) is taken by a program that listens on it. The node runs all the same, but cannot be connected with other nodes");
+    });
+
+    it("asks the Docker of this machine, whatever context its owner uses", () => {
+      const env = { STUB_FAR_DOCKER: "1", DOCKER_HOST: "ssh://root@other.example.com", DOCKER_CONTEXT: "other" };
+      const res = install([], env);
+      expect(res.status, res.out).toBe(0);
+      expect(run(["--role", "cloudnet", "--update"], env, DOCKER).out).toContain("CloudNet is kept out of: ");
+    });
+
+    it("keeps CloudNet out of an env and a compose file that are elsewhere, and leaves it what every program needs", () => {
+      mkdirSync(sys("etc/secrets"), { recursive: true });
+      writeFileSync(sys("etc/secrets/panel.env"), "MONGO_PASS=x");
+      writeFileSync(sys("srv/stack.yml"), "services: {}");
+      panel({
+        binds: ["/var/run/docker.sock", sys("srv/data"), "/etc/hosts", "/etc/resolv.conf", "/etc/ssl/certs", "/etc/ssl/certs/ca-certificates.crt", "/usr/share/zoneinfo/Europe/Berlin", "/usr/local/share/ca-certificates"],
+        composed: [`${sys("srv/aethera")}/docker-compose.yml,${sys("srv/stack.yml")}`, sys("etc/secrets/panel.env")],
+      });
+      const res = install();
+      expect(res.status, res.out).toBe(0);
+      expect(readFileSync(sys("etc/aethera-runner/protected"), "utf-8").split("\n").filter(Boolean)).toEqual(
+        ["etc/secrets/panel.env", "srv/aethera", "srv/data", "srv/stack.yml", "var/lib/containerd", "var/lib/docker"].map(sys).sort(),
+      );
+      expect(res.calls).toContain(`setfacl -n -m u:cloudnet:---,u:aethera-runner:--- ${sys("etc/secrets/panel.env")}\n`);
+      expect(res.calls).not.toMatch(/^setfacl .*(hosts|resolv|\/ssl|zoneinfo|ca-certificates)/m);
+    });
+
+    it("takes no number a container's server runs as, also one that is stopped", () => {
+      container("aethera-mc-demo-one", { server: true, running: false, memory: GIB, env: ["RCON_PASSWORD=very-secret", "UID=899", "GID=898", "PUID=897"] });
+      const res = install();
+      expect(res.status, res.out).toBe(0);
+      expect(res.calls).toContain("useradd --system --user-group --uid 896 ");
+      expect(res.calls).toContain("useradd --system --user-group --uid 895 ");
+      expect(`${res.out}${res.calls}${argvLog()}`).not.toContain("very-secret");
+    });
+
+    it.each([
+      ["https://panel.example.com:8443", 8443],
+      ["http://192.0.2.10:3000", 3000],
+      ["http://panel.lan", 80],
+    ])("lets the runner reach a panel at %s by its port alone", (panelUrl, port) => {
+      panel({ env: [`APP_PUBLIC_URL=${panelUrl}`] });
+      const res = run(local(), ROOM, { ...DOCKER, panelUrl });
+      expect(res.status, res.out).toBe(0);
+      expect(chain("runner")).toContain(`ct status dnat meta l4proto tcp ct original proto-dst ${port} accept`);
+      expect(chain("runner")).toContain(`oifname "lo" tcp dport { 2812, ${port} } accept`);
+    });
+
+    describe("what looks after the rules", () => {
+      const walls = (env: Record<string, string> = {}) =>
+        spawnSync(sh, [sys("etc/aethera-runner/walls.sh")], { env: { PATH: process.env.PATH, STUB_DIR: dir, ...env } as unknown as NodeJS.ProcessEnv });
+      const kernel = () => path.join(dir, "kernel");
+      const said = () => JSON.parse(readFileSync(sys("var/lib/aethera/cloudnet-helper/walls.json"), "utf-8")) as { ok: boolean; at: number; lostAt: number | null };
+      const want = () => readFileSync(sys("etc/aethera-runner/cloudnet.nft"), "utf-8");
+
+      it("loads them again when another program took them away or changed them, and notes when that was", () => {
+        expect(install().status).toBe(0);
+        writeFileSync(kernel(), want());
+        expect(walls().status).toBe(0);
+        expect(said()).toEqual({ ok: true, at: expect.any(Number), lostAt: null });
+        // The runner, another user, reads it.
+        expect(mode(sys("var/lib/aethera/cloudnet-helper/walls.json"))).toBe(0o644);
+
+        // nft flush ruleset
+        rmSync(kernel());
+        const lost = walls();
+        expect(lost.status).toBe(0);
+        expect(lost.stderr.toString()).toContain("<4>The rules that keep CloudNet away from the panel were gone or changed.");
+        expect(readFileSync(kernel(), "utf-8")).toBe(want());
+        const { lostAt } = said();
+        expect(Math.abs(Date.now() / 1000 - lostAt!)).toBeLessThan(60);
+
+        // Found whole the next time: when they were gone is still known.
+        const again = walls();
+        expect(again.stderr.toString()).toBe("");
+        expect(said().lostAt).toBe(lostAt);
+
+        // One chain flushed, the table still there.
+        writeFileSync(kernel(), want().replace(/ {2}chain cloudnet \{[^}]*\}/, "  chain cloudnet {}"));
+        expect(walls().stderr.toString()).toContain("gone or changed");
+        expect(readFileSync(kernel(), "utf-8")).toBe(want());
+      });
+
+      it("says when they cannot be loaded", () => {
+        expect(install().status).toBe(0);
+        expect(walls({ STUB_NFT_FAIL: "1" }).status).toBe(1);
+        expect(said()).toEqual({ ok: false, at: expect.any(Number), lostAt: null });
+      });
+    });
+
     it("takes --memory over the worked-out limit, with a warning, and another range", () => {
       const res = install(["--memory", "9000", "--service-ports", "50000-50999"]);
       expect(res.status, res.out).toBe(0);
@@ -1858,7 +2058,7 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
       expect(res.out).not.toContain("set hostAddress public");
       // A proxy that is given the name all the same is open to nobody.
       expect(read("etc/systemd/system/cloudnet.service")).toBe(cloudnetUnit("/usr/lib/jvm/temurin-25-jre-amd64/bin/java", "127.0.0.1"));
-      expect(read("etc/aethera-runner/cloudnet.nft")).not.toContain("chain in {");
+      expect(chain("in").slice(-2)).toEqual(["tcp dport { 1410, 2812, 44950, 44955-45954 } drop", "udp dport { 44955-45954 } drop"]);
       expect(config().local?.proxyAddress).toBeNull();
     });
 
@@ -1932,6 +2132,8 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
       ["Docker's socket is open to everyone", 3, { STUB_OPEN: "* */run/docker.sock" }, "run/docker.sock"],
       ["no ACL, and the folder is open", 3, { STUB_NO_ACL: "1", STUB_OPEN: "cloudnet */srv/backup" }, "Take the rights of others away from it"],
       ["nothing can be tried as the user", 3, { STUB_NO_RUNUSER: "1" }, "could not be tried"],
+      ["nothing looks after the rules", 7, { STUB_NO_TIMER: "1" }, "What looks after the rules that keep CloudNet away from the panel did not start"],
+      ["CloudNet is not in the slice", 7, { STUB_SLICE: "" }, "CloudNet runs without its memory limit (the kernel says nothing, not 8192 MB)"],
       ["the rules are not loaded", 7, { STUB_NO_NET: "1" }, "The rules that keep CloudNet away from the panel were not loaded"],
       ["CloudNet does not come up", 7, { STUB_CLOUDNET_DEAD: "1", CN_WAIT_SCALE: "300" }, "CloudNet's REST API did not come up"],
       ["the limit did not land", 7, { STUB_NO_LIMIT: "1" }, "CloudNet runs without its memory limit (the kernel says max, not 8192 MB)"],
@@ -1973,6 +2175,7 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
 
     describe("afterwards", () => {
       const UPDATE = ["--role", "cloudnet", "--update"];
+      const SERVICES = ["cloudnet.service", "aethera-runner.service", "aethera-cloudnet-helper@.service", "aethera-cloudnet-files@.service", "aethera-cloudnet-update.service", "aethera-wireguard.service"];
 
       it("a servers runner of this machine is still updated and removed here, but none is installed", () => {
         mkdirSync(sys("etc/aethera-runner"));
@@ -1994,22 +2197,55 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
         expect(res.status, res.out).toBe(0);
         expect(res.out).toContain("nothing to update");
         expect(res.calls).toContain(`setfacl -n -m u:cloudnet:---,u:aethera-runner:--- ${sys("srv/more")}\n`);
-        for (const name of ["cloudnet.service", "aethera-runner.service", "aethera-cloudnet-helper@.service"]) {
+        for (const name of SERVICES) {
           expect(read(`etc/systemd/system/${name}.d/60-aethera-local-paths.conf`)).toContain("-/srv/aethera -/srv/backup -/srv/data -/srv/more ");
         }
         expect(read("etc/systemd/system/cloudnet.service.d/50-aethera-local.conf")).toBe(unit);
         expect(res.calls).not.toMatch(/^systemctl (restart|stop|start) cloudnet/m);
       });
 
+      it("an update writes every wall again as this panel has it, and keeps what is the owner's", () => {
+        expect(install(["--memory", "4096", "--proxy-port", "44000", "--service-ports", "46000-47000"]).status).toBe(0);
+        const ours = [
+          ...["bridges.nft", "cloudnet.nft", "walls.sh"].map((name) => `etc/aethera-runner/${name}`),
+          ...["system-aethera.slice", "aethera-cloudnet-net.service", "aethera-cloudnet-walls.service", "aethera-cloudnet-walls.timer"].map((name) => `etc/systemd/system/${name}`),
+          ...SERVICES.flatMap((name) => ["50-aethera-local.conf", "60-aethera-local-paths.conf"].map((file) => `etc/systemd/system/${name}.d/${file}`)),
+        ];
+        const before = ours.map(read);
+        for (const file of ours) writeFileSync(sys(file), "# as an older panel wrote it\n");
+        writeFileSync(sys("etc/aethera-runner/own.nft"), "ip daddr 127.0.0.1 tcp dport 3306 accept\n");
+        writeFileSync(sys("etc/systemd/system/cloudnet.service.d/90-mine.conf"), "[Service]\nTasksMax=2048\n");
+        const res = run(UPDATE, {}, DOCKER);
+        expect(res.status, res.out).toBe(0);
+        expect(ours.map(read)).toEqual(before);
+        expect(read("etc/aethera-runner/own.nft")).toBe("ip daddr 127.0.0.1 tcp dport 3306 accept\n");
+        expect(read("etc/systemd/system/cloudnet.service.d/90-mine.conf")).toBe("[Service]\nTasksMax=2048\n");
+        // Also where the panel is gone, or Docker does not answer: what Docker would say stays.
+        const bridges = read("etc/aethera-runner/bridges.nft");
+        for (const file of ours.filter((name) => !name.endsWith("bridges.nft"))) writeFileSync(sys(file), "# old\n");
+        const without = run(UPDATE, { STUB_NO_DOCKER: "1" }, DOCKER);
+        expect(without.status, without.out).toBe(0);
+        expect(ours.map(read)).toEqual(before);
+        expect(read("etc/aethera-runner/bridges.nft")).toBe(bridges);
+      });
+
+      it("an update puts the walls up before the new runner starts, which may need them", () => {
+        expect(install().status).toBe(0);
+        writeFileSync(sys("usr/local/bin/aethera-runner"), "#!/bin/sh\nexit 0\n");
+        const res = run(UPDATE, {}, DOCKER);
+        expect(res.status, res.out).toBe(0);
+        const lines = res.calls.split("\n");
+        const loaded = lines.indexOf("systemctl reload-or-restart aethera-cloudnet-net.service");
+        expect(loaded).toBeGreaterThan(0);
+        expect(loaded).toBeLessThan(lines.indexOf("systemctl start aethera-runner.service"));
+      });
+
       it("an update names the bridges Docker has by then, and loads the rules again without a stop of CloudNet", () => {
         expect(install().status).toBe(0);
-        const rules = read("etc/aethera-runner/cloudnet.nft");
         const res = run(UPDATE, { STUB_BRIDGES: `${BRIDGES}\\n${"b".repeat(64)} mybridge` }, DOCKER);
         expect(res.status, res.out).toBe(0);
         expect(defined()[1]).toBe('define docker_bridges = { "br-0123456789ab", "docker0", "mybridge" }');
-        // Lines of the owner's may be in the other file.
-        expect(read("etc/aethera-runner/cloudnet.nft")).toBe(rules);
-        expect(res.calls).toContain("systemctl try-reload-or-restart aethera-cloudnet-net.service\n");
+        expect(res.calls).toContain("systemctl reload-or-restart aethera-cloudnet-net.service\n");
         expect(res.calls).not.toMatch(/^systemctl (restart|stop|start) /m);
       });
 
@@ -2053,7 +2289,7 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
         ])("%s takes CloudNet off and leaves Docker, the firewall and the panel's folders", (_what, change, env) => {
           mkdirSync(state());
           writeFileSync(path.join(state(), "active"), "");
-          writeFileSync(path.join(state(), "rules"), "ufw allow 22/tcp\nufw allow 25565/tcp comment 'aethera-port'\n");
+          writeFileSync(path.join(state(), "rules"), "ufw allow 22/tcp\nufw allow 2222/tcp comment 'aethera-ssh'\n");
           expect(run(local(), ROOM, ufw).status).toBe(0);
           expect(readFileSync(path.join(state(), "rules"), "utf-8")).toContain("comment 'aethera-cloudnet'");
           writeFileSync(sys("opt/cloudnet/world.dat"), "a world");
@@ -2068,7 +2304,7 @@ Environment=CLOUDNET_CONFIG_MAXMEMORY=5184
           expect(lines.filter((line) => line.startsWith("ufw ") && !/^ufw (status|show)/.test(line))).toEqual([
             "ufw delete allow in on br-aethera-rt proto tcp to 172.17.0.1 port 44950",
           ]);
-          expect(readFileSync(path.join(state(), "rules"), "utf-8")).toBe("ufw allow 22/tcp\nufw allow 25565/tcp comment 'aethera-port'\n");
+          expect(readFileSync(path.join(state(), "rules"), "utf-8")).toBe("ufw allow 22/tcp\nufw allow 2222/tcp comment 'aethera-ssh'\n");
           expect(existsSync(path.join(state(), "active"))).toBe(true);
 
           // The folders get their rights back while the users are there to name.

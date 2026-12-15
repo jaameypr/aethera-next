@@ -28,16 +28,21 @@ import { BASE_PACKAGES } from "./cloudnet-pins";
  *   every folder of the panel's, by an ACL and in their units. Both are tried,
  *   as the users themselves, and the install stops when one lets them in.
  * - nftables keeps CloudNet's user from everything that listens on the machine
- *   but CloudNet's own ports.
- * - A limit on its memory, and first to end when the machine runs out.
+ *   but CloudNet's own ports, the runner's from all but the REST API and the
+ *   panel, and everybody else from CloudNet's ports. The rules are loaded with
+ *   each start of CloudNet, and again every half minute (walls.sh).
+ * - Another node of its network reaches CloudNet's ports and nothing else, and
+ *   no container of the panel's reaches another node.
+ * - One limit on the memory of all its work, and first to end when the machine
+ *   runs out.
  *
  * What it never touches: Docker but for the volume of its proof, the panel and
  * its containers, and the firewall's on, off and defaults. It adds one rule to
  * a ufw that is on (cl_firewall).
  *
  * The steps of the install are the same; a failure undoes them (cn_undo), and
- * with them what is made here (cl_undo). An update looks the folders up again
- * (cl_refresh).
+ * with them what is made here (cl_undo). An update writes all of it again and
+ * looks the folders up once more (cl_refresh).
  */
 
 /** What the install needs of apt here: no ufw, since the firewall is its owner's. */
@@ -77,6 +82,20 @@ CL_MAX_MB=
 CL_HEAP_MB=
 CL_PROVEN=
 cl_unchanged="Nothing was changed."
+# Every service of the node's. Each gets its walls by name (cl_units): one that
+# is missing here would see all the panel has.
+CL_SERVICES="cloudnet.service aethera-runner.service aethera-cloudnet-helper@.service aethera-cloudnet-files@.service aethera-cloudnet-update.service aethera-wireguard.service"
+# The slice all of CloudNet's work is in, with one limit on its memory. In
+# system.slice, by its name, so its weight counts against every container's.
+CL_SLICE=system-aethera.slice
+
+# Docker is asked at this machine's own socket: a context or a DOCKER_HOST of
+# the owner's may lead to another machine, and its panel is not the one here.
+cl_docker_here() {
+  DOCKER_HOST=unix://$DOCKER_SOCKET
+  export DOCKER_HOST
+  unset DOCKER_CONTEXT DOCKER_TLS DOCKER_TLS_VERIFY DOCKER_CERT_PATH
+}
 
 # The origin of the http(s) address $1 as a browser has it: lower case, no
 # path, no port that is the scheme's own.
@@ -114,7 +133,7 @@ cl_find_panel() {
 # must not turn off the checks a machine of CloudNet's own gets.
 cl_panel() {
   command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1 ||
-    fail "--force-local is for the machine the panel runs on, and no Docker answers here, in which the panel runs. On any other machine leave --force-local out."
+    fail "--force-local is for the machine the panel runs on, and no Docker answers here (at $DOCKER_SOCKET), in which the panel runs. On any other machine leave --force-local out."
   if cl_find_panel; then return 0; fi
   case "$cl_seen" in
     stopped) fail "The panel on this machine does not run. Start it first: the node enrolls with it." ;;
@@ -162,15 +181,25 @@ cl_link_names() {
     fail "The bridge $cl_odd of a Docker network has more in its name than letters, digits and . _ -, so no rule can name it. Give that network another name for its bridge, then run this again. $cl_unchanged"
 }
 
+# The files the panel was composed from that are not in its compose folder $1:
+# its .env may be anywhere (--env-file), and so may a compose file.
+cl_compose_files() {
+  docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}},{{index .Config.Labels "com.docker.compose.project.environment_file"}}' "$CL_PANEL" |
+    tr ',' '\\n' | while IFS= read -r cl_file; do
+    case "$cl_file" in "$1"/*) ;; /*) printf '%s\\n' "$cl_file" ;; esac
+  done
+}
+
 # What CloudNet is kept out of: each folder the panel, its database or a
-# servers node's runner has from the machine, the panel's compose folder, and
-# Docker's own, a line each, as they really are.
+# servers node's runner has from the machine, what the panel was composed
+# from, and Docker's own, a line each, as they really are.
 cl_path_list() {
   {
     cl_binds='{{range .Mounts}}{{if eq .Type "bind"}}{{println .Source}}{{end}}{{end}}'
+    # The compose folder: the panel's .env is in it.
     docker inspect -f "$cl_binds" "$CL_PANEL" &&
-      # The compose folder: the panel's .env is in it.
-      docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$CL_PANEL" &&
+      cl_composed=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$CL_PANEL") &&
+      printf '%s\\n' "$cl_composed" && cl_compose_files "$cl_composed" &&
       docker info -f '{{.DockerRootDir}}' || printf 'failed\\n'
     for cl_id in aethera-mongo "$RUNNER_NAME"; do
       docker inspect "$cl_id" >/dev/null || continue
@@ -181,8 +210,11 @@ cl_path_list() {
     case "$cl_path" in
       "" | "<no value>" | */docker.sock) continue ;;
       failed) fail "Docker does not say which folders the panel uses, so nothing can keep CloudNet out of them. $cl_unchanged" ;;
-      # The machine's own, the same in every container: no data of the panel's.
+      # The machine's own, the same in every container, and open to everyone:
+      # no data of the panel's, and CloudNet needs them itself.
       /etc/localtime | /etc/timezone | /proc | /proc/* | /sys | /sys/* | /dev | /dev/*) continue ;;
+      /etc/hosts | /etc/hostname | /etc/resolv.conf | /etc/nsswitch.conf | /etc/passwd | /etc/group | /usr/share/zoneinfo | /usr/share/zoneinfo/*) continue ;;
+      /etc/ssl | /etc/ssl/certs | /etc/ssl/certs/* | /etc/ca-certificates | /etc/ca-certificates/* | /usr/share/ca-certificates | /usr/share/ca-certificates/* | /usr/local/share/ca-certificates | /usr/local/share/ca-certificates/*) continue ;;
     esac
     cl_real=$(readlink -f "$cl_path") || cl_real=$cl_path
     printf '%s\\n' "$cl_real" | grep -Eq '^(/[A-Za-z0-9._@+-]+)+$' ||
@@ -247,15 +279,44 @@ cl_service_ports() {
   fi
 }
 
-# Each port of the machine that is taken: a program that listens over tcp
-# now, or a container, running or not, that has it. "<port> <who>" a line.
+# Each port of the machine that is taken: one a program has now, or one of a
+# container, running or not. "<port inside>/<tcp or udp> <port> <who>" a line.
 cl_ports_taken() {
-  ss -Hltn | awk '{ n = split($4, at, ":"); print at[n], "a program that listens on it" }' || return 1
+  for cl_proto in tcp udp; do
+    if [ "$cl_proto" = tcp ]; then cl_open=$(ss -Hltn) || return 1; else cl_open=$(ss -Hlun) || return 1; fi
+    printf '%s\\n' "$cl_open" | awk -v proto="$cl_proto" 'NF { n = split($4, at, ":"); print "0/" proto, at[n], "a program that listens on it" }'
+  done
   cl_ids=$(docker ps -aq) || return 1
   [ -n "$cl_ids" ] || return 0
   # The ids are Docker's, one word each.
-  docker inspect -f '{{$name := .Name}}{{range .HostConfig.PortBindings}}{{range .}}{{println .HostPort $name}}{{end}}{{end}}{{range .NetworkSettings.Ports}}{{range .}}{{println .HostPort $name}}{{end}}{{end}}' $cl_ids |
+  docker inspect -f '{{$name := .Name}}{{range $port, $at := .HostConfig.PortBindings}}{{range $at}}{{println $port .HostPort $name}}{{end}}{{end}}{{range $port, $at := .NetworkSettings.Ports}}{{range $at}}{{println $port .HostPort $name}}{{end}}{{end}}' $cl_ids |
     sed 's| /| the container |'
+}
+
+# The first of cl_ports_taken's lines (stdin) about a port of CloudNet's, in
+# words. With $1, only WireGuard's port is looked for.
+cl_port_hit() {
+  awk -v only="$1" -v from="$CL_FROM" -v to="$CL_TO" -v one="$PROXY_PORT" -v two="$CN_NODE_PORT" -v three="$CN_REST_PORT" -v vpn="$CN_WIREGUARD_PORT" '
+    function has(port) { return low <= port && high >= port }
+    {
+      udp = $1 ~ /\\/udp$/
+      # A container may have a range of ports.
+      n = split($2, at, "-")
+      low = at[1] + 0
+      high = (n > 1 ? at[2] : at[1]) + 0
+      if (low == 0) next
+      hit = 0
+      if (only) { if (udp && has(vpn)) hit = vpn }
+      else if (low <= to && high >= from) hit = low > from ? low : from
+      else if (udp) next
+      else if (has(one)) hit = one
+      else if (has(two)) hit = two
+      else if (has(three)) hit = three
+      if (hit == 0) next
+      sub(/^[^ ]+ [^ ]+ /, "")
+      print hit (udp ? " (udp)" : "") " is taken by " $0
+      exit
+    }'
 }
 
 # CloudNet's ports are free: a server of the panel's keeps its port, also
@@ -263,25 +324,13 @@ cl_ports_taken() {
 cl_ports() {
   command -v ss >/dev/null 2>&1 || fail "ss is not here (apt-get install iproute2): the install cannot tell which ports are free."
   cl_taken=$(cl_ports_taken) || fail "The machine or Docker does not say which ports are taken. Nothing was changed."
-  cl_hit=$(printf '%s\\n' "$cl_taken" | awk -v from="$CL_FROM" -v to="$CL_TO" -v one="$PROXY_PORT" -v two="$CN_NODE_PORT" -v three="$CN_REST_PORT" '
-    {
-      # A container may have a range of ports.
-      n = split($1, at, "-")
-      low = at[1] + 0
-      high = (n > 1 ? at[2] : at[1]) + 0
-      if (low == 0) next
-      hit = 0
-      if (low <= to && high >= from) hit = low > from ? low : from
-      else if (low <= one && high >= one) hit = one
-      else if (low <= two && high >= two) hit = two
-      else if (low <= three && high >= three) hit = three
-      if (hit == 0) next
-      sub(/^[^ ]+ /, "")
-      print hit " is taken by " $0
-      exit
-    }')
+  cl_hit=$(printf '%s\\n' "$cl_taken" | cl_port_hit "")
   [ -z "$cl_hit" ] ||
     fail "Port $cl_hit. CloudNet needs $PROXY_PORT for its proxy, $CL_FROM to $CL_TO for its services, and $CN_NODE_PORT and $CN_REST_PORT. Your servers keep their ports: move the services with --service-ports <from>-<to>, or the proxy with --proxy-port. Nothing was changed."
+  # A VPN of the owner's. A node that is alone in its network has no use for it.
+  cl_hit=$(printf '%s\\n' "$cl_taken" | cl_port_hit 1)
+  [ -z "$cl_hit" ] ||
+    say "Port $cl_hit. The node runs all the same, but cannot be connected with other nodes of its network, which takes this port."
 }
 
 # The memory limit of the container $1 in MB; $2 where it sets none, 0 where there is no such container.
@@ -325,7 +374,12 @@ cl_memory() {
     CL_MAX_MB=$cl_best
     say "$cl_sum"
   fi
-  # CloudNet itself and its services' memory beside their heaps stay below the limit too.
+  cl_heap
+}
+
+# What the services' heaps may add up to: CloudNet itself and its services'
+# memory beside their heaps stay below the limit too.
+cl_heap() {
   CL_HEAP_MB=$(((CL_MAX_MB - 768) * 3 / 4))
 }
 
@@ -343,7 +397,7 @@ cl_machine() {
 
 # A uid from 899 down to 700 that nothing on the machine has, also as a gid:
 # no user or group, no process (a container's count too) and no container's
-# own user. Containers have no uids of their own here: one with CloudNet's
+# own user, also of one that is stopped. Containers have no uids of their own here: one with CloudNet's
 # would be open to it, and 999, which useradd takes first, is MongoDB's.
 cl_free_uid() {
   cl_had=$(
@@ -352,7 +406,11 @@ cl_free_uid() {
       getent group | cut -d: -f3
       stat -c '%u %g' "$PROC_DIR"/[0-9]* 2>/dev/null | tr ' ' '\\n'
       cl_ids=$(docker ps -aq)
-      [ -z "$cl_ids" ] || docker inspect -f '{{.Config.User}}' $cl_ids | tr ':' '\\n'
+      if [ -n "$cl_ids" ]; then
+        docker inspect -f '{{.Config.User}}' $cl_ids | tr ':' '\\n'
+        # What an image is told to run its server as. The rest of the environment, secrets too, goes nowhere.
+        docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' $cl_ids | sed -n 's/^P\\{0,1\\}[UG]ID=\\([0-9]*\\)$/\\1/p'
+      fi
     } | sort -u
   )
   cl_uid=899
@@ -444,19 +502,17 @@ cl_dropin() {
   cn_unit "$1.d/$2"
 }
 
-# The folders no service of the node's sees, in a drop-in of its own: an
-# update writes it again. "-": one that is not there is no error.
+# The folders no service of the node's sees, in a drop-in of its own. "-": one
+# that is not there is no error.
 cl_unit_paths() {
   cl_hidden=$(printf '%s\\n' "$CL_PATHS" | sed 's/^/-/' | tr '\\n' ' ')
-  for cl_unit_name in cloudnet.service aethera-runner.service "$UNIT_DIR/"aethera-cloudnet-*.service; do
-    cl_unit_name=\${cl_unit_name##*/}
+  for cl_service in $CL_SERVICES; do
     # systemctl, which root's services run, may need the bus.
-    case "$cl_unit_name" in
-      aethera-cloudnet-net.service) continue ;;
-      aethera-cloudnet-*) cl_bus= ;;
-      *) cl_bus=" -/run/dbus" ;;
+    case "$cl_service" in
+      cloudnet.service | aethera-runner.service | aethera-cloudnet-files@.service) cl_bus=" -/run/dbus" ;;
+      *) cl_bus= ;;
     esac
-    cl_dropin "$cl_unit_name" 60-aethera-local-paths.conf <<AETHERA_UNIT
+    cl_dropin "$cl_service" 60-aethera-local-paths.conf <<AETHERA_UNIT
 # Aethera: what the panel on this machine has, hidden from CloudNet.
 # Written again by the install script's --role cloudnet --update.
 [Service]
@@ -465,63 +521,131 @@ AETHERA_UNIT
   done
 }
 
-# What processes of CloudNet's user may reach on this machine: CloudNet's own
-# ports and name service, and nothing else; the internet as on any machine.
-# The panel, its database, every container and the servers' RCON are out of
-# reach. A connection to a port of its own that is none of CloudNet's gets no
-# answer either, which holds where systemd cannot limit its ports.
-# The address of Docker's bridge, where a proxy listens for the panel's
-# router, is the machine's: a neighbour on its network can send for it here,
-# and so can every container. Only the router's network is let in to the
-# proxy's port there, and only the machine itself to the services' ports.
-# Answers to the machine's own connections come to any port.
+# The port the panel is reached at: the one of the address this script is from.
+cl_panel_port() {
+  cl_at=$(cl_origin "$PANEL_URL")
+  cl_port=$(printf '%s\\n' "$cl_at" | sed -n 's|^https\\{0,1\\}://.*:\\([0-9]\\{1,5\\}\\)$|\\1|p')
+  case "$cl_at" in
+    https://*) echo "\${cl_port:-443}" ;;
+    *) echo "\${cl_port:-80}" ;;
+  esac
+}
+
+# The rules. What processes of CloudNet's user may reach on this machine:
+# CloudNet's own ports and name service, and nothing else; the internet as on
+# any machine. The panel, its database, every container and the servers' RCON
+# are out of reach. A connection to a port of its own that is none of
+# CloudNet's gets no answer either, which holds where systemd cannot limit its
+# ports. The runner holds the panel's key and reads what CloudNet's plugins
+# write, so it gets no more than its work takes: CloudNet's REST API and the
+# panel.
+#
+# CloudNet's ports are for this machine alone, at each of its addresses: the
+# proxy's for the network of the panel's router too. An address of Docker's
+# bridge is the machine's, and a neighbour on its network can send for it.
+#
+# Another node of the network comes in over WireGuard ($CN_INTERFACE), and
+# gets CloudNet's node port and its services' at this node's address there.
+# No more of the machine, no container, and no container gets to it. Who it
+# is, root's helper writes into sets (host/cloudnet/helper/local-firewall.ts).
 cl_nft() {
-  cl_number=$(id -u cloudnet) || fail "$CN_FAILED"
-  cl_in=
-  [ -z "$CL_BRIDGE" ] || cl_in="
-  chain in {
-    type filter hook input priority filter; policy accept;
-    ct state established,related accept
-    ip daddr $CL_BRIDGE iifname != \\"lo\\" tcp dport { $CL_FROM-$CL_TO } drop
-    ip daddr $CL_BRIDGE iifname != \\"lo\\" udp dport { $CL_FROM-$CL_TO } drop
-    ip daddr $CL_BRIDGE iifname != \\"lo\\" iifname != \\$router_bridges tcp dport $PROXY_PORT drop
-  }"
-  cl_nft_links
-  cat > "$CN_ETC/cloudnet.nft" <<AETHERA_NFT && chmod 0644 "$CN_ETC/cloudnet.nft" || fail "$CN_FAILED"
-# Aethera: keeps CloudNet (uid $cl_number) away from what else runs on this
-# machine. Loaded by aethera-cloudnet-net.service. For a plugin that needs a
-# port of this machine, add a line before the rejects, such as
+  cl_number=$(id -u cloudnet) && cl_runner=$(id -u aethera-runner) || fail "$CN_FAILED"
+  cl_panel_at=$(cl_panel_port)
+  cl_nodes="$CN_NODE_PORT, $CL_FROM-$CL_TO"
+  cl_own="$CN_NODE_PORT, $CN_REST_PORT, $PROXY_PORT, $CL_FROM-$CL_TO"
+  # What a cloud tells each machine of itself, its keys too, at any of these.
+  cl_cloud4="169.254.0.0/16, 100.100.100.200, 168.63.129.16"
+  cl_cloud6="fe80::/10, fd00:ec2::254"
+  if [ ! -e "$CN_ETC/own.nft" ]; then
+    cat > "$CN_ETC/own.nft" <<AETHERA_NFT && chmod 0644 "$CN_ETC/own.nft" || fail "$CN_FAILED"
+# Yours: what else on this machine CloudNet's plugins may reach. A line each,
+# such as
 #   ip daddr 127.0.0.1 tcp dport 3306 accept
-# and run: systemctl reload aethera-cloudnet-net
+# then run: systemctl reload aethera-cloudnet-net
+AETHERA_NFT
+  fi
+  cat > "$CN_ETC/cloudnet.nft" <<AETHERA_NFT && chmod 0644 "$CN_ETC/cloudnet.nft" || fail "$CN_FAILED"
+# Aethera: keeps CloudNet (uid $cl_number), its runner (uid $cl_runner) and the other nodes
+# of its network away from what else runs on this machine. Loaded by
+# aethera-cloudnet-net.service, again at each start of CloudNet, and every half
+# minute (aethera-cloudnet-walls.timer). Written again by the install script's
+# --role cloudnet --update: lines of your own go into own.nft.
 include "$CN_ETC/bridges.nft"
 table inet aethera_cloudnet
 delete table inet aethera_cloudnet
 table inet aethera_cloudnet {
+  set cluster_port { type inet_service; }
+  set cluster_from4 { type ipv4_addr; }
+  set cluster_from6 { type ipv6_addr; }
+  set cluster_peers { type ipv4_addr . ipv4_addr; }
+  chain in {
+    type filter hook input priority filter; policy accept;
+    ct state established,related accept
+    iifname "lo" accept
+    iifname "$CN_INTERFACE" ip saddr . ip daddr @cluster_peers tcp dport { $cl_nodes } accept
+    iifname "$CN_INTERFACE" drop
+    udp dport @cluster_port ip saddr @cluster_from4 accept
+    udp dport @cluster_port ip6 saddr @cluster_from6 accept
+    udp dport @cluster_port drop
+    iifname \\$router_bridges tcp dport $PROXY_PORT accept
+    tcp dport { $cl_own } drop
+    udp dport { $CL_FROM-$CL_TO } drop
+  }
+  chain forward {
+    type filter hook forward priority filter; policy accept;
+    iifname "$CN_INTERFACE" drop
+    oifname "$CN_INTERFACE" drop
+  }
   chain out {
     type filter hook output priority filter; policy accept;
     meta skuid $cl_number jump cloudnet
+    meta skuid $cl_runner jump runner
   }
   chain cloudnet {
-    ct direction reply tcp sport { $CN_NODE_PORT, $CN_REST_PORT, $PROXY_PORT, $CL_FROM-$CL_TO } accept
+    ct direction reply tcp sport { $cl_own } accept
     ct direction reply udp sport { $CL_FROM-$CL_TO } accept
     ct direction reply drop
     ct state established,related accept
     meta l4proto { tcp, udp } ct original proto-dst 53 accept
+    include "$CN_ETC/own.[n]ft"
     ct status dnat reject
-    oifname "lo" tcp dport { $CN_NODE_PORT, $CN_REST_PORT, $PROXY_PORT, $CL_FROM-$CL_TO } accept
+    oifname "lo" tcp dport { $cl_own } accept
     oifname "lo" udp dport { $CL_FROM-$CL_TO } accept
     oifname "lo" reject
+    oifname "$CN_INTERFACE" ip daddr . ip saddr @cluster_peers meta l4proto tcp accept
+    oifname "$CN_INTERFACE" reject
     oifname \\$docker_bridges reject
     oifname "br-*" reject
-    ip daddr 169.254.0.0/16 reject
-  }$cl_in
+    ip daddr { $cl_cloud4 } reject
+    ip6 daddr { $cl_cloud6 } reject
+  }
+  chain runner {
+    ct direction reply drop
+    ct state established,related accept
+    meta l4proto { tcp, udp } ct original proto-dst 53 accept
+    ct status dnat meta l4proto tcp ct original proto-dst $cl_panel_at accept
+    ct status dnat reject
+    oifname "lo" tcp dport { $CN_REST_PORT, $cl_panel_at } accept
+    oifname "lo" reject
+    oifname "$CN_INTERFACE" reject
+    oifname \\$docker_bridges reject
+    oifname "br-*" reject
+    ip daddr { $cl_cloud4 } reject
+    ip6 daddr { $cl_cloud6 } reject
+  }
 }
+include "$CN_HELPER_STATE/firewall/cluster.[n]ft"
 AETHERA_NFT
+}
+
+# What loads the rules, and what loads them again: another program of the
+# machine's can take every rule away (nft flush ruleset) and say nothing.
+cl_nft_units() {
   cn_unit aethera-cloudnet-net.service <<AETHERA_UNIT
 [Unit]
 Description=Keeps CloudNet away from the panel on this machine (Aethera)
 After=docker.service ufw.service
-Before=cloudnet.service
+Before=cloudnet.service aethera-runner.service aethera-wireguard.service
 
 [Service]
 Type=oneshot
@@ -532,6 +656,65 @@ ExecStop=-$CL_NFT_BIN delete table inet aethera_cloudnet
 
 [Install]
 WantedBy=multi-user.target
+AETHERA_UNIT
+  cat > "$CN_ETC/walls.sh" <<AETHERA_WALLS && chmod 0755 "$CN_ETC/walls.sh" || fail "$CN_FAILED"
+#!/bin/sh
+# Aethera: loads the rules that keep CloudNet away from the panel again, in one
+# step, and notes for the node's page whether they were still there. "<4>" is
+# a warning in the journal.
+state=$CN_HELPER_STATE/walls.json
+rules() { $CL_NFT_BIN -t list table inet aethera_cloudnet 2>/dev/null; }
+now=\\$(date +%s)
+lost=\\$(sed -n 's/.*"lostAt":\\([0-9][0-9]*\\).*/\\1/p' "\\$state" 2>/dev/null)
+before=\\$(rules)
+ok=false
+if $CL_NFT_BIN -f $CN_ETC/cloudnet.nft; then
+  ok=true
+  if [ "\\$before" != "\\$(rules)" ]; then
+    lost=\\$now
+    echo "<4>The rules that keep CloudNet away from the panel were gone or changed. They are loaded again." >&2
+  fi
+fi
+umask 022
+printf '{"ok":%s,"at":%s,"lostAt":%s}\\n' "\\$ok" "\\$now" "\\\${lost:-null}" > "\\$state.new" && mv -f "\\$state.new" "\\$state"
+[ "\\$ok" = true ]
+AETHERA_WALLS
+  # LogLevelMax: not two lines in the journal for each run.
+  cn_unit aethera-cloudnet-walls.service <<AETHERA_UNIT
+[Unit]
+Description=Loads the rules around CloudNet again (Aethera)
+After=aethera-cloudnet-net.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh $CN_ETC/walls.sh
+TimeoutStartSec=20
+SyslogLevel=warning
+LogLevelMax=notice
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=$CN_HELPER_STATE
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+RestrictNamespaces=yes
+CapabilityBoundingSet=CAP_NET_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+AETHERA_UNIT
+  cn_unit aethera-cloudnet-walls.timer <<AETHERA_UNIT
+[Unit]
+Description=Looks after the rules around CloudNet every half minute (Aethera)
+
+[Timer]
+OnActiveSec=30
+OnUnitActiveSec=30
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target
 AETHERA_UNIT
 }
 
@@ -552,10 +735,12 @@ cl_quoted() {
 }
 
 # What the units get on the panel's machine, on top of what they have
-# everywhere: drop-ins, so that the units are the same on every node.
-# No MemoryHigh: without swap to free, one greedy service would hold all of
-# CloudNet at that brake, where the kernel ends nobody. Restart=always: when
-# the kernel ends CloudNet's own process, its launcher says all went well.
+# everywhere: drop-ins, so that the units are the same on every node. An
+# update writes all of it again.
+# All of CloudNet's work is in one slice with one limit: its services, what
+# works on their files and backups, and its own update. No MemoryHigh: without
+# swap to free, one greedy service would hold all of CloudNet at that brake,
+# where the kernel ends nobody.
 cl_units() {
   cl_deny=
   if systemctl --version 2>/dev/null | grep -q '+BPF_FRAMEWORK'; then
@@ -564,22 +749,34 @@ $(cl_bind_deny)"
   else
     say "This systemd cannot limit the ports a service opens. A service of CloudNet's on another port gets no connection; the node's page names such a port."
   fi
+  cn_unit "$CL_SLICE" <<AETHERA_UNIT
+# Aethera: all of CloudNet's work next to the panel, with one limit on its
+# memory. Written again by the install script's --role cloudnet --update.
+[Unit]
+Description=CloudNet next to the panel (Aethera)
+
+[Slice]
+MemoryAccounting=yes
+MemoryMax=\${CL_MAX_MB}M
+MemorySwapMax=0
+CPUWeight=50
+IOWeight=50
+AETHERA_UNIT
+  cl_head="# Written again by the install script's --role cloudnet --update: what you
+# change yourself goes into a drop-in of another name."
+  # The rules are loaded at each start, as root ("+"): without them it does not run.
   cl_dropin cloudnet.service 50-aethera-local.conf <<AETHERA_UNIT
-# Aethera: CloudNet next to the panel, with a limit on its memory and fewer
-# rights. When memory runs out, CloudNet's services end before the panel.
+# Aethera: CloudNet next to the panel, in the slice with the limit, and with
+# fewer rights. When memory runs out, its services end before the panel.
+$cl_head
 [Unit]
 After=docker.service aethera-cloudnet-net.service
 Requires=aethera-cloudnet-net.service
 
 [Service]
-Restart=always
-MemoryAccounting=yes
-MemoryMax=\${CL_MAX_MB}M
-MemorySwapMax=0
-OOMPolicy=continue
+Slice=$CL_SLICE
+ExecStartPre=+$CL_NFT_BIN -f $CN_ETC/cloudnet.nft
 OOMScoreAdjust=500
-CPUWeight=50
-IOWeight=50
 TasksMax=4096
 UMask=0077
 KeyringMode=private
@@ -589,28 +786,68 @@ SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM$cl_deny
 Environment=CLOUDNET_CONFIG_MAXMEMORY=$CL_HEAP_MB
 AETHERA_UNIT
+  cl_dropin aethera-runner.service 50-aethera-local.conf <<AETHERA_UNIT
+# Aethera: the runner sees no other process of the machine's, and does not run
+# without the rules that keep it away from the panel's database.
+$cl_head
+[Unit]
+After=aethera-cloudnet-net.service
+Requires=aethera-cloudnet-net.service
+
+[Service]
+ProtectProc=invisible
+AETHERA_UNIT
+  # As CloudNet's user, on files its plugins write.
+  cl_dropin aethera-cloudnet-files@.service 50-aethera-local.conf <<AETHERA_UNIT
+# Aethera: work on CloudNet's files counts as CloudNet's, and sees no more.
+$cl_head
+[Service]
+Slice=$CL_SLICE
+OOMScoreAdjust=500
+ProtectProc=invisible
+AETHERA_UNIT
+  cl_dropin aethera-cloudnet-update.service 50-aethera-local.conf <<AETHERA_UNIT
+# Aethera: an update of CloudNet counts as CloudNet's work.
+$cl_head
+[Service]
+Slice=$CL_SLICE
+AETHERA_UNIT
   # The firewall is the owner's: the helper cannot write its rules.
   cl_dropin aethera-cloudnet-helper@.service 50-aethera-local.conf <<AETHERA_UNIT
 # Aethera: on the panel's machine no port is opened from the panel.
+$cl_head
 [Service]
 ReadOnlyPaths=-$UFW_DIR
 AETHERA_UNIT
+  cl_dropin aethera-wireguard.service 50-aethera-local.conf <<AETHERA_UNIT
+# Aethera: no other node gets in here without the rules for it.
+$cl_head
+[Unit]
+After=aethera-cloudnet-net.service
+Requires=aethera-cloudnet-net.service
+AETHERA_UNIT
   cl_unit_paths
+  # An update where Docker does not answer keeps the names there are.
+  [ -z "$CL_DOCKER_LINKS" ] || cl_nft_links
   cl_nft
+  cl_nft_units
 }
 
-# The rules are loaded before CloudNet runs.
+# The rules are loaded before CloudNet runs, and looked after from then on.
 cl_net_on() {
   systemctl enable --now aethera-cloudnet-net.service >/dev/null 2>&1 ||
     fail "The rules that keep CloudNet away from the panel were not loaded (journalctl -u aethera-cloudnet-net). $CN_FAILED"
+  systemctl enable --now aethera-cloudnet-walls.timer >/dev/null 2>&1 ||
+    fail "What looks after the rules that keep CloudNet away from the panel did not start (systemctl status aethera-cloudnet-walls.timer). $CN_FAILED"
 }
 
 # CloudNet runs: its limit is the kernel's, not only its unit's, and its
 # service sees nothing of the panel's.
 cl_confined() {
-  # systemd says where the unit's group is: in its slice, below a container's where systemd runs in one.
+  # systemd says where the unit's group is, below a container's where systemd runs in one.
   cl_group=$(systemctl show -p ControlGroup --value cloudnet.service 2>/dev/null) || cl_group=
-  cl_limit=$(cat "$CL_CGROUP$cl_group/memory.max" 2>/dev/null) || cl_limit=
+  cl_limit=
+  case "$cl_group" in */"$CL_SLICE"/*) cl_limit=$(cat "$CL_CGROUP\${cl_group%/*}/memory.max" 2>/dev/null) || cl_limit= ;; esac
   [ "$cl_limit" = $((CL_MAX_MB * 1048576)) ] ||
     fail "CloudNet runs without its memory limit (the kernel says \${cl_limit:-nothing}, not $CL_MAX_MB MB). $CN_FAILED"
   cl_isolated_unit cloudnet.service
@@ -694,13 +931,18 @@ cl_undo() {
     CL_PATHS=$(grep -E '^(/[A-Za-z0-9._@+-]+)+$' "$CN_ETC/protected")
     cl_open
   fi
+  # The timer first: it would load the rules again.
+  systemctl disable --now aethera-cloudnet-walls.timer >/dev/null 2>&1
+  systemctl stop aethera-cloudnet-walls.service >/dev/null 2>&1
   systemctl disable --now aethera-cloudnet-net.service >/dev/null 2>&1
   [ ! -x "$CL_NFT_BIN" ] || "$CL_NFT_BIN" delete table inet aethera_cloudnet >/dev/null 2>&1
-  rm -f "$UNIT_DIR/aethera-cloudnet-net.service"
-  for cl_dir in "$UNIT_DIR/cloudnet.service.d" "$UNIT_DIR/aethera-runner.service.d" "$UNIT_DIR/"aethera-cloudnet-*.service.d; do
-    rm -f "$cl_dir/50-aethera-local.conf" "$cl_dir/60-aethera-local-paths.conf"
-    rmdir "$cl_dir" 2>/dev/null
+  rm -f "$UNIT_DIR/aethera-cloudnet-net.service" "$UNIT_DIR/aethera-cloudnet-walls.service" "$UNIT_DIR/aethera-cloudnet-walls.timer"
+  for cl_service in $CL_SERVICES; do
+    rm -f "$UNIT_DIR/$cl_service.d/50-aethera-local.conf" "$UNIT_DIR/$cl_service.d/60-aethera-local-paths.conf"
+    rmdir "$UNIT_DIR/$cl_service.d" 2>/dev/null
   done
+  systemctl stop "$CL_SLICE" >/dev/null 2>&1
+  rm -f "$UNIT_DIR/$CL_SLICE"
   systemctl daemon-reload >/dev/null 2>&1
   return 0
 }
@@ -718,29 +960,52 @@ cl_update_check() {
   cl_links
 }
 
-# The update of such a node: the panel may use other folders by now, so they
-# are looked up again, shut to CloudNet's users and hidden from its services.
+# The number of the field $1 in the install's own record of this node.
+cl_number() {
+  tr -d ' \\t\\r\\n' < "$CN_ETC/cloudnet.json" | sed -n "s/.*\\"$1\\":\\([0-9][0-9]*\\).*/\\1/p"
+}
+
+# The update of such a node, before its runner is replaced: everything the
+# install wrote around CloudNet is written again, as this panel has it, with
+# what the install noted of the node. The panel may use other folders by now,
+# so they are looked up again, shut to CloudNet's users and hidden from its
+# services.
 cl_refresh() {
-  CN_FAILED="The runner is this panel's, but what keeps CloudNet away from the panel is not up to date."
-  if ! command -v docker >/dev/null 2>&1 || ! cl_find_panel; then
-    say "The panel does not run on this machine, so what CloudNet is kept out of stays as it is."
-    return 0
-  fi
+  cl_failed=$CN_FAILED
+  CN_FAILED="What keeps CloudNet away from the panel is not up to date, and the runner was not updated."
   CL_HERE=1
   cl_unchanged=$CN_FAILED
-  cl_paths
+  PROXY_PORT=$(cl_number proxyPort)
+  CL_MAX_MB=$(cl_number memoryMaxMb)
+  cl_range=$(tr -d ' \\t\\r\\n' < "$CN_ETC/cloudnet.json" | sed -n 's/.*"local":{"servicePorts":\\[\\([0-9]*\\),\\([0-9]*\\)\\].*/\\1 \\2/p')
+  CL_FROM=\${cl_range% *}
+  CL_TO=\${cl_range#* }
+  [ -n "$PROXY_PORT" ] && [ -n "$CL_MAX_MB" ] && [ -n "$CL_FROM" ] && [ -n "$CL_TO" ] ||
+    fail "$CN_ETC/cloudnet.json is not as the install wrote it. $CN_FAILED"
+  cl_heap
+  cl_there=
+  if command -v docker >/dev/null 2>&1 && cl_find_panel; then
+    cl_there=1
+    cl_paths
+    cl_link_names
+  else
+    say "The panel does not run on this machine, so the list of what CloudNet is kept out of stays as it is."
+    CL_PATHS=
+  fi
   cl_keep_paths
-  cl_shut
-  cl_unit_paths
+  [ -z "$cl_there" ] || cl_shut
+  cl_units
   systemctl daemon-reload || fail "$CN_FAILED"
-  cl_link_names
-  cl_nft_links
   # Not a restart, which would stop CloudNet.
-  systemctl try-reload-or-restart aethera-cloudnet-net.service >/dev/null 2>&1 ||
+  systemctl reload-or-restart aethera-cloudnet-net.service >/dev/null 2>&1 ||
     fail "The rules that keep CloudNet away from the panel were not loaded again (journalctl -u aethera-cloudnet-net). $CN_FAILED"
-  cl_isolated
-  say "CloudNet is kept out of: $(printf '%s' "$CL_PATHS" | tr '\\n' ' ')"
-  say "A folder that is new in this list is shut to CloudNet's users now, and hidden from CloudNet from its next start on."
+  cl_net_on
+  if [ -n "$cl_there" ]; then
+    cl_isolated
+    say "CloudNet is kept out of: $(printf '%s' "$CL_PATHS" | tr '\\n' ' ')"
+    say "A folder that is new in this list is shut to CloudNet's users now, and hidden from CloudNet from its next start on."
+  fi
+  CN_FAILED=$cl_failed
 }
 
 # What the owner has to know once it runs: how the panel's router gets to a proxy.
