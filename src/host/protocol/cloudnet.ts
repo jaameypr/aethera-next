@@ -115,7 +115,8 @@ export function consoleWords(command: string): string[] {
   return splitCommand(command).map((word) => word.normalize("NFKC").toUpperCase().toLowerCase());
 }
 
-function splitCommand(command: string): string[] {
+/** The words of a command as they were typed, split the same way. */
+export function splitCommand(command: string): string[] {
   return command
     .replace(/^[\s/]+/u, "")
     .split(/\s+/u)
@@ -156,27 +157,199 @@ export function isRestCommand(command: string): boolean {
 }
 
 /**
- * Why `command` is not one the node's console is given, or null: a text of 1
- * to CONSOLE_COMMAND_MAX characters, on one line and of visible characters
- * only (no control, format, private-use or unassigned one, no line or
- * paragraph separator), not blank, and none of the REST module. The text
- * says nothing of the command itself: it travels as a refusal and is logged.
+ * Why `command` is not one plain line, or null: a text of 1 to
+ * CONSOLE_COMMAND_MAX characters, on one line and of visible characters only
+ * (no control, format, private-use or unassigned one, no line or paragraph
+ * separator), not blank. The text says nothing of the command itself: it
+ * travels as a refusal and is logged.
  */
-export function consoleCommandProblem(command: unknown): string | null {
+function commandLineProblem(command: unknown): string | null {
   if (typeof command !== "string") return "The command is not a text";
   if (command.length < 1 || command.length > CONSOLE_COMMAND_MAX) {
     return `A command has 1 to ${CONSOLE_COMMAND_MAX} characters`;
   }
   if (/[\p{C}\p{Zl}\p{Zp}]/u.test(command)) return "A command is one line without control or invisible characters";
   if (command.trim() === "") return "The command is blank";
-  if (isRestCommand(command)) return "The commands of CloudNet's REST module are not taken from the panel";
   return null;
 }
+
+/** Why `command` is not one the node's console is given, or null: no plain line, or one of the REST module. */
+export function consoleCommandProblem(command: unknown): string | null {
+  const problem = commandLineProblem(command);
+  if (problem) return problem;
+  if (isRestCommand(command as string)) return "The commands of CloudNet's REST module are not taken from the panel";
+  return null;
+}
+
+/**
+ * Whether a line for a service's console is CloudNet's own command on a
+ * proxy (`cloudnet …`, or `cloud`): it runs a command of the node, as the
+ * node's console does, for whoever can type it there. The console of a
+ * service is for people who may not use the node's, so it does not take it,
+ * on a server neither. Defence in depth, not a boundary: a plugin may know
+ * other names for it.
+ */
+export function isCloudnetCommand(command: string): boolean {
+  const first = command.split(/\s+/u).map((word) => word.replace(/^["'/]+|["']+$/g, "")).find((word) => word !== "");
+  // `plugin:command` is the same command.
+  const name = first?.slice(first.lastIndexOf(":") + 1);
+  return name !== undefined && PROXY_COMMAND_WORDS.some((word) => isConsoleWord(name, word));
+}
+
+/**
+ * Why `command` is not one a service's console is given (#59), or null: no
+ * plain line, or CloudNet's own command. CloudNet writes it to the service's
+ * input as it is, where each line of it would run as a command.
+ */
+export function serviceCommandProblem(command: unknown): string | null {
+  const problem = commandLineProblem(command);
+  if (problem) return problem;
+  if (isCloudnetCommand(command as string)) return "CloudNet's own command is not taken in a service's console";
+  return null;
+}
+
+/** CloudNet's id of one run of a service (a UUID in lower case), as the paths below take it: never its name, which the next one may have. */
+export const SERVICE_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+/** A task's name, as CloudNet takes it. */
+export const TASK_NAME = /^[A-Za-z0-9._*-]{1,128}$/;
+/**
+ * What a service's lifecycle can be set to. Not `restart`, which module-rest
+ * has too: CloudNet answers it as done also for a service that it deletes
+ * when it stops, and which is gone then. The panel stops it, and starts it.
+ */
+export const SERVICE_TARGETS: readonly string[] = ["start", "stop"];
+
+/** The path of the service `id` (SERVICE_ID), or of one thing below it. */
+export function servicePath(id: string, what?: "logLines" | "lifecycle" | "command"): string {
+  if (typeof id !== "string" || !SERVICE_ID.test(id)) fail("Not the id of a service");
+  return `/api/v3/service/${id}${what ? `/${what}` : ""}`;
+}
+/** Where a service is made of a task. */
+export const CREATE_SERVICE_PATH = "/api/v3/service/create/taskName";
 
 /** The path of the command endpoint of the node `nodeId` (its uniqueId in the cluster). */
 export function consoleCommandPath(nodeId: string): string {
   if (typeof nodeId !== "string" || !CLOUDNET_NODE_ID.test(nodeId)) fail("Not the id of a CloudNet node");
   return `/api/v3/cluster/${nodeId}/command`;
+}
+
+/** The path that lets the node `nodeId` of the cluster start no new services, or start them again (#63). */
+export function drainPath(nodeId: string): string {
+  if (typeof nodeId !== "string" || !CLOUDNET_NODE_ID.test(nodeId)) fail("Not the id of a CloudNet node");
+  return `/api/v3/cluster/${nodeId}/drain`;
+}
+
+// ---------------------------------------------------------------------------
+// Players of the network (#62)
+// ---------------------------------------------------------------------------
+
+/** A player's id as the panel sends it: the UUID in lower case, with its hyphens. */
+export const PLAYER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+/** A CloudNet service's name, as the `target` of a send names it: one plain word, Task-1. */
+export const CLOUDNET_SERVICE_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
+/** Characters of a kick reason, at most. */
+export const KICK_REASON_MAX = 100;
+/** What CloudNet gets for a kick the user gave no reason for (its endpoint needs one). */
+export const KICK_REASON_DEFAULT = "You were removed from the network.";
+/**
+ * What a reason may not hold. CloudNet reads the text with Bungee's legacy
+ * and JSON forms: a section sign or an ampersand makes a colour or a style,
+ * a brace or bracket at the start a whole JSON component (click events
+ * included), angle brackets and a backslash are markup of other kinds, and a
+ * quote has no use in a plain line.
+ */
+const KICK_REASON_FORBIDDEN = /[\u00a7&<>{}\[\]\\"]/u;
+
+/**
+ * Why `reason` is not a kick reason, or null: a text of 1 to KICK_REASON_MAX
+ * characters on one line, of visible characters only, with no formatting
+ * (see KICK_REASON_FORBIDDEN) and not blank. Never a second command: a
+ * line break or any control character is refused.
+ */
+export function kickReasonProblem(reason: unknown): string | null {
+  if (typeof reason !== "string") return "The reason is not a text";
+  if (reason.length < 1 || reason.length > KICK_REASON_MAX) return `A reason has 1 to ${KICK_REASON_MAX} characters`;
+  if (/[\p{C}\p{Zl}\p{Zp}]/u.test(reason)) return "A reason is one line without control or invisible characters";
+  if (KICK_REASON_FORBIDDEN.test(reason)) return "A reason is plain text: no colour codes, markup or quotes";
+  if (reason.trim() === "") return "The reason is blank";
+  return null;
+}
+
+/** The path of a player's kick endpoint. */
+export function playerKickPath(playerId: string): string {
+  if (typeof playerId !== "string" || !PLAYER_ID.test(playerId)) fail("Not the id of a player");
+  return `/api/v3/player/online/${playerId}/kick`;
+}
+
+/** The path of the endpoint that sends a player to a service; the service is its query `target`. */
+export function playerSendPath(playerId: string): string {
+  if (typeof playerId !== "string" || !PLAYER_ID.test(playerId)) fail("Not the id of a player");
+  return `/api/v3/player/online/${playerId}/connectService`;
+}
+
+// ---------------------------------------------------------------------------
+// Templates (#60)
+// ---------------------------------------------------------------------------
+
+/**
+ * A template's storage, prefix and name: one plain path segment each, as the
+ * relay's paths have them. CloudNet checks none of them (it resolves
+ * `<storage>/<prefix>/<name>/<path>` as it is, so a `..` or an absolute path
+ * would leave the template); this form and templateFileProblem's are what
+ * keeps a call inside it, on the panel and again on the runner.
+ */
+const TEMPLATE_PART = /^[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}$/;
+/** Characters of a path inside a template: what a value of the relay's query may have. */
+export const TEMPLATE_FILE_PATH_MAX = QUERY_VALUE_MAX;
+/** Bytes of one name in it: what a Linux file system takes. */
+const FILE_NAME_MAX_BYTES = 255;
+
+export interface TemplateRef {
+  storage: string;
+  prefix: string;
+  name: string;
+}
+
+export function isTemplatePart(value: unknown): value is string {
+  return typeof value === "string" && TEMPLATE_PART.test(value);
+}
+
+/** The path of a template's endpoint: `rest` is "" for the template itself, or "file/info" and the like. */
+export function templatePath(t: TemplateRef, rest = ""): string {
+  if (!isTemplatePart(t.storage) || !isTemplatePart(t.prefix) || !isTemplatePart(t.name)) fail("Not a template");
+  return `/api/v3/template/${t.storage}/${t.prefix}/${t.name}${rest ? `/${rest}` : ""}`;
+}
+
+/**
+ * Why `path` does not name a file or folder inside a template, or null:
+ * names with `/` between them, none of them empty (so it is not absolute),
+ * `.` or `..`, and no backslash, control, format or line separator
+ * character.
+ */
+export function templateFileProblem(path: unknown): string | null {
+  if (typeof path !== "string") return "The path is not a text";
+  if (path.length < 1 || path.length > TEMPLATE_FILE_PATH_MAX) return `A path has 1 to ${TEMPLATE_FILE_PATH_MAX} characters`;
+  if (/[\p{C}\p{Zl}\p{Zp}]/u.test(path)) return "A path has no control or invisible characters";
+  if (path.includes("\\")) return "A path has no backslash";
+  for (const name of path.split("/")) {
+    if (name === "") return "A path is relative and has no empty part";
+    if (name === "." || name === "..") return "A path has no . or .. in it";
+    if (Buffer.byteLength(name) > FILE_NAME_MAX_BYTES) return `A name has at most ${FILE_NAME_MAX_BYTES} bytes`;
+  }
+  return null;
+}
+
+/** A file in a template, whole: the most that is sent to one. */
+export const TEMPLATE_UPLOAD_MAX_BYTES = 1024 * 1024 * 1024;
+/** A file of a template, or a template as a zip: the most that is fetched. */
+export const TEMPLATE_DOWNLOAD_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+/** The list of all files of a template, as CloudNet's JSON: about 70 000 of them. */
+export const TEMPLATE_LIST_MAX_BYTES = 16 * 1024 * 1024;
+
+const TEMPLATE = "\\/api\\/v3\\/template\\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}\\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}\\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}";
+/** The endpoint `rest` of any template, and nothing below it. */
+function ofTemplate(rest = ""): RegExp {
+  return new RegExp(`^${TEMPLATE}${rest ? `\\/${rest.replaceAll("/", "\\/")}` : ""}$`);
 }
 
 // ---------------------------------------------------------------------------
@@ -206,6 +379,55 @@ const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
  *                                         hold no credentials, at any level
  *   POST /api/v3/cluster/<node>/command   one line for the node's console
  *                                         (#57)
+ *   PATCH /api/v3/cluster/<node>/drain    no new services on that node of the
+ *                                         cluster, or again (`draining`, a
+ *                                         query of true or false; no body)
+ *                                         (#63)
+ *   GET  /api/v3/cluster                  the cluster's nodes (#58), connected
+ *                                         or not, draining or not (#63)
+ *   GET  /api/v3/service                  the cluster's services (#58)
+ *   GET  /api/v3/task                     the tasks (#58)
+ *   GET  /api/v3/player/online            the players online, 25 at most
+ *                                         (#58)
+ *   POST /api/v3/player/online/<uuid>/kick
+ *                                         kicks one online player (#62); the
+ *                                         player is a UUID in checked form
+ *   POST /api/v3/player/online/<uuid>/connectService
+ *                                         sends one online player to a
+ *                                         service, named by the query
+ *                                         `target` (#62)
+ *   GET  /api/v3/service/<id>             one service (#59)
+ *   GET  /api/v3/service/<id>/logLines    the last lines of its console (#59)
+ *   PATCH /api/v3/service/<id>/lifecycle  starts or stops it, and nothing
+ *                                         else (#59)
+ *   POST /api/v3/service/<id>/command     one line for its console (#59)
+ *   POST /api/v3/service/create/taskName  makes and starts the next service
+ *                                         of a task (#59): CloudNet forgets
+ *                                         a static service when the node
+ *                                         restarts, and this is how it
+ *                                         comes back
+ *   GET  /api/v3/templateStorage          the names of the template storages
+ *   GET  /api/v3/templateStorage/<storage>/templates
+ *                                         the templates of one
+ *   POST <template>/create                an empty template (#60); <template>
+ *                                         is /api/v3/template/<storage>/
+ *                                         <prefix>/<name>
+ *   DELETE <template>                     the template with all it holds
+ *   GET  <template>/exists                whether it is there
+ *   POST <template>/directory/create      an empty folder in it
+ *   GET  <template>/file/exists           whether a file or folder is there
+ *   DELETE <template>/file                one file (CloudNet removes no folder)
+ *
+ * The answers of the four of #58, and of those of #59 that name a service,
+ * hold more than the panel's pages need:
+ * passwords in environment variables and Java options, players' addresses.
+ * module-rest has no narrower ones, so the runner takes that out before they
+ * leave the node (leftOutOf).
+ *
+ * What a template holds is code the node runs: changing it is
+ * network.templates. Its files themselves go as bytes, by orders of their
+ * own (BULK_PATHS). The template pairs take no body, and only the query
+ * QUERY_RULES names, so no path in one leaves its template.
  *
  * The command pair has a rule for its body (BODY_RULES), which parseRestCall
  * applies on both sides: exactly `{"command": <text>}`, and the text one
@@ -213,6 +435,11 @@ const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
  * plain command of the REST module by itself, whatever the panel sends:
  * defence in depth, not a boundary, as this console is code execution as
  * `cloudnet` (isRestCommand says what it does not see).
+ *
+ * The three pairs of #59 that change something have their rules there too,
+ * for their query as well: the lifecycle is one of SERVICE_TARGETS, a command
+ * one line that serviceCommandProblem finds nothing wrong with, and a new
+ * service nothing but the name of its task.
  *
  * Never allowed, whatever a later feature wants (module-rest 0.5.1):
  *   - auth*, user*, module/cloudnet-rest*: CloudNet's tokens and REST users;
@@ -226,7 +453,11 @@ const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
  *   - cluster itself with POST, PUT and DELETE: the node would connect out
  *     to another host;
  *   - serviceVersion/load and serviceVersion/install: the node fetches any
- *     URL (SSRF from the node).
+ *     URL (SSRF from the node);
+ *   - DELETE service/<id> and service/<id>/deleteFiles: the second removes
+ *     the files of a static service;
+ *   - service/create/serviceConfig and service/create/task: their body names
+ *     the java and its options, code on the node.
  */
 export type RelayPairs = ReadonlyArray<readonly [RelayMethod, RegExp]>;
 
@@ -235,21 +466,155 @@ export const RELAY_ALLOWED: RelayPairs = [
   ["GET", /^\/api\/v3\/node\/ping$/],
   ["GET", /^\/api\/v3\/node\/logLines$/],
   ["POST", /^\/api\/v3\/cluster\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\/command$/],
+  ["GET", /^\/api\/v3\/cluster$/],
+  ["PATCH", /^\/api\/v3\/cluster\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\/drain$/],
+  ["GET", /^\/api\/v3\/service$/],
+  ["GET", /^\/api\/v3\/task$/],
+  ["GET", /^\/api\/v3\/player\/online$/],
+  ["POST", /^\/api\/v3\/player\/online\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/kick$/],
+  ["POST", /^\/api\/v3\/player\/online\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\/connectService$/],
+  ["GET", /^\/api\/v3\/service\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/],
+  ["GET", /^\/api\/v3\/service\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\/logLines$/],
+  ["PATCH", /^\/api\/v3\/service\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\/lifecycle$/],
+  ["POST", /^\/api\/v3\/service\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\/command$/],
+  ["POST", /^\/api\/v3\/service\/create\/taskName$/],
+  ["GET", /^\/api\/v3\/templateStorage$/],
+  ["GET", /^\/api\/v3\/templateStorage\/[A-Za-z0-9_-][A-Za-z0-9_.~-]{0,63}\/templates$/],
+  ["POST", ofTemplate("create")],
+  ["DELETE", ofTemplate()],
+  ["GET", ofTemplate("exists")],
+  ["POST", ofTemplate("directory/create")],
+  ["GET", ofTemplate("file/exists")],
+  ["DELETE", ofTemplate("file")],
 ];
 
 /**
- * What the body of a pair must be, by method and path: each rule throws a
- * ProtocolError for any other body (none at all too). Kept apart from
+ * The fields the runner takes out of an answer, at any depth, by method and
+ * path: where a task or a service may carry a password (its variables, Java
+ * options, parameters and download addresses), a player's address, and the
+ * list of every thread of a process, most of an answer's size.
+ */
+const CONFIGURATION: ReadonlySet<string> = new Set([
+  "environmentVariables", "jvmOptions", "processParameters", "includes", "deployments", "threads",
+]);
+const LEFT_OUT: ReadonlyArray<readonly [RelayMethod, RegExp, ReadonlySet<string>]> = [
+  ["GET", /^\/api\/v3\/(cluster|service|task)$/, CONFIGURATION],
+  ["GET", /^\/api\/v3\/service\/[^/]+$/, CONFIGURATION],
+  ["POST", /^\/api\/v3\/service\/create\/taskName$/, CONFIGURATION],
+  [
+    "GET",
+    /^\/api\/v3\/player\/online$/,
+    new Set(["address", "listener", "xBoxId", "lastNetworkPlayerProxyInfo", "onlineProperties"]),
+  ],
+];
+/** Bytes of CloudNet's answer the runner reads before it takes fields out; what is left is RELAY_BODY_MAX at most. */
+export const RELAY_WHOLE_MAX = 16 * 1_048_576;
+
+/** The fields the runner takes out of the answer to this call; null: it goes as it is. */
+export function leftOutOf(method: string, path: string): ReadonlySet<string> | null {
+  return LEFT_OUT.find(([one, pattern]) => one === method && pattern.test(path))?.[2] ?? null;
+}
+
+/**
+ * What the body of a pair must be, by method and path, and its query where
+ * that says what is done: each rule throws a ProtocolError for any other
+ * (for no body at all too). Kept apart from
  * RELAY_ALLOWED and written out in full, so that a pair added later gets no
  * rule, and no exception from one, by accident.
  */
-const BODY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (body: unknown) => void]> = [
+const BODY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (body: unknown, query: Record<string, string>) => void]> = [
   [
     "POST",
     /^\/api\/v3\/cluster\/[^/]+\/command$/,
     (body) => {
       const problem = consoleCommandProblem(object(body, ["command"]).command);
       if (problem) fail(problem);
+    },
+  ],
+  [
+    "PATCH",
+    /^\/api\/v3\/service\/[^/]+\/lifecycle$/,
+    (body, query) => {
+      if (!SERVICE_TARGETS.includes(object(query, ["target"]).target as string)) fail("Not a target for a service's lifecycle");
+      if (body !== undefined) fail("A change of a lifecycle has no body");
+    },
+  ],
+  [
+    "POST",
+    /^\/api\/v3\/service\/[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\/command$/,
+    (body, query) => {
+      const problem = serviceCommandProblem(object(body, ["command"]).command);
+      if (problem) fail(problem);
+      object(query, []);
+    },
+  ],
+  [
+    "POST",
+    /^\/api\/v3\/service\/create\/taskName$/,
+    (body, query) => {
+      const { taskName } = object(body, ["taskName"]);
+      if (typeof taskName !== "string" || !TASK_NAME.test(taskName)) fail("Not the name of a task");
+      if (object(query, ["start"]).start !== "true") fail("A service is made to be started");
+    },
+  ],
+  [
+    "POST",
+    /^\/api\/v3\/player\/online\/[^/]+\/kick$/,
+    (body) => {
+      const problem = kickReasonProblem(object(body, ["kickMessage"]).kickMessage);
+      if (problem) fail(problem);
+    },
+  ],
+  [
+    "POST",
+    /^\/api\/v3\/player\/online\/[^/]+\/connectService$/,
+    (body) => {
+      // The target is in the query; a body would be ignored by CloudNet, so none is taken.
+      if (body !== undefined) fail("A send takes no body");
+    },
+  ],
+  ["PATCH", /^\/api\/v3\/cluster\/[^/]+\/drain$/, noBody],
+  ["POST", ofTemplate("create"), noBody],
+  ["DELETE", ofTemplate(), noBody],
+  ["POST", ofTemplate("directory/create"), noBody],
+  ["DELETE", ofTemplate("file"), noBody],
+];
+
+function noBody(body: unknown): void {
+  if (body !== undefined) fail("This call carries no body");
+}
+
+/** A query of exactly these names. */
+function queryOf(query: Record<string, string>, names: string[]): void {
+  object(query, names);
+}
+
+/** A query of one `path`, in its checked form. */
+function pathQuery(query: Record<string, string>): void {
+  queryOf(query, ["path"]);
+  const problem = templateFileProblem(query.path);
+  if (problem) fail(problem);
+}
+
+/**
+ * What the query of a pair must be, as BODY_RULES for a body. CloudNet
+ * resolves a path in it as it stands, so each is checked here.
+ */
+const QUERY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (query: Record<string, string>) => void]> = [
+  ["POST", ofTemplate("create"), (q) => queryOf(q, [])],
+  ["DELETE", ofTemplate(), (q) => queryOf(q, [])],
+  ["GET", ofTemplate("exists"), (q) => queryOf(q, [])],
+  ["POST", ofTemplate("directory/create"), pathQuery],
+  ["GET", ofTemplate("file/exists"), pathQuery],
+  ["DELETE", ofTemplate("file"), pathQuery],
+  [
+    "POST",
+    /^\/api\/v3\/player\/online\/[^/]+\/connectService$/,
+    (query) => {
+      const names = Object.keys(query);
+      if (names.length !== 1 || names[0] !== "target" || !CLOUDNET_SERVICE_NAME.test(query.target)) {
+        fail("A send takes the query target=<service name> and no other");
+      }
     },
   ],
 ];
@@ -307,7 +672,7 @@ export function relayBodyBytes(body: unknown): number {
 
 /**
  * A call for the relay. Throws a ProtocolError for one that is malformed or
- * whose body is not what its pair takes (BODY_RULES), a HostError
+ * whose body or query is not what its pair takes (BODY_RULES), a HostError
  * PATH_REFUSED for a path the relay does not take, and a HostError TOO_LARGE
  * for a body of RELAY_BODY_MAX bytes or more.
  */
@@ -328,12 +693,15 @@ export function parseRestCall(v: unknown, o: RelayCheckOptions = {}): RestCall {
     call.body = c.body;
   }
   for (const [method, pattern, check] of BODY_RULES) {
-    if (method === call.method && pattern.test(call.path)) check(call.body);
+    if (method === call.method && pattern.test(call.path)) check(call.body, call.query);
+  }
+  for (const [method, pattern, check] of QUERY_RULES) {
+    if (method === call.method && pattern.test(call.path)) check(call.query);
   }
   return call;
 }
 
-/** What CloudNet answered, as it answered it: its status (a redirect too, never followed), its type and its body. */
+/** What CloudNet answered, as it answered it (but for leftOutOf): its status (a redirect too, never followed), its type and its body. */
 export interface RestAnswer {
   status: number;
   contentType: string | null;
@@ -352,6 +720,87 @@ export function parseRestAnswer(value: unknown): RestAnswer {
   }
   if (typeof o.body !== "string" || o.body.length > RELAY_BODY_MAX) fail("Not a body the relay answers");
   return { status, contentType, body: o.body };
+}
+
+// ---------------------------------------------------------------------------
+// Bytes to and from CloudNet's REST API (#60)
+// ---------------------------------------------------------------------------
+
+/**
+ * What goes as bytes, each way, with its query: the files of templates, and
+ * nothing else. The bytes move as a transfer (pieces of bounded size, each
+ * with its checksum: transfer.ts on both sides), never in an order.
+ *
+ *   cloudnet.restUpload    POST <template>/file/create     a file, whole
+ *   cloudnet.restDownload  GET  <template>/file/download   a file
+ *                          GET  <template>/download        all of it as a zip
+ *                          GET  <template>/directory/list  the list of all its
+ *                                                          files, as JSON
+ *
+ * <template>/deploy, which unpacks a zip, is not here: CloudNet takes a body
+ * of 5 MiB at most, held whole in memory, and answers 204 also for a zip it
+ * could not read. The panel unpacks a zip itself and sends its files.
+ */
+const BULK_PATHS: Record<"up" | "down", ReadonlyArray<readonly [RegExp, (query: Record<string, string>) => void]>> = {
+  up: [[ofTemplate("file/create"), pathQuery]],
+  down: [
+    [ofTemplate("file/download"), pathQuery],
+    [ofTemplate("download"), (q) => queryOf(q, [])],
+    [
+      ofTemplate("directory/list"),
+      (q) => {
+        queryOf(q, ["deep"]);
+        // Without it CloudNet leaves the folders out.
+        if (q.deep !== "true") fail("Not a list of all files");
+      },
+    ],
+  ],
+};
+
+/** A transfer's id, as the panel names it in an order. */
+const TRANSFER_ID = /^[A-Za-z0-9_-]{22}$/;
+
+export interface BulkDownload {
+  path: string;
+  query: Record<string, string>;
+  /** Where the bytes go: a transfer the panel opened. */
+  transfer: string;
+}
+
+export interface BulkUpload extends BulkDownload {
+  /** Bytes of the file: exactly as many come. */
+  size: number;
+}
+
+function bulkCall(way: "up" | "down", c: Record<string, unknown>): BulkDownload {
+  if (typeof c.path !== "string") fail("Not a path");
+  const path = c.path;
+  const rule = path.length <= RELAY_PATH_MAX ? BULK_PATHS[way].find(([pattern]) => pattern.test(path)) : undefined;
+  if (!rule) throw new HostError("PATH_REFUSED", "The relay does not take this path");
+  const q = query(c.query);
+  rule[1](q);
+  if (typeof c.transfer !== "string" || !TRANSFER_ID.test(c.transfer)) fail("Not a transfer");
+  return { path, query: q, transfer: c.transfer };
+}
+
+/** What `cloudnet.restUpload` takes. Throws as parseRestCall does. */
+export function parseBulkUpload(value: unknown): BulkUpload {
+  const c = object(value, ["path", "query", "transfer", "size"]);
+  const call = bulkCall("up", c);
+  if (typeof c.size === "number" && c.size > TEMPLATE_UPLOAD_MAX_BYTES) {
+    throw new HostError("TOO_LARGE", `A file in a template may have at most ${TEMPLATE_UPLOAD_MAX_BYTES} bytes`);
+  }
+  return { ...call, size: whole(c.size, 0, TEMPLATE_UPLOAD_MAX_BYTES, "a size") };
+}
+
+/** What `cloudnet.restDownload` takes. Throws as parseRestCall does. */
+export function parseBulkDownload(value: unknown): BulkDownload {
+  return bulkCall("down", object(value, ["path", "query", "transfer"]));
+}
+
+/** The most the bytes of a download may be, by its path. */
+export function bulkDownloadMax(path: string): number {
+  return path.endsWith("/directory/list") ? TEMPLATE_LIST_MAX_BYTES : TEMPLATE_DOWNLOAD_MAX_BYTES;
 }
 
 // ---------------------------------------------------------------------------

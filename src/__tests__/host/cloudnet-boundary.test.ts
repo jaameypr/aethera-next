@@ -24,7 +24,11 @@ const RUNNER_ALLOWED = new Set([
   "runner/address.ts",
   "runner/announce.ts",
   "runner/stream.ts",
+  // The files of templates, in pieces to and from the panel (#60): the panel's client, checksums, nothing of the host.
+  "runner/transfer.ts",
 ]);
+/** Of the local host: a file written whole, and the walk into a folder others write to. */
+const LOCAL_ALLOWED = ["local/write-whole.ts", "local/contained-file.ts"];
 /** The one file that may start a process: the root helper's, ufw and systemctl by absolute path. */
 const MAY_START_A_PROCESS = new Set(["cloudnet/helper/system.ts"]);
 
@@ -61,11 +65,11 @@ describe("what the CloudNet runner's code loads", () => {
     expect(sourceFiles(CLOUDNET_DIR).length).toBeGreaterThan(0);
   });
 
-  it("reaches no servers runner, no local host but write-whole, no routing, guard or host types", () => {
+  it("reaches no servers runner, no local host but two file helpers, no routing, guard or host types", () => {
     const { files } = reach();
     for (const file of files) {
       if (file.startsWith("runner/")) expect(RUNNER_ALLOWED.has(file), `CloudNet code reaches ${file}`).toBe(true);
-      if (file.startsWith("local/")) expect(file, `CloudNet code reaches ${file}`).toBe("local/write-whole.ts");
+      if (file.startsWith("local/")) expect(LOCAL_ALLOWED, `CloudNet code reaches ${file}`).toContain(file);
       expect(file.startsWith("routing/"), `CloudNet code reaches ${file}`).toBe(false);
       expect(file.startsWith("worker/"), `CloudNet code reaches ${file}`).toBe(false);
       expect(["guard.ts", "types.ts", "index.ts", "container-spec.ts"], `CloudNet code reaches ${file}`).not.toContain(file);

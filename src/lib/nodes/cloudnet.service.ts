@@ -1,9 +1,12 @@
 import "server-only";
 
 import mongoose from "mongoose";
-import { HostError, type HostErrorCode } from "@/host/errors";
+import { HELPER_NOT_SENT_TEXT, HostError, type HostErrorCode } from "@/host/errors";
 import { ProtocolError } from "@/host/protocol/check";
+import type { CloudnetFilesOrderType } from "@/host/protocol/cloudnet-files";
 import {
+  parseBulkDownload,
+  parseBulkUpload,
   parsePortSpec,
   parseRestCall,
   relayPathProblem,
@@ -14,15 +17,25 @@ import {
   type RestCall,
 } from "@/host/protocol/cloudnet";
 import { orderTimeoutMs, type OrderType } from "@/host/protocol/messages";
+import {
+  CLUSTER_PEERS_MAX,
+  parseClusterConfigSpec,
+  parseWireguardSpec,
+  type ClusterConfigSpec,
+  type ClusterStatus,
+  type PeerName,
+  type WireguardSpec,
+} from "@/host/protocol/cluster";
 import { badRequest, HttpError, notFound, publicErrorMessage } from "@/lib/api/errors";
 import { NODES_LOG_KEY } from "@/lib/constants/nodes";
 import { connectDB } from "@/lib/db/connection";
-import { NodeModel } from "@/lib/db/models/node";
+import { NodeModel, type INode } from "@/lib/db/models/node";
 import { ProjectLogModel, type ProjectLogAction } from "@/lib/db/models/project-log";
 import { OrderError, sendOrder } from "./outbox";
 import { isOnline } from "./presence";
 import { notServedMessage } from "./runner-support";
 import { isPanelReservedPort } from "./setup";
+import { assertTransferRoom, receiveForOrder, sendForOrder, type TransferPurpose } from "./transfer";
 
 /**
  * What the panel asks of a CloudNet node: its REST API through the relay,
@@ -66,11 +79,24 @@ const HOST_CODES = new Set<HostErrorCode>([
   "OPEN_OUTSIDE_PANEL",
   "FIREWALL_NOT_OURS",
   "HELPER_UNREACHABLE",
+  "HELPER_BUSY",
   "CLOUDNET_UNREACHABLE",
   "REST_AUTH_FAILED",
   "TOO_LARGE",
   "REFUSED",
+  "RANGE_TAKEN",
   "NOT_FOUND",
+  "NO_DISK_ROOM",
+  "FILE_CUT_OFF",
+  // The files and backups of static services.
+  "LINK_REFUSED",
+  "FILE_EXISTS",
+  "FILE_CHANGED",
+  "NOT_TEXT",
+  "BACKUP_BUSY",
+  "NODE_UPDATING",
+  "FILES_HELPER_MISSING",
+  "UPDATE_REFUSED",
 ]);
 
 /** Orders that did not reach a runner that answers, or that it could not take now. */
@@ -89,11 +115,14 @@ const REFUSED_BEFORE_ACTING = new Set([
   "OPEN_OUTSIDE_PANEL",
   "FIREWALL_NOT_OURS",
   "REFUSED",
+  "UPDATE_REFUSED",
   "WRONG_ROLE",
   "UNKNOWN_ORDER",
   "INVALID_NODE",
   "NOT_ACTIVE",
   "BUSY",
+  // The runner's line to its helper was taken: not sent.
+  "HELPER_BUSY",
 ]);
 
 interface CloudnetNode {
@@ -147,6 +176,18 @@ async function reachableNode(nodeId: string): Promise<CloudnetNode> {
   return node;
 }
 
+/**
+ * An older runner says "not sent" with HELPER_UNREACHABLE, which also means
+ * "no answer, outcome unknown": by its text it is HELPER_BUSY, as a newer
+ * runner says it.
+ */
+function readOrderError(err: unknown): unknown {
+  if (err instanceof OrderError && err.code === "HELPER_UNREACHABLE" && (err.detail ?? err.message) === HELPER_NOT_SENT_TEXT) {
+    return new OrderError(err.message, "HELPER_BUSY", err.detail);
+  }
+  return err;
+}
+
 /** What a failed order is to the caller: the node's refusal, the node away, or its own message. */
 function fromOrder(node: CloudnetNode, err: unknown): Error {
   if (!(err instanceof OrderError)) return err instanceof Error ? err : new Error(String(err));
@@ -164,7 +205,7 @@ async function order<T>(node: CloudnetNode, type: OrderType, args: unknown): Pro
   try {
     return (await sendOrder(node.id, type, args as Record<string, unknown>, orderTimeoutMs(type, args))) as T;
   } catch (err) {
-    throw fromOrder(node, err);
+    throw fromOrder(node, readOrderError(err));
   }
 }
 
@@ -263,6 +304,87 @@ export async function cloudnetRest(nodeId: string, call: RestCall): Promise<Rest
   return order<RestAnswer>(node, "cloudnet.rest", checked);
 }
 
+/** Where bytes go to or come from at CloudNet's REST API: a template's endpoint (BULK_PATHS, protocol/cloudnet.ts). */
+export interface CloudnetBytes {
+  path: string;
+  query: Record<string, string>;
+}
+
+/** Whether the node is there and has a free slot for `purpose`: throws what a transfer would be refused with. */
+export async function assertCloudnetTransfer(nodeId: string, purpose: TransferPurpose): Promise<void> {
+  assertTransferRoom((await reachableNode(nodeId)).id, purpose);
+}
+
+/**
+ * Writes `data` to a file of a template on the node, through its runner: the
+ * runner has all of it, and that is `size` bytes, before CloudNet is given
+ * any. Whatever happens, a stream is let go of.
+ */
+export async function cloudnetUpload(
+  nodeId: string,
+  to: CloudnetBytes,
+  data: Uint8Array | ReadableStream<Uint8Array>,
+  size: number,
+  purpose: TransferPurpose,
+): Promise<void> {
+  let node: CloudnetNode;
+  try {
+    node = await reachableNode(nodeId);
+  } catch (err) {
+    if (!(data instanceof Uint8Array)) await data.cancel().catch(() => {});
+    throw err;
+  }
+  await sendForOrder(node.id, data, purpose, ({ transfer }) =>
+    order<void>(node, "cloudnet.restUpload", parseBulkUpload({ ...to, transfer, size })),
+  );
+}
+
+/**
+ * What the node's CloudNet gives for `from`, as a stream, at most `maxBytes`
+ * of it. It is there once the runner has all of it: CloudNet is done with it
+ * by then, however long the stream is read.
+ */
+export async function cloudnetDownload(
+  nodeId: string,
+  from: CloudnetBytes,
+  maxBytes: number,
+  purpose: TransferPurpose,
+): Promise<{ stream: ReadableStream<Uint8Array>; size: number | null }> {
+  const node = await reachableNode(nodeId);
+  return receiveForOrder(node.id, purpose, { maxBytes }, ({ transfer }) =>
+    order<void>(node, "cloudnet.restDownload", parseBulkDownload({ ...from, transfer })),
+  );
+}
+
+/** Throws HOST_UNREACHABLE for a node that is away, and what an order to it would be refused with otherwise. */
+export async function assertCloudnetReachable(nodeId: string): Promise<void> {
+  await reachableNode(nodeId);
+}
+
+/**
+ * An order for the files or the backups of a static service (#60, #61). A
+ * runner from before them does not know it: told as what to do about it.
+ */
+export async function cloudnetDiskOrder<T>(
+  nodeId: string,
+  type: CloudnetFilesOrderType,
+  args: Record<string, unknown>,
+): Promise<T> {
+  const node = await reachableNode(nodeId);
+  try {
+    return await order<T>(node, type, args);
+  } catch (err) {
+    if (err instanceof HttpError && err.code === "UNKNOWN_ORDER") {
+      throw new HttpError(
+        409,
+        "This node's runner does not know files and backups of services yet. Update it under Admin → Nodes.",
+        "RUNNER_TOO_OLD",
+      );
+    }
+    throw err;
+  }
+}
+
 export async function cloudnetHostMetrics(nodeId: string): Promise<HostMetrics> {
   const node = await reachableNode(nodeId);
   return order<HostMetrics>(node, "cloudnet.hostMetrics", {});
@@ -303,7 +425,8 @@ async function audited<T>(
   let answer: T;
   try {
     answer = (await sendOrder(node.id, type, args as Record<string, unknown>, orderTimeoutMs(type, args))) as T;
-  } catch (err) {
+  } catch (raw) {
+    const err = readOrderError(raw);
     const code = err instanceof OrderError ? err.code : "FAILED";
     if (err instanceof OrderError && REFUSED_BEFORE_ACTING.has(code)) {
       await outcome({ result: "refused", error: code });
@@ -393,6 +516,76 @@ export function closeNodePort(nodeId: string, spec: unknown, actorId: string, si
     { type: "cloudnet.closePort", action: "NODE_PORT_CLOSED", verb: "closed" },
     signal,
   );
+}
+
+// ---------------------------------------------------------------------------
+// The cluster (#63)
+// ---------------------------------------------------------------------------
+
+/**
+ * A node's part in its network's cluster: what it has (its WireGuard key and
+ * peers, CloudNet's cluster entries, whether CloudNet runs), and the orders
+ * that set it. Who gives them (lib/networks/cluster-*.ts) writes the
+ * network's log, and takes every node, peer and address from one network.
+ * The specs are checked here as the node will check them, so a mistake of
+ * the panel ends here and not half way through a cluster.
+ */
+export async function nodeClusterStatus(nodeId: string): Promise<ClusterStatus> {
+  const node = await reachableNode(nodeId);
+  return oneAtATime(node.id, () => order<ClusterStatus>(node, "cloudnet.cluster", {}));
+}
+
+/** Who may be a peer of the node as the records are now: the other active nodes of its network with a place in the cluster. */
+async function peersAllowed(nodeId: string): Promise<PeerName[]> {
+  const node = await NodeModel.findById(nodeId).select("network").lean<Pick<INode, "network">>();
+  if (!node?.network) return [];
+  const others = await NodeModel.find({ _id: { $ne: nodeId }, network: node.network, state: "active", cluster: { $exists: true } })
+    .select("cluster")
+    .lean<Pick<INode, "cluster">[]>();
+  return others
+    .flatMap(({ cluster }) => (cluster?.publicKey ? [{ publicKey: cluster.publicKey, address: cluster.address, joins: cluster.state === "joining" }] : []))
+    .sort((a, b) => Number(a.joins) - Number(b.joins))
+    .map(({ publicKey, address }) => ({ publicKey, address }));
+}
+
+/**
+ * Sets the node's WireGuard to exactly these peers; null turns it off. One
+ * that was revoked since they were put together is left out: that is seen to
+ * last, when it is this order's turn. A revoke after that gives an order of
+ * its own (keepNodePeers), which comes after this one in the node's line.
+ */
+export async function setNodeWireguard(nodeId: string, spec: WireguardSpec | null): Promise<ClusterStatus> {
+  const args = spec === null ? { off: true } : parseWireguardSpec(spec);
+  const node = await reachableNode(nodeId);
+  return oneAtATime(node.id, async () => {
+    if ("off" in args) return order<ClusterStatus>(node, "cloudnet.wireguard", args);
+    const allowed = await peersAllowed(node.id);
+    const peers = args.peers.filter((p) => allowed.some((one) => one.publicKey === p.publicKey && one.address === p.address));
+    return order<ClusterStatus>(node, "cloudnet.wireguard", { ...args, peers });
+  });
+}
+
+/** Ends every WireGuard peer of the node that is no active node of its network's cluster. Lets nobody in, and CloudNet runs on. */
+export async function keepNodePeers(nodeId: string): Promise<ClusterStatus> {
+  const node = await reachableNode(nodeId);
+  return oneAtATime(node.id, async () => {
+    // Those still joining come last: a full cluster has no room for them.
+    const keep = (await peersAllowed(node.id)).slice(0, CLUSTER_PEERS_MAX);
+    return order<ClusterStatus>(node, "cloudnet.wireguard", { keep });
+  });
+}
+
+/** Sets CloudNet's cluster entries on the node, from its next start on or (`restart`) at once; null: alone again, at once. */
+export async function setNodeClusterConfig(nodeId: string, spec: ClusterConfigSpec | null): Promise<void> {
+  const args = spec === null ? { local: true } : parseClusterConfigSpec(spec);
+  const node = await reachableNode(nodeId);
+  await oneAtATime(node.id, () => order(node, "cloudnet.clusterConfig", args));
+}
+
+/** Stops CloudNet on the node, and with it all its services. It stays stopped until its unit is started again. */
+export async function stopNodeCloudnet(nodeId: string): Promise<void> {
+  const node = await reachableNode(nodeId);
+  await oneAtATime(node.id, () => order(node, "cloudnet.stop", {}));
 }
 
 /** For tests: forgets the lines of the helper's orders. */

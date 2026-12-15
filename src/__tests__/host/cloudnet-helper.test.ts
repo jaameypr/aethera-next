@@ -4,7 +4,8 @@ import path from "node:path";
 import net from "node:net";
 import { PassThrough } from "node:stream";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { HostError } from "@/host/errors";
 import type { PortSpec } from "@/host/protocol/cloudnet";
 import type { CloudnetConfig } from "@/host/cloudnet/config";
 import type { HelperSystem, RuleOwner } from "@/host/cloudnet/helper/system";
@@ -31,7 +32,9 @@ vi.mock("node:child_process", async (importOriginal) => {
 
 const { parseHelperRequest, parseHelperAnswer, HELPER_LINE_MAX, HELPER_RUNTIME_MAX_MS } = await import("@/host/cloudnet/helper/request");
 const { PortBook, HELPER_STATE_DIR, PORTS_FILE, LOCK_SUFFIX, BOOK_LOCK_WAIT_MS } = await import("@/host/cloudnet/helper/ports");
-const { realSystem, ruleOwner, PROGRAM_TIMEOUT_MS, UFW_RULE_FILES } = await import("@/host/cloudnet/helper/system");
+const { cloudnetUpdateSystem, realSystem, ruleOwner, PROGRAM_TIMEOUT_MS, UFW_RULE_FILES } = await import("@/host/cloudnet/helper/system");
+const { SERVICE_STOP_SECONDS } = await import("@/host/cloudnet/helper/cloudnet-files");
+const install = await import("@/lib/nodes/install-cloudnet");
 const { runHelper, HELPER_READ_TIMEOUT_MS } = await import("@/host/cloudnet/helper/main");
 const { takeLock } = await import("@/host/cloudnet/helper/lock");
 const { peerProblem, peerUid } = await import("@/host/cloudnet/helper/peer");
@@ -92,7 +95,10 @@ function recordingSystem(fails: { allow?: boolean; delete?: boolean; restart?: b
 /** The helper over a pair of streams: what it answered, as lines. */
 async function ask(
   sent: string | null,
-  options: { system?: HelperSystem; config?: CloudnetConfig; end?: boolean; lockWaitMs?: number } = {},
+  options: { system?: HelperSystem; config?: CloudnetConfig; end?: boolean; lockWaitMs?: number } & Pick<
+    Parameters<typeof runHelper>[0],
+    "update" | "updateCloudnet" | "cloudnetUpdating" | "cluster"
+  > = {},
 ) {
   const input = new PassThrough();
   const output = new PassThrough();
@@ -108,6 +114,10 @@ async function ask(
     book: bookFile,
     lockWaitMs: options.lockWaitMs,
     system: options.system ?? recordingSystem().system,
+    update: options.update,
+    updateCloudnet: options.updateCloudnet,
+    cloudnetUpdating: options.cloudnetUpdating,
+    cluster: options.cluster,
     log: (line) => logs.push(line),
   });
   if (sent !== null) {
@@ -130,7 +140,7 @@ const FIXED = [
 ];
 
 describe("a request to the helper", () => {
-  it("is one of five verbs, with exactly their fields", () => {
+  it("is one of its verbs, with exactly their fields", () => {
     expect(parseHelperRequest('{"verb":"restart"}')).toEqual({ verb: "restart" });
     expect(parseHelperRequest('{"verb":"ports"}')).toEqual({ verb: "ports" });
     expect(parseHelperRequest('{"verb":"openPort","port":25570,"proto":"tcp"}')).toEqual({
@@ -143,9 +153,19 @@ describe("a request to the helper", () => {
       port: 25570,
       proto: "udp",
     });
+    expect(parseHelperRequest('{"verb":"update","version":"1.5.0"}')).toEqual({ verb: "update", version: "1.5.0" });
+    expect(parseHelperRequest('{"verb":"updateCloudnet","id":"abcdef0123456789","version":"4.0.0-RC17"}')).toEqual({
+      verb: "updateCloudnet",
+      id: "abcdef0123456789",
+      version: "4.0.0-RC17",
+    });
   });
 
   it.each([
+    ['{"verb":"updateCloudnet","version":"4.0.0-RC17"}', "an update of CloudNet without its id"],
+    ['{"verb":"updateCloudnet","id":"../../etc/cron.d","version":"4.0.0-RC17"}', "an id that is a path"],
+    ['{"verb":"updateCloudnet","id":"abcdef0123456789","version":""}', "an empty version"],
+    ['{"verb":"updateCloudnet","id":"abcdef0123456789","version":"4.0.0-RC17","url":"https://example.com"}', "an address for CloudNet"],
     ['{"verb":"openPort","port":25570,"proto":"tcp","x":1}', "an extra field"],
     ['{"verb":"restart","port":1}', "a field restart does not take"],
     ['{"verb":"openPort","port":25570}', "a missing field"],
@@ -434,6 +454,50 @@ describe("the helper", () => {
     expect(answer).toMatchObject({ ok: false, code: "HOST_MESSAGE", message: expect.stringMatching(/Unit not found/) });
   });
 
+  it("takes an update of CloudNet in, and says when it does not", async () => {
+    const line = '{"verb":"updateCloudnet","id":"abcdef0123456789","version":"4.0.0-RC17"}\n';
+    const updateCloudnet = vi.fn(async () => {});
+    expect((await ask(line, { updateCloudnet })).answer).toEqual({ ok: true, state: "updating" });
+    expect(updateCloudnet).toHaveBeenCalledWith({ id: "abcdef0123456789", version: "4.0.0-RC17" });
+    updateCloudnet.mockRejectedValueOnce(new HostError("UPDATE_REFUSED", "cloudnet.jar is not the one this build pins"));
+    expect((await ask(line, { updateCloudnet })).answer).toMatchObject({ ok: false, code: "UPDATE_REFUSED", message: expect.stringMatching(/pins/) });
+    expect((await ask(line)).answer).toMatchObject({ ok: false });
+  });
+
+  it("restarts neither CloudNet nor the runner into an update of CloudNet", async () => {
+    const { system, calls } = recordingSystem();
+    const update = vi.fn();
+    for (const line of ['{"verb":"restart"}\n', '{"verb":"update","version":"9.9.9"}\n']) {
+      const { answer } = await ask(line, { system, update, cloudnetUpdating: async () => true });
+      expect(answer, line).toMatchObject({ ok: false, code: "UPDATE_REFUSED" });
+    }
+    expect(calls).toEqual([]);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("changes no cluster and stops no CloudNet into an update of it", async () => {
+    const cluster = { status: vi.fn(), wireguard: vi.fn(), keep: vi.fn(), config: vi.fn(async () => "restarting" as const), stop: vi.fn(async () => {}) };
+    const requests = [
+      { verb: "clusterConfig", clusterId: "3f0e8f1c-9c1e-4a7e-8d37-6f1f0a2b9c10", self: "Node-1", nodes: [], restart: true },
+      { verb: "clusterLocal" },
+      { verb: "stopCloudnet" },
+    ];
+    const answers = async (updating: boolean) => {
+      const said = [];
+      for (const request of requests) {
+        said.push((await ask(`${JSON.stringify(request)}\n`, { cluster, cloudnetUpdating: async () => updating })).answer);
+      }
+      return said;
+    };
+    for (const answer of await answers(true)) expect(answer).toMatchObject({ ok: false, code: "UPDATE_REFUSED" });
+    expect(cluster.config).not.toHaveBeenCalled();
+    expect(cluster.stop).not.toHaveBeenCalled();
+    // A revoked node is shut out all the same: that touches nothing of CloudNet, and does not wait.
+    await ask(`${JSON.stringify({ verb: "wireguardKeep", peers: [] })}\n`, { cluster, cloudnetUpdating: async () => true });
+    expect(cluster.keep).toHaveBeenCalledWith([]);
+    for (const answer of await answers(false)) expect(answer).toMatchObject({ ok: true });
+  });
+
   it("acts on no port when its book is not one it wrote", async () => {
     for (const text of ["{", '{"opened":[{"port":22,"proto":"tcp"}],"x":1}', '{"opened":[{"port":25570,"proto":"tcp"},{"port":25570,"proto":"tcp"}]}']) {
       await writeBook(text);
@@ -527,7 +591,7 @@ describe("the helper on the panel's own machine", () => {
 describe("a rule an owner set in ufw by hand", () => {
   const OWNERS_25570 = '{"verb":"openPort","port":25570,"proto":"tcp"}\n';
 
-  it("keeps the panel from opening that port: REFUSED, nothing booked, no ufw run", async () => {
+  it("keeps the panel from opening that port: OPEN_OUTSIDE_PANEL, nothing booked, no ufw run", async () => {
     const { system, calls } = recordingSystem({}, "other");
     const { answer } = await ask(OWNERS_25570, { system });
     expect(answer).toMatchObject({ ok: false, code: "OPEN_OUTSIDE_PANEL", message: expect.stringMatching(/already open outside the panel/) });
@@ -790,6 +854,51 @@ describe("the helper's port book, when helpers overlap", () => {
     await expect(stat(lockFile())).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("puts a live lock back when the moved one cannot be judged: it never stays aside while its holder works", async () => {
+    // A symlink is refused by O_NOFOLLOW (as an EMFILE or EIO would fail the read): only on Linux.
+    if (!linux) return;
+    await mkdir(path.dirname(bookFile), { recursive: true });
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    await writeFile(lockFile(), `${gone}\n`, { mode: 0o600 });
+    const live = path.join(dir, "live-lock");
+    await writeFile(live, `${process.pid}\n`, { mode: 0o600 });
+    const o = { waitMs: 300, staleMs: HELPER_RUNTIME_MAX_MS, pollMs: 20 };
+    await expect(
+      takeLock(lockFile(), {
+        ...o,
+        // Judged stale; then, before it is moved aside, it becomes one that cannot be read.
+        beforeTakeover: async () => {
+          await rm(lockFile());
+          await symlink(live, lockFile());
+        },
+      }),
+    ).rejects.toThrow(/cannot be read/);
+    // Back under its own name, nothing left beside it.
+    expect((await lstat(lockFile())).isSymbolicLink()).toBe(true);
+    expect((await readdir(path.dirname(bookFile))).filter((name) => name.includes(LOCK_SUFFIX))).toEqual([path.basename(lockFile())]);
+  });
+
+  it("puts a held lock back with link, not rename: a lock made meanwhile stays whole and the taker says it changed hands", async () => {
+    await mkdir(path.dirname(bookFile), { recursive: true });
+    const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+    await writeFile(lockFile(), `${gone}\n`, { mode: 0o600 });
+    const o = { waitMs: 300, staleMs: HELPER_RUNTIME_MAX_MS, pollMs: 20 };
+    await expect(
+      takeLock(lockFile(), {
+        ...o,
+        // Judged stale; by the time it is moved, its holder is another, live one ...
+        beforeTakeover: async () => {
+          await writeFile(lockFile(), `${process.pid}\n`, { mode: 0o600 });
+        },
+        // ... and between the second judgment and the put-back a third makes a lock.
+        beforePutBack: async () => {
+          await writeFile(lockFile(), "424242\n", { mode: 0o600 });
+        },
+      }),
+    ).rejects.toThrow(/changed hands/);
+    expect(await readFile(lockFile(), "utf-8")).toBe("424242\n");
+  });
+
   it("holds its lock (0600, its pid) while it changes the book, and lets go after, also after a failure", async () => {
     const seen: { text: string; mode: number }[] = [];
     const { system } = ufwStandIn(async () => {
@@ -844,6 +953,19 @@ describe("the helper's system calls", () => {
     }
   });
 
+  it("stop CloudNet for an update of it through systemd, which then leaves it stopped, and wait longer than its unit may take", async () => {
+    const system = cloudnetUpdateSystem("/opt/cloudnet");
+    await system.stopCloudnet();
+    await system.startCloudnet();
+    expect(exec.calls.map(({ file, args }) => [file, args])).toEqual([
+      ["/usr/bin/systemctl", ["stop", "cloudnet.service"]],
+      ["/usr/bin/systemctl", ["start", "cloudnet.service"]],
+    ]);
+    expect(exec.calls[0].options.timeout).toBeGreaterThan(install.CLOUDNET_STOP_SECONDS * 1000);
+    // What an update gives an installed CloudNet is what an install gives a new one.
+    expect(SERVICE_STOP_SECONDS).toBe(install.SERVICE_STOP_SECONDS);
+  });
+
   it("read whose a rule is from ufw's own rule files, IPv4 and IPv6", () => {
     expect(UFW_RULE_FILES).toEqual(["/etc/ufw/user.rules", "/etc/ufw/user6.rules"]);
     const ours = (port: string, proto: string, any: string) =>
@@ -896,6 +1018,8 @@ describe("the helper's system calls", () => {
       "### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 in comment=616574686572612d706f7274 priority=1",
       "### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 in comment=616574686572612D706F7274",
       "### tuple ###allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 in",
+      // No app in either field: not the app form.
+      "### tuple ### allow tcp 25570 0.0.0.0/0 any 0.0.0.0/0 - - in",
     ]) {
       expect(() => ruleOwner(spec, [`*filter\n${unknown}\n`]), unknown).toThrow("ufw's rules hold a rule in a form the helper does not know");
     }

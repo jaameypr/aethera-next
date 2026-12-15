@@ -7,7 +7,8 @@ import { cleanup, render } from "@testing-library/react";
 // asked before anything is read; the page is given no more of a node than
 // its id, its name and whether it is online.
 
-const { requireNetworkPage, listNodesOfNetwork, checkPermission, shown } = vi.hoisted(() => ({
+const { requireNetworkPage, listNodesOfNetwork, checkPermission, shown, steps } = vi.hoisted(() => ({
+  steps: vi.fn(),
   requireNetworkPage: vi.fn(),
   checkPermission: vi.fn(),
   listNodesOfNetwork: vi.fn(),
@@ -23,6 +24,13 @@ vi.mock("@/components/networks/network-console", () => ({
   },
 }));
 
+vi.mock("@/components/networks/first-steps-when-empty", () => ({
+  FirstStepsWhenEmpty: (props: unknown) => {
+    steps(props);
+    return null;
+  },
+}));
+
 import ConsolePage from "@/app/(app)/networks/[key]/console/page";
 
 const page = () => ConsolePage({ params: Promise.resolve({ key: "lobby" }) });
@@ -33,6 +41,7 @@ beforeEach(() => {
   listNodesOfNetwork.mockReset().mockResolvedValue([row("a", "active", true), row("b", "active"), row("p", "pending"), row("r", "revoked")]);
   checkPermission.mockReset().mockResolvedValue(false);
   shown.mockReset();
+  steps.mockReset();
 });
 afterEach(() => cleanup());
 
@@ -65,8 +74,17 @@ describe("the console page", () => {
     expect(shown).toHaveBeenCalledWith(expect.objectContaining({ canManageNodes: true }));
   });
 
+  it("offers the first steps where a node can be asked whether there is a service", async () => {
+    render(await page());
+    expect(steps).toHaveBeenCalledWith({ networkId: "net1", networkKey: "lobby" });
+    steps.mockReset();
+    listNodesOfNetwork.mockResolvedValue([row("b", "active"), row("p", "pending", true)]);
+    render(await page());
+    expect(steps).not.toHaveBeenCalled();
+  });
+
   it("never renders markup of its own making", () => {
-    for (const file of ["src/app/(app)/networks/[key]/console/page.tsx", "src/components/networks/network-console.tsx"]) {
+    for (const file of ["src/app/(app)/networks/[key]/console/page.tsx", "src/components/networks/network-console.tsx", "src/components/networks/network-first-steps.tsx"]) {
       expect(readFileSync(file, "utf-8")).not.toMatch(/dangerouslySetInnerHTML|innerHTML|insertAdjacentHTML/);
     }
   });

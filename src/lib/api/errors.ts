@@ -202,9 +202,21 @@ const CONFLICT_CODES = new Set<string>([
   "OPEN_OUTSIDE_PANEL",
   "FIREWALL_NOT_OURS",
   "HELPER_UNREACHABLE",
+  "HELPER_BUSY",
   "CLOUDNET_UNREACHABLE",
   "REST_AUTH_FAILED",
   "UPDATE_REFUSED",
+  "NO_DISK_ROOM",
+  "FILE_CUT_OFF",
+  // The files and backups of a CloudNet node's static services.
+  "LINK_REFUSED",
+  "FILE_EXISTS",
+  "FILE_CHANGED",
+  "NOT_TEXT",
+  "BACKUP_BUSY",
+  "NODE_UPDATING",
+  "FILES_HELPER_MISSING",
+  "RANGE_TAKEN",
 ]);
 
 /**

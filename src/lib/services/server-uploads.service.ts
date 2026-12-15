@@ -179,7 +179,7 @@ const shared = globalThis as typeof globalThis & {
   __aetheraCancelledUploadsByOwner?: Map<string, Map<string, number>>;
 };
 /** The hand-overs running now, by "<owner>:<uploadId>". */
-const handOvers = (shared.__aetheraUploadHandOvers ??= new Map());
+export const handOvers = (shared.__aetheraUploadHandOvers ??= new Map());
 const turns = (shared.__aetheraUploadTurns ??= new Map());
 /** By server: the add-on hand-overs running now, and those waiting for their turn. Only servers with one. */
 const addonGates = (shared.__aetheraAddonGates ??= new Map());
@@ -228,7 +228,7 @@ function cancelsRemembered(): number {
 }
 
 /** From now on, and for CANCELLED_FOR_MS, a first piece of the user's upload is refused. */
-function rememberCancel(owner: string, uploadId: string): void {
+export function rememberCancel(owner: string, uploadId: string): void {
   const now = Date.now();
   forgetEnded(owner, now);
   const theirs = cancelled.get(owner) ?? new Map<string, number>();
@@ -249,7 +249,7 @@ function rememberCancel(owner: string, uploadId: string): void {
   theirs.set(uploadId, now + CANCELLED_FOR_MS);
 }
 
-function wasCancelled(owner: string, uploadId: string): boolean {
+export function wasCancelled(owner: string, uploadId: string): boolean {
   const until = cancelled.get(owner)?.get(uploadId);
   if (until === undefined) return false;
   if (until > Date.now()) return true;
@@ -317,7 +317,7 @@ export function takeWorldGate(onWait: () => Promise<void>): Promise<() => void> 
  * other: a finish does not start while a piece is written, and a piece or a
  * cancel that comes after it sees its hand-over.
  */
-function inTurn<T>(key: string, work: () => Promise<T>): Promise<T> {
+export function inTurn<T>(key: string, work: () => Promise<T>): Promise<T> {
   const run = (turns.get(key) ?? Promise.resolve()).then(work);
   const tail = run.then(
     () => {},
@@ -335,7 +335,7 @@ export function openHandOvers(): number {
   return handOvers.size + turns.size;
 }
 
-const keyOf = (owner: string, uploadId: string) => `${owner}:${uploadId}`;
+export const keyOf = (owner: string, uploadId: string) => `${owner}:${uploadId}`;
 
 /** The ids of this user's uploads whose hand-over runs: they count as open. */
 function handingOver(owner: string): string[] {
@@ -344,15 +344,15 @@ function handingOver(owner: string): string[] {
 }
 
 /** The uploads the user may have open. The hand-overs are counted as they are in the owner's turn. */
-function openLimits(owner: string): OpenUploadLimits {
+export function openLimits(owner: string): OpenUploadLimits {
   return { maxOpen: OPEN_UPLOADS_PER_USER, idleMs: UPLOAD_IDLE_MS, alsoOpen: () => handingOver(owner) };
 }
 
-function beingFinished(): HttpError {
+export function beingFinished(): HttpError {
   return new HttpError(409, "This upload is being finished");
 }
 
-function checkId(uploadId: string): void {
+export function checkId(uploadId: string): void {
   if (typeof uploadId !== "string" || !UPLOAD_ID.test(uploadId)) throw badRequest("Invalid upload id");
 }
 
@@ -616,7 +616,7 @@ type HandOverTarget = { path: string } | { kind: AddonKind; filename: string } |
  * Progress written to the job one write after the other, at most once every
  * PROGRESS_EVERY_MS: the bytes sent of the upload, or a step and what it does.
  */
-function jobProgress(jobId: string, size: number) {
+export function jobProgress(jobId: string, size: number) {
   let writes: Promise<unknown> = Promise.resolve();
   let last = Date.now();
   const write = (update: { progress: number; message?: string }) => {

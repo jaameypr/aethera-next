@@ -82,3 +82,45 @@ export function useStoredFlag(key: string): [boolean, (next: boolean) => void] {
 
   return [value, set];
 }
+
+const textListeners = new Set<() => void>();
+/** Texts set while the browser keeps no localStorage. */
+const textsInMemory = new Map<string, string>();
+
+function readText(key: string): string | null {
+  try {
+    const stored = storage();
+    if (stored) return stored.getItem(key);
+  } catch {
+    // A refused read counts as not set.
+  }
+  return textsInMemory.get(key) ?? null;
+}
+
+/** A short text persisted in localStorage, as useStoredFlag keeps a boolean; null before it was set, and on the server. */
+export function useStoredText(key: string): [string | null, (next: string) => void] {
+  const value = useSyncExternalStore(
+    (onChange) => {
+      textListeners.add(onChange);
+      window.addEventListener("storage", onChange);
+      return () => {
+        textListeners.delete(onChange);
+        window.removeEventListener("storage", onChange);
+      };
+    },
+    () => readText(key),
+    () => null,
+  );
+
+  const set = (next: string) => {
+    textsInMemory.set(key, next);
+    try {
+      storage()?.setItem(key, next);
+    } catch {
+      // Kept in memory for this page.
+    }
+    textListeners.forEach((notify) => notify());
+  };
+
+  return [value, set];
+}

@@ -18,7 +18,8 @@ export function NetworkTabs({ networkKey, tabs }: { networkKey: string; tabs: Ne
     <nav aria-label={t("networks.tabs.label")} className="flex flex-wrap gap-1 border-b border-border">
       {tabs.map((id) => {
         const href = networkTabHref(networkKey, id);
-        const active = pathname === href || pathname.startsWith(`${href}/`);
+        // Every tab's page lies under the overview's.
+        const active = pathname === href || (id !== "overview" && pathname.startsWith(`${href}/`));
         return (
           <Link
             key={id}

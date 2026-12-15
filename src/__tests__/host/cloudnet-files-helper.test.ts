@@ -1,0 +1,279 @@
+import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { link, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import net from "node:net";
+import path from "node:path";
+import { FilesClient } from "@/host/cloudnet/files/client";
+import { filesStand, gathered, pieces, type FilesStand } from "./cloudnet-files-stand";
+
+// The files helper of a CloudNet node: it does all work on the files of a
+// static service, as the user CloudNet itself runs as. A plugin may write
+// anything into that folder. Whoever may see the files of one service must
+// still never be shown, nor be able to change, anything outside of it.
+
+const S = "Survival-1";
+let stand: FilesStand;
+let client: FilesClient;
+
+beforeEach(async () => {
+  stand = await filesStand();
+  client = stand.client;
+});
+afterEach(() => stand.close());
+
+const at = (...parts: string[]) => path.join(stand.folder, ...parts);
+const refused = (code: string) => ({ code });
+
+/** A request that no client of ours writes, as it is. */
+function raw(text: string): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection(stand.socketPath, () => socket.write(`${text}\n`));
+    let said = "";
+    socket.on("data", (chunk) => (said += chunk));
+    socket.on("end", () => resolve(JSON.parse(said.split("\n")[0]) as Record<string, unknown>));
+    socket.on("error", reject);
+  });
+}
+
+describe("the files of a static service", () => {
+  it("are listed with what each is, CloudNet's own folder left out", async () => {
+    await mkdir(at("world"));
+    await mkdir(at(".wrapper"));
+    await writeFile(at("server.properties"), "motd=hi");
+    await symlink(stand.outside, at("linked"), "dir");
+    const { entries, truncated } = await client.list(S, []);
+    expect(truncated).toBe(false);
+    expect(entries.map(({ name, kind, size }) => [name, kind, size]).sort()).toEqual([
+      ["linked", "link", 0],
+      ["server.properties", "file", 7],
+      ["world", "folder", expect.any(Number)],
+    ]);
+  });
+
+  it("are written whole, read, renamed and removed", async () => {
+    await client.write(S, ["plugins", "new", "a.yml"], pieces("a: ", "1"));
+    expect(await readFile(at("plugins", "new", "a.yml"), "utf-8")).toBe("a: 1");
+    expect((await client.readText(S, ["plugins", "new", "a.yml"])).toString()).toBe("a: 1");
+    await client.write(S, ["plugins", "new", "a.yml"], pieces());
+    expect(await readFile(at("plugins", "new", "a.yml"), "utf-8")).toBe("");
+    await client.mkdir(S, ["empty", "below"]);
+    await client.rename(S, ["plugins", "new"], ["empty", "moved"]);
+    expect(await readdir(at("empty"))).toEqual(["below", "moved"]);
+    await client.remove(S, ["empty"]);
+    expect(await readdir(stand.folder)).toEqual(["plugins"]);
+  });
+
+  it("arrive in one piece, however large", async () => {
+    const big = Buffer.alloc(3 * 1024 * 1024 + 5, "abc");
+    await client.write(S, ["big.bin"], pieces(big));
+    const { size, bytes } = await client.read(S, ["big.bin"]);
+    expect(size).toBe(big.byteLength);
+    expect((await gathered(bytes)).equals(big)).toBe(true);
+  });
+
+  it("keep what they were when a write breaks off", async () => {
+    await writeFile(at("a.txt"), "before");
+    async function* broken() {
+      yield Buffer.from("half");
+      throw new Error("The panel went away");
+    }
+    await expect(client.write(S, ["a.txt"], broken())).rejects.toThrow(/went away/);
+    await expect.poll(() => readdir(stand.folder)).toEqual(["a.txt"]);
+    expect(await readFile(at("a.txt"), "utf-8")).toBe("before");
+  });
+
+  it("are never overwritten by a new folder or a moved file", async () => {
+    await writeFile(at("a"), "a");
+    await writeFile(at("b"), "b");
+    await expect(client.rename(S, ["a"], ["b"])).rejects.toMatchObject(refused("FILE_EXISTS"));
+    await expect(client.mkdir(S, ["a"])).rejects.toMatchObject(refused("FILE_EXISTS"));
+    expect(await readFile(at("b"), "utf-8")).toBe("b");
+  });
+
+  it("are saved only over the version the edit began with", async () => {
+    const sha = (text: string) => createHash("sha256").update(text).digest("hex");
+    await client.write(S, ["a.yml"], pieces("one"), "none");
+    await expect(client.write(S, ["a.yml"], pieces("x"), "none")).rejects.toMatchObject(refused("FILE_CHANGED"));
+    await client.write(S, ["a.yml"], pieces("two"), sha("one"));
+    await expect(client.write(S, ["a.yml"], pieces("x"), sha("one"))).rejects.toMatchObject(refused("FILE_CHANGED"));
+    await expect(client.write(S, ["gone.yml"], pieces("x"), sha("one"))).rejects.toMatchObject(refused("FILE_CHANGED"));
+    expect(await readFile(at("a.yml"), "utf-8")).toBe("two");
+    expect(await readdir(stand.folder)).toEqual(["a.yml"]);
+  });
+
+  it("are not opened as text above the editor's size", async () => {
+    await writeFile(at("big.log"), Buffer.alloc(5 * 1024 * 1024 + 1));
+    await expect(client.readText(S, ["big.log"])).rejects.toMatchObject(refused("TOO_LARGE"));
+  });
+
+  it("are only there for a service with a folder: nothing is made for another", async () => {
+    await expect(client.write("Lobby-1", ["a"], pieces("x"))).rejects.toMatchObject(refused("NOT_FOUND"));
+    await expect(client.mkdir("Lobby-1", ["a"])).rejects.toMatchObject(refused("NOT_FOUND"));
+    await expect(client.list("Lobby-1", [])).rejects.toMatchObject(refused("NOT_FOUND"));
+    expect(await readdir(stand.services)).toEqual([S]);
+  });
+});
+
+describe("a link a plugin put there", () => {
+  beforeEach(async () => {
+    await writeFile(path.join(stand.outside, "secret.txt"), "secret");
+    await symlink(stand.outside, at("linked"), "dir");
+    await symlink(path.join(stand.outside, "secret.txt"), at("file-link"), "file");
+  });
+
+  it("is not read through, as a file or as a folder on the way", async () => {
+    await expect(client.readText(S, ["file-link"])).rejects.toMatchObject(refused("LINK_REFUSED"));
+    await expect(client.read(S, ["linked", "secret.txt"])).rejects.toMatchObject(refused("LINK_REFUSED"));
+    await expect(client.list(S, ["linked"])).rejects.toMatchObject(refused("LINK_REFUSED"));
+    await expect(client.pack(S, ["linked"], false)).rejects.toMatchObject(refused("LINK_REFUSED"));
+  });
+
+  it("is not written through", async () => {
+    await expect(client.write(S, ["file-link"], pieces("x"))).rejects.toMatchObject(refused("LINK_REFUSED"));
+    await expect(client.write(S, ["linked", "new.txt"], pieces("x"))).rejects.toMatchObject(refused("LINK_REFUSED"));
+    await expect(client.mkdir(S, ["linked", "new"])).rejects.toMatchObject(refused("LINK_REFUSED"));
+    await writeFile(at("a"), "a");
+    await expect(client.rename(S, ["a"], ["linked", "a"])).rejects.toMatchObject(refused("LINK_REFUSED"));
+    await expect(client.rename(S, ["linked", "secret.txt"], ["mine"])).rejects.toMatchObject(refused("LINK_REFUSED"));
+    expect(await readdir(stand.outside)).toEqual(["secret.txt"]);
+    expect(await readFile(path.join(stand.outside, "secret.txt"), "utf-8")).toBe("secret");
+  });
+
+  it("goes as the link it is: nothing behind it is removed", async () => {
+    await expect(client.remove(S, ["linked", "secret.txt"])).rejects.toMatchObject(refused("LINK_REFUSED"));
+    await client.remove(S, ["linked"]);
+    await client.remove(S, ["file-link"]);
+    expect(await readdir(stand.folder)).toEqual([]);
+    expect(await readdir(stand.outside)).toEqual(["secret.txt"]);
+  });
+
+  it("is not followed in place of the service's own folder, nor above it", async () => {
+    await writeFile(path.join(stand.outside, "x"), "x");
+    await symlink(stand.outside, path.join(stand.services, "Evil-1"), "dir");
+    await expect(client.list("Evil-1", [])).rejects.toMatchObject(refused("NOT_FOUND"));
+    await expect(client.readText("Evil-1", ["x"])).rejects.toMatchObject(refused("NOT_FOUND"));
+    // CloudNet's user may even turn "services" itself into a link.
+    await mkdir(path.join(stand.outside, S));
+    await rename(stand.services, `${stand.services}-moved`);
+    await symlink(stand.outside, stand.services, "dir");
+    await expect(client.list(S, [])).rejects.toMatchObject(refused("LINK_REFUSED"));
+    await expect(client.write(S, ["y"], pieces("y"))).rejects.toMatchObject(refused("LINK_REFUSED"));
+    await rm(stand.services);
+    await rename(`${stand.services}-moved`, stand.services);
+  });
+});
+
+describe("a request the runner would never write", () => {
+  it.each([
+    ["another service's files by a path", { op: "read", service: S, path: "../Other-1/ops.json", text: true }],
+    ["CloudNet's config", { op: "read", service: S, path: "../../../config.json", text: true }],
+    ["an absolute path", { op: "list", service: S, path: "/etc" }],
+    ["a service that is a path", { op: "list", service: "../..", path: "" }],
+    ["the key a service speaks to its node with", { op: "read", service: S, path: ".wrapper/wrapper.json", text: true }],
+    ["the service's whole folder removed", { op: "remove", service: S, path: "" }],
+    ["something else", { op: "run", service: S, path: "a" }],
+  ])("is refused: %s", async (_what, request) => {
+    await mkdir(at(".wrapper"));
+    await writeFile(at(".wrapper", "wrapper.json"), "key");
+    expect(await raw(JSON.stringify(request))).toMatchObject({ ok: false, code: "REFUSED" });
+    expect(await readdir(stand.folder)).toEqual([".wrapper"]);
+  });
+
+  it("is refused when it is no request at all", async () => {
+    expect(await raw("{")).toMatchObject({ ok: false, code: "REFUSED" });
+    expect(await raw("x".repeat(70_000))).toMatchObject({ ok: false });
+  });
+});
+
+describe("who asks", () => {
+  it("is checked before a byte is read", async () => {
+    const guarded = await filesStand({ admit: async () => "The helper takes requests from the runner's user only" });
+    try {
+      await expect(guarded.client.list(S, [])).rejects.toMatchObject(refused("REFUSED"));
+    } finally {
+      await guarded.close();
+    }
+  });
+
+  it("is told when the node has no such helper yet", async () => {
+    const none = new FilesClient({ socketPath: process.platform === "win32" ? "\\\\.\\pipe\\aethera-none" : "/nonexistent/s" });
+    await expect(none.list(S, [])).rejects.toMatchObject(refused("FILES_HELPER_MISSING"));
+  });
+});
+
+describe("a restore's folders", () => {
+  const B = "0123456789abcdef01234567";
+  const limits = { entries: 100, bytes: 1_000_000 };
+
+  async function packed(): Promise<Buffer> {
+    return gathered((await client.pack(S, [], true)).bytes);
+  }
+
+  it("take the service's place in one step, and give it back", async () => {
+    await mkdir(at("world", "region"), { recursive: true });
+    await writeFile(at("world", "region", "r.0.0.mca"), "old world");
+    await mkdir(at(".wrapper"));
+    await writeFile(at(".wrapper", "wrapper.json"), "key");
+    const tar = await packed();
+    await writeFile(at("world", "region", "r.0.0.mca"), "new world");
+    await writeFile(at("since.txt"), "made since");
+
+    await client.unpack(S, B, limits, pieces(tar));
+    expect(await readFile(at("world", "region", "r.0.0.mca"), "utf-8")).toBe("new world");
+    await client.swap(S, B);
+    expect(await readFile(at("world", "region", "r.0.0.mca"), "utf-8")).toBe("old world");
+    // What came after the backup is gone; CloudNet's own folder is the one that was there.
+    expect((await readdir(stand.folder)).sort()).toEqual([".wrapper", "world"]);
+
+    await client.swapBack(S, B);
+    expect(await readFile(at("world", "region", "r.0.0.mca"), "utf-8")).toBe("new world");
+    expect((await readdir(stand.folder)).sort()).toEqual([".wrapper", "since.txt", "world"]);
+    await client.settle(S, B);
+    expect(await readdir(stand.services)).toEqual([S]);
+  });
+
+  it("never leave the service without a folder, also when the node went down in the middle of a swap", async () => {
+    await writeFile(at("a"), "a");
+    await client.unpack(S, B, limits, pieces(await packed()));
+    // Between the two renames.
+    await rename(stand.folder, path.join(stand.services, `.aethera-old-${B}`));
+    await client.settle(S, B);
+    expect(await readdir(stand.services)).toEqual([S]);
+    expect(await readFile(at("a"), "utf-8")).toBe("a");
+  });
+
+  it("are refused a link in place of what was unpacked", async () => {
+    await writeFile(at("a"), "a");
+    await symlink(stand.outside, path.join(stand.services, `.aethera-restore-${B}`), "dir");
+    await expect(client.swap(S, B)).rejects.toMatchObject(refused("NOT_FOUND"));
+    expect(await readFile(at("a"), "utf-8")).toBe("a");
+  });
+});
+
+describe("what a service's folder holds", () => {
+  it("is measured without what links lead to", async () => {
+    await writeFile(path.join(stand.outside, "big"), Buffer.alloc(5000));
+    await symlink(stand.outside, at("linked"), "dir");
+    await mkdir(at("world"));
+    await writeFile(at("world", "a"), Buffer.alloc(100));
+    const measured = await client.measure(S);
+    expect(measured).toMatchObject({ entries: 2, bytes: 100 });
+    expect(measured.free).toBeGreaterThan(0);
+  });
+
+  it("is packed without links, and says how much it left out", async () => {
+    await symlink(stand.outside, at("linked"), "dir");
+    await writeFile(at("a"), "a");
+    await link(at("a"), at("b"));
+    const { bytes } = await client.pack(S, [], true);
+    let end;
+    for (;;) {
+      const { done, value } = await bytes.next();
+      if (done) {
+        end = value;
+        break;
+      }
+    }
+    expect(end).toMatchObject({ entries: 2, bytes: 2, skipped: 1 });
+  });
+});

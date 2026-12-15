@@ -57,6 +57,8 @@ export function NodeRemoveDialog({
   const [busy, setBusy] = useState(false);
   const [removed, setRemoved] = useState<Removed | null>(null);
   const [failed, setFailed] = useState(false);
+  // The ports are being closed: removing the node meanwhile would make the later closes fail unseen.
+  const [closingPorts, setClosingPorts] = useState(false);
 
   const nodeId = node?.id;
   useEffect(() => {
@@ -90,7 +92,8 @@ export function NodeRemoveDialog({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ leaveData }),
       });
-      const body = (await res.json().catch(() => null)) as (Removed & { error?: string }) | null;
+      const body = (await res.json().catch(() => null)) as (Removed & { error?: string; code?: string }) | null;
+      if (body?.code === "NODE_IN_CLUSTER") throw new Error(t("networkCluster.errors.nodeInCluster"));
       if (!res.ok || !body) throw new Error(body?.error ?? String(res.status));
       toast.success(t("admin.nodes.removal.removedToast", { name: node.name }));
       setRemoved(body);
@@ -143,7 +146,9 @@ export function NodeRemoveDialog({
             )}
             {failed && <p className="text-sm text-destructive">{t("admin.nodes.errors.load")}</p>}
             {node?.local && <p className="text-sm text-muted-foreground">{t("nodes.local.leaves")}</p>}
-            {node?.role === "cloudnet" && !node.local && <CloudnetResidue node={node} />}
+            {node?.role === "cloudnet" && !node.local && node.state !== "pending" && (
+              <CloudnetResidue node={node} onClosingChange={setClosingPorts} />
+            )}
             {holds && (
               <div className="space-y-3 rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-sm">
                 <p className="flex items-start gap-2 text-foreground">
@@ -189,7 +194,7 @@ export function NodeRemoveDialog({
               </Button>
               <Button
                 variant="destructive"
-                disabled={busy || !left || (holds && !leaveData)}
+                disabled={busy || closingPorts || !left || (holds && !leaveData)}
                 onClick={() => void remove()}
               >
                 {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Trash2 className="mr-1 h-4 w-4" />}

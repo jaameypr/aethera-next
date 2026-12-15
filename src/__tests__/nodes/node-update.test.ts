@@ -273,6 +273,18 @@ describe("updating a CloudNet node's runner", () => {
   const record = async (nodeId: string) => (await NodeModel.findById(nodeId).lean())?.update;
   const logged = async () => (await ProjectLogModel.find({ action: "NODE_UPDATED" }).lean()).map((l) => ({ by: l.actor.toString(), ...l.details }));
 
+  it("needs no update before its first session: its record has the version of its enrollment, and no protocol yet", async () => {
+    const enrolled = await cloudnetNode({ runnerProtocol: undefined });
+    const shown = async () => (await nodes.listNodes()).find((n) => n.id === enrolled);
+    expect(await shown()).toMatchObject({ runnerSupport: null, updatesItself: false });
+    expect(await updates.startAllRunnerUpdates(admin.toString())).toEqual({ started: [], skipped: [] });
+    await NodeModel.updateOne({ _id: enrolled }, { $set: { runnerProtocol: PROTOCOL } });
+    expect(await shown()).toMatchObject({ runnerSupport: "update", updatesItself: true });
+    // A servers runner without one is from before the protocol had a number.
+    const servers = await activeNode({ runnerProtocol: undefined });
+    expect((await nodes.listNodes()).find((n) => n.id === servers)?.runnerSupport).toBe("too-old");
+  });
+
   it("orders cloudnet.update with the version and the SHA-256s the panel pins, never node.update, and puts it on record", async () => {
     const servers = await activeNode();
     const nodeId = await cloudnetNode();
@@ -349,6 +361,28 @@ describe("updating a CloudNet node's runner", () => {
     await updates.startRunnerUpdate(servers, admin.toString());
     await flush();
     expect((await record(servers))?.state).toBe("failed");
+  });
+
+  it("shows one that went back after the panel had seen the new runner, and logged it as done, as failed", async () => {
+    const nodeId = await cloudnetNode();
+    await updates.startRunnerUpdate(nodeId, admin.toString());
+    await flush();
+    await updates.noteRunnerVersion(nodeId, said("1.5.0"), { runnerVersion: "1.4.0" });
+    expect(await record(nodeId)).toBeUndefined();
+    await ProjectLogModel.deleteMany({});
+
+    // The helper did not see the new runner's session and put the one before back.
+    const error = "The new runner had no session with the panel within 120 s";
+    const back = said("1.4.0", { updateFailed: { version: "1.5.0", error } });
+    await updates.noteRunnerVersion(nodeId, back, { runnerVersion: "1.5.0" });
+    await updates.noteRunnerVersion(nodeId, back, { runnerVersion: "1.4.0" });
+    expect((await nodes.listNodes()).find((n) => n.id === nodeId)?.update).toMatchObject({ state: "failed", error });
+    expect(await record(nodeId)).toMatchObject({ to: "1.5.0", fromVersion: "1.4.0" });
+    // Failed, once; not an update by hand to the older version.
+    expect(await logged()).toEqual([{ by: nodeId, nodeId, nodeName: expect.any(String), result: "failed", from: "1.4.0", to: "1.5.0", error }]);
+    // It can be ordered again.
+    await expect(updates.startRunnerUpdate(nodeId, admin.toString())).resolves.toEqual({ state: "updating" });
+    await flush();
   });
 
   it("is refused when the panel pins no CloudNet runner, the node's is newer or the same, or the node is away", async () => {

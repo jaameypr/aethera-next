@@ -27,16 +27,18 @@
  */
 export const CLOUDNET_REMOVE_FUNCTIONS = `# ── Removing a CloudNet node (--role cloudnet --uninstall) ──────────────────
 
-# The backups of CloudNet's static services: beside the runner's folder, so
-# that its key goes and they stay.
-CN_BACKUPS=/var/lib/aethera/cloudnet-backups
 # In each folder that stays: what it is, and the sign that it was Aethera's.
 CN_KEPT_NOTE=AETHERA-KEPT.txt
 # This script, kept on the node by the install: its way off without the panel.
 CN_SCRIPT=$LIB_DIR/cloudnet-node.sh
 # Every unit of a CloudNet node, in the order they stop: the runner first, so
-# that the panel orders nothing more; CloudNet last, which takes longest.
-CN_UNITS="aethera-runner.service aethera-cloudnet-helper.socket aethera-cloudnet-helper@.service aethera-cloudnet-files.socket aethera-cloudnet-files@.service cloudnet.service"
+# that the panel orders nothing more; CloudNet after all that could start it,
+# and the cluster's WireGuard, which it listens on, after it.
+CN_UNITS="aethera-runner.service aethera-cloudnet-helper.socket aethera-cloudnet-helper@.service aethera-cloudnet-files.socket aethera-cloudnet-files@.service aethera-cloudnet-update.service cloudnet.service aethera-wireguard.service"
+# The cluster's interface, and the metric that marks the route for its range
+# (host/cloudnet/helper/wireguard-system.ts).
+CN_INTERFACE=aethera0
+CN_ROUTE_METRIC=4294967294
 
 # Keeps this panel's install script on the node. Without it the node is
 # complete all the same.
@@ -152,9 +154,10 @@ cn_ufw_back() {
   cn_theirs=$(printf '%s\\n' "$cn_rules" | grep '^ufw ' | grep -v " comment 'aethera-[a-z0-9-]*'\\$")
   cn_saved=$CN_HELPER_STATE/ufw-before
   # Next to the panel the firewall is the owner's, and a servers node's rules
-  # may be in it: only the rule of the node next to the panel goes.
+  # may be in it: only the rules of the node next to the panel and of its
+  # cluster go.
   if [ -n "$cn_is_local" ]; then
-    cn_not=$(printf '%s\\n' "$cn_ours" | grep " comment 'aethera-cloudnet'\\$" | cn_ufw_take)
+    cn_not=$(printf '%s\\n' "$cn_ours" | grep " comment 'aethera-\\(cloudnet\\|wireguard\\|cluster\\)'\\$" | cn_ufw_take)
     [ -z "$cn_not" ] || cn_ufw_left="ufw did not take these rules away: $cn_not."
     return 0
   fi
@@ -183,10 +186,28 @@ cn_ufw_back() {
 }
 
 # What other parts of a CloudNet node put on the machine, taken away here:
-# its units are stopped, its state is still there. Each part adds a line.
+# its units are stopped, its state is still there. Each part adds a line, and
+# what it could not take away to cn_more_left.
 cn_remove_more() {
+  cn_more_left=
+  cn_wireguard_off
   # Next to the panel: the rights on its folders, the rules and the drop-ins.
+  # After the cluster's interface: nothing comes in on it without those rules.
   [ -z "$cn_is_local" ] || cl_undo
+}
+
+# The cluster's WireGuard: its interface, and the route that keeps its range
+# off the machine's own routes. The kernel is asked for them, not the helper's
+# files: those may be gone already. They, and the key, go with their folder.
+cn_wireguard_off() {
+  command -v ip >/dev/null 2>&1 || return 0
+  if ip link show dev "$CN_INTERFACE" >/dev/null 2>&1; then
+    ip link delete dev "$CN_INTERFACE" >/dev/null 2>&1 || cn_more_left="$cn_more_left, the network interface $CN_INTERFACE"
+  fi
+  for cn_range in $(ip -4 route show 2>/dev/null | sed -n "s|^unreachable \\(10\\.[0-9.]*/24\\) .*metric $CN_ROUTE_METRIC\\( .*\\)*\$|\\1|p"); do
+    ip route delete unreachable "$cn_range" metric "$CN_ROUTE_METRIC" >/dev/null 2>&1 ||
+      cn_more_left="$cn_more_left, the route unreachable $cn_range"
+  done
 }
 
 # Makes the folder $1 root's alone, with a note that says what it is.
@@ -264,6 +285,8 @@ cn_remove() {
   # A dropped SSH session must not cut it short.
   trap '' HUP PIPE
   say "Stopping the runner..."
+  # An update of CloudNet at work is not waited for: its stop would take CloudNet back first.
+  systemctl kill -s KILL aethera-cloudnet-update.service >/dev/null 2>&1
   for cn_unit_name in $CN_UNITS; do
     [ "$cn_unit_name" != cloudnet.service ] || say "Stopping CloudNet and its services (they save their worlds first, which can take minutes)..."
     case "$cn_unit_name" in
@@ -291,8 +314,8 @@ cn_remove() {
   systemctl daemon-reload >/dev/null 2>&1
   systemctl reset-failed $CN_UNITS >/dev/null 2>&1
 
-  cn_ufw_back
   cn_remove_more
+  cn_ufw_back
   rm -f "$CN_BIN/aethera-runner" "$CN_BIN/aethera-runner.new" "$CN_BIN/aethera-runner.old"
   rm -rf --one-file-system "$CN_STATE" "$CN_HELPER_STATE"
 
@@ -314,6 +337,8 @@ cn_remove() {
 
   # The mark last, and only once nothing but the mark and the data is left.
   if [ -n "$PURGE" ]; then cn_leftovers "$CN_ETC"; else cn_leftovers "$CN_ETC" "$CN_DIR" "$CN_BACKUPS"; fi
+  cn_left="$cn_left$cn_more_left"
+  cn_left=\${cn_left#, }
   [ -z "$cn_not_kept" ] || cn_left="\${cn_left:+$cn_left, }not made root's alone:$cn_not_kept"
   [ -z "$cn_ufw_undone" ] || say "$cn_ufw_undone"
   [ -z "$cn_ufw_left" ] || say "$cn_ufw_left"

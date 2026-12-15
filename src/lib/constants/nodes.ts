@@ -22,3 +22,8 @@ export function networkLogKey(networkId: string): string {
  * keeps the script there (CN_SCRIPT in lib/nodes/install-cloudnet-remove.ts).
  */
 export const CLOUDNET_UNINSTALL_ON_NODE = "sudo sh /usr/local/lib/aethera/cloudnet-node.sh --role cloudnet --uninstall";
+
+/** What updates CloudNet on its node without the panel (host/cloudnet/main.ts, update-cloudnet). */
+export function cloudnetUpdateOnNode(version: string): string {
+  return `sudo /usr/local/bin/aethera-runner update-cloudnet ${version}`;
+}

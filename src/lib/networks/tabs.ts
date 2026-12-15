@@ -10,6 +10,7 @@ import type { NetworkPermission } from "./permissions";
  * This file imports only a type, so client components may import it.
  */
 export type NetworkTabId =
+  | "overview"
   | "services"
   | "console"
   | "templates"
@@ -29,11 +30,12 @@ export interface NetworkTab {
 
 /** In the order they are shown. */
 export const NETWORK_TABS: readonly NetworkTab[] = Object.freeze([
-  { id: "services", permission: "network.view", ready: false },
+  { id: "overview", permission: "network.view", ready: true },
+  { id: "services", permission: "network.view", ready: true },
   { id: "console", permission: "network.node-console", ready: true },
-  { id: "templates", permission: "network.templates", ready: false },
-  { id: "players", permission: "network.view", ready: false },
-  { id: "backups", permission: "network.backups", ready: false },
+  { id: "templates", permission: "network.templates", ready: true },
+  { id: "players", permission: "network.view", ready: true },
+  { id: "backups", permission: "network.backups", ready: true },
   { id: "nodes", permission: "network.view", ready: true },
   { id: "members", permission: "network.view", ready: true },
   { id: "settings", permission: "network.settings", ready: true },
@@ -44,6 +46,7 @@ export function visibleTabs(permissions: ReadonlySet<NetworkPermission>): Networ
   return NETWORK_TABS.filter((tab) => tab.ready && permissions.has(tab.permission)).map((tab) => tab.id);
 }
 
+/** The overview is the network's own page, the others lie under it. */
 export function networkTabHref(key: string, id: NetworkTabId): string {
-  return `/networks/${key}/${id}`;
+  return id === "overview" ? `/networks/${key}` : `/networks/${key}/${id}`;
 }

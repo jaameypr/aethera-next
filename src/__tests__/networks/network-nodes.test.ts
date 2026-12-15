@@ -220,13 +220,16 @@ describe("adding a node to a network", () => {
     expect(await NodeModel.countDocuments()).toBe(1);
   });
 
-  it("refuses a second node in the network with 409 NETWORK_HAS_NODE", async () => {
+  it("adds a second node to the network, and writes each to its log", async () => {
     const f = await networkFixture();
     await grantNodesManage(f.users.admin);
     await add(f, f.users.admin, { name: "cn1" });
-    const res = await add(f, f.users.admin, { name: "cn2" });
-    expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ code: "NETWORK_HAS_NODE" });
+    expect((await add(f, f.users.admin, { name: "cn2" })).status).toBe(201);
+    const entries = await ProjectLogModel.find({ projectKey: `_network:${f.id}`, action: "NETWORK_NODE_ADDED" }).sort({ _id: 1 }).lean();
+    expect(entries.map((e) => [e.actor.toString(), (e.details as { nodeName: string }).nodeName])).toEqual([
+      [f.users.admin, "cn1"],
+      [f.users.admin, "cn2"],
+    ]);
   });
 
   it("refuses a node name that waits in another network with 409, and moves nothing", async () => {

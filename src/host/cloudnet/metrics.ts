@@ -59,7 +59,7 @@ function cores(): number {
 }
 
 /** The size and free space of the file system `dir` is on, within HOST_METRICS_MAX_MS. Throws if it is not there. */
-async function disk(dir: string): Promise<{ total: number; free: number }> {
+export async function disk(dir: string): Promise<{ total: number; free: number }> {
   const fs = await within(statfs(dir), HOST_METRICS_MAX_MS, "The file system of CloudNet's folder");
   return { total: fs.blocks * fs.bsize, free: fs.bavail * fs.bsize };
 }

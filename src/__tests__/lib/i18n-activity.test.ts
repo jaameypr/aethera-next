@@ -132,6 +132,29 @@ describe("the network actions (#57)", () => {
     }
   });
 
+  it("says a service's start, stop, restart and command, and how each ended (#59)", () => {
+    const details = { networkName: "Hub", service: "Lobby-1", command: "say {actor}" };
+    for (const dict of [en, de]) {
+      const t = buildT(dict);
+      for (const [action, forced] of [["NETWORK_SERVICE_STARTED"], ["NETWORK_SERVICE_STOPPED"], ["NETWORK_SERVICE_STOPPED", true], ["NETWORK_SERVICE_RESTARTED"]] as const) {
+        const labels = [undefined, "requested", "refused", "unknown"].map((result) => formatActivityLabel(t, action, "ada", { ...details, forced, result }));
+        expect(new Set(labels).size).toBe(4);
+        for (const label of labels) {
+          expect(label).not.toContain("activity.");
+          for (const part of ["ada", "Lobby-1", "Hub"]) expect(label).toContain(part);
+        }
+      }
+      expect(formatActivityLabel(t, "NETWORK_SERVICE_STOPPED", "ada", { ...details, forced: true })).not.toBe(
+        formatActivityLabel(t, "NETWORK_SERVICE_STOPPED", "ada", details),
+      );
+      for (const outcome of ["requested", "refused"]) {
+        const parts = activityLabelParts(t, "NETWORK_SERVICE_COMMAND", "ada", { ...details, outcome });
+        expect(parts.filter((p) => "command" in p)).toEqual([{ command: "say {actor}" }]);
+        expect(parts.map((p) => ("command" in p ? "" : p.text)).join("")).toContain("Lobby-1");
+      }
+    }
+  });
+
   it("has a label and an audit label for every new action, in en and de, and the network group", () => {
     for (const dict of [en, de]) {
       for (const action of NEW_ACTIONS) {
@@ -141,6 +164,57 @@ describe("the network actions (#57)", () => {
       expect(dict.activity.actions.NETWORK_CONSOLE_COMMAND_HINT).toBeTypeOf("string");
       expect(dict.activity.actions.NETWORK_CONSOLE_COMMAND_REFUSED).toBeTypeOf("string");
       expect(dict.activity.audit.groups.network).toBeTypeOf("string");
+    }
+  });
+});
+
+describe("the player actions (#62)", () => {
+  const kicked = { networkName: "Hub", playerName: "Anna", outcome: "requested" };
+  const sent = { ...kicked, server: "Lobby-1" };
+
+  it.each([
+    ["en", en, "ada kicked Anna from network Hub", "ada sent Anna to Lobby-1 in network Hub"],
+    ["de", de, "ada hat Anna aus dem Netzwerk Hub geworfen", "ada hat Anna im Netzwerk Hub zu Lobby-1 geschickt"],
+  ])("says who was kicked or sent, in %s", (_name, dict, k, s) => {
+    const t = buildT(dict);
+    expect(formatActivityLabel(t, "NETWORK_PLAYER_KICKED", "ada", kicked)).toBe(k);
+    expect(formatActivityLabel(t, "NETWORK_PLAYER_SENT", "ada", sent)).toBe(s);
+  });
+
+  it("says that a refused one was not done, and writes out what cannot be seen in a name", () => {
+    const t = buildT(en);
+    expect(formatActivityLabel(t, "NETWORK_PLAYER_KICKED", "ada", { ...kicked, outcome: "refused" })).toContain("not done");
+    expect(formatActivityLabel(t, "NETWORK_PLAYER_SENT", "ada", { ...sent, outcome: "refused" })).toContain("not done");
+    expect(formatActivityLabel(t, "NETWORK_PLAYER_KICKED", "ada", { ...kicked, playerName: "A\u200bnna" })).not.toContain("\u200b");
+  });
+});
+
+describe("the changes of a network's cluster (#63)", () => {
+  const details = { networkName: "Hub", nodeName: "vm-b" };
+
+  it("say what was asked for, what failed, what was taken back and what is done, in both languages", () => {
+    for (const dict of [en, de]) {
+      const t = buildT(dict);
+      for (const action of ["NETWORK_NODE_CONNECTED", "NETWORK_CLUSTER_APPLIED", "NETWORK_NODE_REMOVED", "NETWORK_NODE_STANDALONE"]) {
+        const labels = [undefined, "requested", "failed", "cancelled"].map((result) =>
+          formatActivityLabel(t, action, "ada", { ...details, ...(result ? { result } : {}) }),
+        );
+        expect(new Set(labels).size, action).toBe(4);
+        for (const label of labels) {
+          expect(label).toContain("ada");
+          expect(label).toContain("Hub");
+          expect(label).not.toMatch(/activity\.|[{}]/);
+          if (action !== "NETWORK_CLUSTER_APPLIED") expect(label).toContain("vm-b");
+        }
+      }
+      const shutOut = [undefined, "failed"].map((result) =>
+        formatActivityLabel(t, "NETWORK_NODE_SHUT_OUT", "ada", { ...details, revokedName: "vm-x", ...(result ? { result } : {}) }),
+      );
+      expect(new Set(shutOut).size).toBe(2);
+      for (const label of shutOut) expect(label).toMatch(/vm-b.*Hub.*vm-x.*ada/);
+      for (const action of ["NETWORK_NODE_ADDED", "NETWORK_NODE_ENDPOINT"]) {
+        expect(formatActivityLabel(t, action, "ada", details)).toMatch(/ada.*vm-b.*Hub/);
+      }
     }
   });
 });

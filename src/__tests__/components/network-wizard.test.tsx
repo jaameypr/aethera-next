@@ -190,10 +190,10 @@ describe("the create-network wizard", () => {
     await toStep2();
     routes["POST /api/networks/lobby-net/nodes"] = () => ({
       status: 409,
-      body: { error: "This network has a node; more come with clusters", code: "NETWORK_HAS_NODE" },
+      body: { error: "A network has at most 16 nodes", code: "NETWORK_FULL" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Create command" }));
-    await screen.findByText(/This network has a node already, or one that still waits for its install/);
+    await screen.findByText("This network has as many nodes as a network can have (16).");
     routes["POST /api/networks/lobby-net/nodes"] = () => ({ status: 409, body: { error: "Raw English", code: "SOMETHING_NEW" } });
     fireEvent.click(screen.getByRole("button", { name: "Create command" }));
     await screen.findByText("The node could not be added.");

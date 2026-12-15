@@ -229,7 +229,7 @@ describe("the ports dialog", () => {
     fireEvent.change(screen.getByLabelText("Port"), { target: { value: "25580" } });
     fireEvent.click(screen.getByRole("button", { name: /Open port/ }));
     await waitFor(() =>
-      expect(screen.getByText("Port changes for this node are still under way. Try again in a moment.")).toBeTruthy(),
+      expect(screen.getByText("Changes for this node are still under way. Try again in a moment.")).toBeTruthy(),
     );
   });
 
@@ -243,5 +243,33 @@ describe("the ports dialog", () => {
     render(<NodePortsDialog node={NODE} onClose={() => {}} />);
     await screen.findByRole("list");
     expect(calls.map((c) => c.key)).toEqual([`GET ${URL_PORTS}`]);
+  });
+});
+
+describe("the ports dialog and the node's line", () => {
+  it("ends its read when the dialog closes, so the node's line does not keep it (F6)", async () => {
+    const signals: AbortSignal[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.signal) signals.push(init.signal);
+      return real(input, init);
+    }) as unknown as typeof fetch;
+    const { rerender } = render(<NodePortsDialog node={NODE} onClose={() => {}} />);
+    await screen.findByRole("list");
+    expect(signals[0]?.aborted).toBe(false);
+    rerender(<NodePortsDialog node={null} onClose={() => {}} />);
+    expect(signals[0].aborted).toBe(true);
+  });
+
+  it.each([
+    ["BUSY", "Changes for this node are still under way. Try again in a moment."],
+    ["HELPER_BUSY", "The node's firewall helper is still at work on an earlier request, so nothing was changed. Try again in a minute."],
+  ])("says %s in its own words, not as an unknown outcome (F4)", async (code, text) => {
+    routes[`POST ${URL_PORTS}`] = () => ({ status: 409, body: { error: "x", code } });
+    render(<NodePortsDialog node={NODE} onClose={() => {}} />);
+    await screen.findByRole("list");
+    fireEvent.change(screen.getByLabelText("Port"), { target: { value: "25580" } });
+    fireEvent.click(screen.getByRole("button", { name: /Open port/ }));
+    expect(await screen.findByText(text)).toBeTruthy();
   });
 });

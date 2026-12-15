@@ -45,6 +45,17 @@ import {
   parseRestartAnswer,
   parseUpdatingAnswer,
 } from "./cloudnet";
+import {
+  CLOUDNET_FILES_ORDERS,
+  parseBackupList,
+  parseBackupMade,
+  parseBackupRestored,
+  parseFolderList,
+  parseTextRead,
+  parseTextWritten,
+} from "./cloudnet-files";
+import { parseCloudnetUpdateState } from "./cloudnet-releases";
+import { parseClusterConfigAnswer, parseClusterStatus, parseStoppingAnswer } from "./cluster";
 import type { BackupProgress, ContainerMetrics, HostCapacity, HostContainerEvent, LogLine } from "../types";
 import { LOCAL_MEMORY_MIN_MB, localPortsProblem, type LocalPorts } from "../rules/local-node";
 
@@ -210,6 +221,10 @@ export const SHARED_ORDERS = ["node.version", "node.capacity", "node.uptime", "n
  * helper, which checks each port again.
  *
  *   cloudnet.rest         a RestCall → a RestAnswer
+ *   cloudnet.restUpload   a BulkUpload → nothing: the bytes of a transfer,
+ *                         as a file of a template
+ *   cloudnet.restDownload a BulkDownload → nothing: a template's file, zip or
+ *                         list, sent as a transfer
  *   cloudnet.hostMetrics  {} → HostMetrics
  *   cloudnet.restart      {} → { state: "restarting" }
  *   cloudnet.ports        {} → PortList
@@ -217,15 +232,41 @@ export const SHARED_ORDERS = ["node.version", "node.capacity", "node.uptime", "n
  *   cloudnet.closePort    a PortSpec → PortList
  *   cloudnet.update       a release's version and SHA-256s (release.ts,
  *                         parseReleasePin) → { state: "updating" }
+ *   cloudnet.files.*      the files of a static service, and
+ *   cloudnet.backups.*    its backups on the node (protocol/cloudnet-files.ts);
+ *                         a runner from before them answers UNKNOWN_ORDER
+ *   cloudnet.updateCloudnet  a CloudnetUpdateOrder (cloudnet-releases.ts) →
+ *                         { state: "updating" }: CloudNet itself, in the
+ *                         background
+ *   cloudnet.updateState  {} → CloudnetUpdateState
+ * A network over several machines (protocol/cluster.ts), all through the root
+ * helper:
+ *   cloudnet.cluster        {} → ClusterStatus; makes the node's WireGuard
+ *                           key when it has none
+ *   cloudnet.wireguard      a WireguardSpec, { off: true }, or { keep: … }: no
+ *                           peer but these any more → ClusterStatus
+ *   cloudnet.clusterConfig  a ClusterConfigSpec, or { local: true }
+ *                           → { state: "restarting" | "saved" }
+ *   cloudnet.stop           {} → { state: "stopping" }: CloudNet stops, and
+ *                           stays off (a node that leaves its network)
  */
 export const CLOUDNET_ORDERS = [
   "cloudnet.rest",
+  "cloudnet.restUpload",
+  "cloudnet.restDownload",
   "cloudnet.hostMetrics",
   "cloudnet.restart",
   "cloudnet.ports",
   "cloudnet.openPort",
   "cloudnet.closePort",
   "cloudnet.update",
+  ...CLOUDNET_FILES_ORDERS,
+  "cloudnet.updateCloudnet",
+  "cloudnet.updateState",
+  "cloudnet.cluster",
+  "cloudnet.wireguard",
+  "cloudnet.clusterConfig",
+  "cloudnet.stop",
 ] as const;
 export type CloudnetOrderType = (typeof CLOUDNET_ORDERS)[number];
 
@@ -406,6 +447,10 @@ export const LARGE_ANSWERS: Partial<Record<OrderType, number>> = {
   "routing.restartRouter": ROUTING_ANSWER_MAX_BYTES,
   // A body of up to RELAY_BODY_MAX bytes, as JSON text: escaping makes it up to six times as long.
   "cloudnet.rest": ANSWER_MAX_BYTES,
+  // 5000 names of up to 255 characters each, all of them escaped.
+  "cloudnet.files.list": 4 * 1024 * 1024,
+  "cloudnet.files.read": ANSWER_MAX_BYTES,
+  "cloudnet.backups.list": 1024 * 1024,
 };
 
 export function answerMaxBytes(type: OrderType): number {
@@ -460,6 +505,8 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
     case "backups.receive":
     case "transfer.sendServer":
     case "transfer.receiveServer":
+    case "cloudnet.restUpload":
+    case "cloudnet.restDownload":
       return TRANSFER_ORDER_TIMEOUT_MS;
     case "backups.runJob":
     case "backups.create":
@@ -507,6 +554,32 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
     //   (HELPER_UPDATE_ASK_MAX_MS);
     case "cloudnet.update":
       return 10 * MINUTE;
+    // - the files of a service: the files helper ends each within 60 s, and a
+    //   remove, which goes file by file, within 10 min (cloudnet/files/client.ts);
+    case "cloudnet.files.list":
+    case "cloudnet.files.read":
+    case "cloudnet.files.write":
+    case "cloudnet.files.mkdir":
+    case "cloudnet.files.rename":
+      return 90_000;
+    case "cloudnet.files.remove":
+      return 11 * MINUTE;
+    case "cloudnet.files.upload":
+    case "cloudnet.files.download":
+    case "cloudnet.backups.download":
+      return TRANSFER_ORDER_TIMEOUT_MS;
+    case "cloudnet.backups.create":
+    case "cloudnet.backups.restore":
+      return BACKUP_JOB_ORDER_TIMEOUT_MS;
+    case "cloudnet.backups.list":
+    case "cloudnet.backups.remove":
+    // - the cluster's orders wait 80 s for the helper, which may have dozens
+    //   of firewall rules to write (HELPER_WIREGUARD_ASK_MAX_MS);
+    case "cloudnet.cluster":
+    case "cloudnet.wireguard":
+    case "cloudnet.clusterConfig":
+    case "cloudnet.stop":
+      return 2 * MINUTE;
     // - cloudnet.hostMetrics reads the disk within 10 s
     //   (cloudnet/metrics.ts HOST_METRICS_MAX_MS): the default 30 s below.
     default:
@@ -1016,12 +1089,33 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "routing.restartRouter": parseRoutingState,
   "firewall.status": parseFirewallState,
   "cloudnet.rest": parseRestAnswer,
+  "cloudnet.restUpload": nothing,
+  "cloudnet.restDownload": nothing,
   "cloudnet.hostMetrics": parseHostMetrics,
   "cloudnet.restart": parseRestartAnswer,
   "cloudnet.ports": parsePortList,
   "cloudnet.openPort": parsePortList,
   "cloudnet.closePort": parsePortList,
   "cloudnet.update": parseUpdatingAnswer,
+  "cloudnet.files.list": parseFolderList,
+  "cloudnet.files.read": parseTextRead,
+  "cloudnet.files.write": parseTextWritten,
+  "cloudnet.files.mkdir": nothing,
+  "cloudnet.files.rename": nothing,
+  "cloudnet.files.remove": nothing,
+  "cloudnet.files.upload": nothing,
+  "cloudnet.files.download": nothing,
+  "cloudnet.backups.create": parseBackupMade,
+  "cloudnet.backups.list": parseBackupList,
+  "cloudnet.backups.restore": parseBackupRestored,
+  "cloudnet.backups.remove": nothing,
+  "cloudnet.backups.download": nothing,
+  "cloudnet.updateCloudnet": parseUpdatingAnswer,
+  "cloudnet.updateState": parseCloudnetUpdateState,
+  "cloudnet.cluster": parseClusterStatus,
+  "cloudnet.wireguard": parseClusterStatus,
+  "cloudnet.clusterConfig": parseClusterConfigAnswer,
+  "cloudnet.stop": parseStoppingAnswer,
   "transfer.markServer": nothing,
   "transfer.unmarkServer": nothing,
   "transfer.listServer": parseFolderListing,

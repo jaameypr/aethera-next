@@ -1,8 +1,16 @@
 import { localNode } from "@/lib/nodes/local-node";
 import { addNode, isNodeName } from "@/lib/nodes/node.service";
-import { cloudnetInstallCommand, cloudnetSetup, cloudnetUninstallCommand, isProxyPort } from "@/lib/nodes/setup";
+import {
+  cloudnetInstallCommand,
+  cloudnetSetup,
+  cloudnetUninstallCommand,
+  cloudnetUpdateCommand,
+  isProxyPort,
+} from "@/lib/nodes/setup";
 import { checkPermission } from "@/lib/services/permission-check";
-import { listNodesOfNetwork } from "@/lib/networks/network-nodes";
+import { networkCloudnetView } from "@/lib/networks/cloudnet-update";
+import { logNetworkAction } from "@/lib/networks/network-log";
+import { listNodesOfNetwork, runnersOfNetwork } from "@/lib/networks/network-nodes";
 import { jsonObject, notAnObject, withNetwork } from "@/lib/networks/route";
 import { PROXY_PORT_DEFAULT } from "@/host/protocol/cloudnet";
 import { LOCAL_PROXY_PORT_DEFAULT, LOCAL_SERVICE_PORTS_DEFAULT, localPortsProblem } from "@/host/rules/local-node";
@@ -23,7 +31,9 @@ const LOCAL_PORT_RULE = `The proxy's port is outside the services' ports on the 
  * the panel can add CloudNet nodes now (without its address or runner pin).
  * Who may add them also sees whether the one place on the panel's own
  * machine is taken (#64), by whichever network's node.
- * Who may change nodes also gets what takes one off its machine.
+ * Who may change nodes also gets what takes one off its machine, and what
+ * each runner needs (`runners`, by node id) with the command that updates one
+ * by hand. `cloudnet` is the network's CloudNet version and its update.
  */
 export const GET = withNetwork("network.view", async (_req, { session, access }) => {
   const [nodes, canManage] = await Promise.all([
@@ -31,10 +41,17 @@ export const GET = withNetwork("network.view", async (_req, { session, access })
     checkPermission(session.userId, "nodes.manage"),
   ]);
   const setup = cloudnetSetup();
+  const [cloudnet, runners] = await Promise.all([
+    networkCloudnetView(access.id, canManage),
+    canManage ? runnersOfNetwork(access.id) : null,
+  ]);
   return Response.json(
     {
       nodes,
       canManage,
+      cloudnet,
+      runners,
+      runnerUpdateCommand: canManage ? cloudnetUpdateCommand() : null,
       setup: setup.ready ? { ready: true } : { ready: false, reason: setup.reason },
       ...(canManage ? { localPlace: (await localNode()) ? "taken" : "free" } : {}),
       uninstall: canManage ? { keep: cloudnetUninstallCommand(), purge: cloudnetUninstallCommand({ purge: true }) } : null,
@@ -82,6 +99,12 @@ export const POST = withNetwork(
       );
     }
     const added = await addNode(name, session.userId, { role: "cloudnet", network: { id: access.id } });
+    await logNetworkAction(access.id, "NETWORK_NODE_ADDED", session.userId, {
+      networkId: access.id,
+      networkName: access.name,
+      nodeId: added.nodeId,
+      nodeName: added.nodeName,
+    });
     return Response.json(
       {
         nodeId: added.nodeId,

@@ -1,7 +1,10 @@
 import { HostError } from "../errors";
+import { followLines, type Following } from "./live-log";
 import {
+  leftOutOf,
   RELAY_BODY_MAX,
   RELAY_METHODS,
+  RELAY_WHOLE_MAX,
   relayBodyBytes,
   relayCallProblem,
   type RelayCheckOptions,
@@ -29,7 +32,12 @@ import {
  * - The method and path are checked again here (relayCallProblem: the
  *   allowed pairs only), and the URL made of them must name exactly that
  *   path at CloudNet's own address.
- * - An answer of more than RELAY_BODY_MAX bytes is not read: TOO_LARGE.
+ * - An answer of more than RELAY_BODY_MAX bytes is not read: TOO_LARGE. One
+ *   with fields the panel is not given (leftOutOf) is read up to
+ *   RELAY_WHOLE_MAX, and goes on without them if that is small enough.
+ * - Bytes instead of JSON (the files of templates) go through `bytes`, for
+ *   bulk.ts alone: the paths it makes itself, the same token and address,
+ *   and limits of its own.
  *
  * Fails with a HostError: CLOUDNET_UNREACHABLE when CloudNet does not
  * answer, REST_AUTH_FAILED when it takes no credentials or token, TOO_LARGE,
@@ -56,7 +64,7 @@ export interface RestCredentials {
 
 class TooLarge extends Error {}
 
-function unreachable(err: unknown): HostError {
+export function unreachable(err: unknown): HostError {
   const timedOut = err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
   const cause = (err as { cause?: { code?: unknown } } | null)?.cause?.code;
   return new HostError(
@@ -95,6 +103,24 @@ async function readAtMost(res: Response, max: number): Promise<string> {
   return Buffer.concat(chunks).toString("utf-8");
 }
 
+/** The JSON `body` without the fields `names`, at any depth; nothing of a body that is not JSON, as it cannot be looked through. */
+function without(body: string, names: ReadonlySet<string>): string {
+  try {
+    return JSON.stringify(JSON.parse(body, (name, value: unknown) => (names.has(name) ? undefined : value)));
+  } catch {
+    return "";
+  }
+}
+
+/** The answer's body as the panel is given it; TooLarge past RELAY_BODY_MAX. */
+async function bodyOf(res: Response, call: RestCall): Promise<string> {
+  const names = leftOutOf(call.method, call.path);
+  if (!names) return readAtMost(res, RELAY_BODY_MAX);
+  const body = without(await readAtMost(res, RELAY_WHOLE_MAX), names);
+  if (Buffer.byteLength(body) > RELAY_BODY_MAX) throw new TooLarge();
+  return body;
+}
+
 function contentTypeOf(res: Response): string | null {
   const type = res.headers.get("content-type");
   if (type === null || type.length > CONTENT_TYPE_MAX || /\p{C}/u.test(type)) return null;
@@ -118,11 +144,11 @@ export class RestRelay {
     credentials: () => Promise<RestCredentials>;
     fetch?: typeof fetch;
     now?: () => number;
-    /** For tests: the most a request may take. */
+    /** The most a request may take: longer for the runner's own calls, one of which waits for a server to stop. */
     timeoutMs?: number;
-    /** For tests: the most a call may take, all its requests together. */
+    /** The most a call may take, all its requests together. */
     callMaxMs?: number;
-    /** For tests: other pairs than RELAY_ALLOWED. */
+    /** Other pairs than RELAY_ALLOWED: the runner's own calls (backups/control.ts), never the panel's. */
     allowed?: RelayPairs;
   }) {
     const url = new URL(o.baseUrl);
@@ -150,31 +176,73 @@ export class RestRelay {
       }
       body = JSON.stringify(c.body);
     }
-    const search = new URLSearchParams(c.query).toString();
-    const url = `${this.origin}${c.path}${search ? `?${search}` : ""}`;
-    const parsed = new URL(url);
-    if (parsed.origin !== this.origin || parsed.pathname !== c.path) throw new HostError("PATH_REFUSED", "The path does not stay a path");
-
-    const deadline = AbortSignal.timeout(this.callMaxMs);
-    const token = await this.untilDeadline(this.bearer(), deadline);
-    let res = await this.send(url, c.method, `Bearer ${token}`, body, deadline);
-    if (res.status === 401) {
-      await res.body?.cancel().catch(() => {});
-      this.forget(token);
-      res = await this.send(url, c.method, `Bearer ${await this.untilDeadline(this.bearer(), deadline)}`, body, deadline);
-      if (res.status === 401) {
-        await res.body?.cancel().catch(() => {});
-        throw authFailed("CloudNet's REST API refused the runner's token twice");
-      }
-    }
+    const res = await this.authorized(this.urlOf(c.path, c.query), c.method, body, AbortSignal.timeout(this.callMaxMs), this.timeoutMs);
     try {
-      return { status: res.status, contentType: contentTypeOf(res), body: await readAtMost(res, RELAY_BODY_MAX) };
+      return { status: res.status, contentType: contentTypeOf(res), body: await bodyOf(res, c) };
     } catch (err) {
       if (err instanceof TooLarge) {
         throw new HostError("TOO_LARGE", `CloudNet's answer is larger than the relay takes (${RELAY_BODY_MAX} bytes)`);
       }
       throw unreachable(err);
     }
+  }
+
+  /**
+   * Every line CloudNet writes to the WebSocket at `path` from now on: a
+   * service's console. null where it opens none; what was opened may end at
+   * any time (`Following.ended`).
+   */
+  async follow(path: string, onLine: (line: string) => void): Promise<Following | null> {
+    const problem = relayCallProblem("GET", path, this.allowed);
+    if (problem) throw new HostError("PATH_REFUSED", problem);
+    const token = await this.untilDeadline(this.bearer(), AbortSignal.timeout(this.timeoutMs));
+    return followLines(`${this.origin}${path}`, `Bearer ${token}`, onLine);
+  }
+
+  /**
+   * A request of bulk.ts: the answer as it comes, its body unread, whatever
+   * its status. `signal` ends all of it, the body included; nothing else
+   * limits how long it takes.
+   */
+  async bytes(o: {
+    method: "GET" | "POST" | "DELETE";
+    path: string;
+    query: Record<string, string>;
+    body?: Uint8Array<ArrayBuffer>;
+    signal: AbortSignal;
+  }): Promise<Response> {
+    return this.authorized(this.urlOf(o.path, o.query), o.method, o.body, o.signal, null);
+  }
+
+  /** The address of a call: at CloudNet's own, and exactly that path. */
+  private urlOf(path: string, query: Record<string, string>): string {
+    const search = new URLSearchParams(query).toString();
+    const url = `${this.origin}${path}${search ? `?${search}` : ""}`;
+    const parsed = new URL(url);
+    if (parsed.origin !== this.origin || parsed.pathname !== path) throw new HostError("PATH_REFUSED", "The path does not stay a path");
+    return url;
+  }
+
+  /** A request with the runner's token, and once more with a new one where CloudNet does not take it. */
+  private async authorized(
+    url: string,
+    method: string,
+    body: string | Uint8Array<ArrayBuffer> | undefined,
+    deadline: AbortSignal,
+    timeoutMs: number | null,
+  ): Promise<Response> {
+    const token = await this.untilDeadline(this.bearer(), deadline);
+    let res = await this.send(url, method, `Bearer ${token}`, body, deadline, timeoutMs);
+    if (res.status === 401) {
+      await res.body?.cancel().catch(() => {});
+      this.forget(token);
+      res = await this.send(url, method, `Bearer ${await this.untilDeadline(this.bearer(), deadline)}`, body, deadline, timeoutMs);
+      if (res.status === 401) {
+        await res.body?.cancel().catch(() => {});
+        throw authFailed("CloudNet's REST API refused the runner's token twice");
+      }
+    }
+    return res;
   }
 
   /** `p`, unless the call's deadline comes first: then CLOUDNET_UNREACHABLE (a token asked for goes on, for the next call). */
@@ -196,18 +264,31 @@ export class RestRelay {
     });
   }
 
-  /** A request to CloudNet: no redirect followed, a time limit (and the call's deadline), and only the headers given here. */
-  private async send(url: string, method: string, authorization: string, body?: string, deadline?: AbortSignal): Promise<Response> {
+  /**
+   * A request to CloudNet: no redirect followed, a time limit (`timeoutMs`,
+   * or none but the deadline), and only the headers given here.
+   */
+  private async send(
+    url: string,
+    method: string,
+    authorization: string,
+    body?: string | Uint8Array<ArrayBuffer>,
+    deadline?: AbortSignal,
+    timeoutMs: number | null = this.timeoutMs,
+  ): Promise<Response> {
     const headers: Record<string, string> = { authorization };
-    if (body !== undefined) headers["content-type"] = "application/json";
-    const limit = AbortSignal.timeout(this.timeoutMs);
+    if (typeof body === "string") headers["content-type"] = "application/json";
+    else if (body !== undefined) headers["content-type"] = "application/octet-stream";
+    // As they are: a file compressed on the way would be unpacked here, past every limit.
+    if (timeoutMs === null) headers["accept-encoding"] = "identity";
+    const limits = [deadline, timeoutMs === null ? undefined : AbortSignal.timeout(timeoutMs)].filter((s) => s !== undefined);
     try {
       return await (this.fetcher ?? fetch)(url, {
         method,
         headers,
         ...(body !== undefined ? { body } : {}),
         redirect: "manual",
-        signal: deadline ? AbortSignal.any([deadline, limit]) : limit,
+        signal: AbortSignal.any(limits),
       });
     } catch (err) {
       throw unreachable(err);
