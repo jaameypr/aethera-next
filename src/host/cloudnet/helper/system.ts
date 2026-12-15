@@ -26,6 +26,8 @@ export interface HelperSystem {
   /** Whose the rules for `s` are, read from ufw's rule files (before an open). */
   existingRule(s: PortSpec): Promise<RuleOwner>;
   restartCloudnet(): Promise<void>;
+  /** Restarts the runner's own unit, and waits until systemd has started it (an update, update.ts). */
+  restartRunner(): Promise<void>;
 }
 
 export const UFW = "/usr/sbin/ufw";
@@ -181,6 +183,9 @@ export function realSystem(o: { ruleFiles?: readonly string[] } = {}): HelperSys
     async restartCloudnet() {
       // Not waited for: CloudNet takes seconds to come up, the runner is told it restarts.
       await run(SYSTEMCTL, ["restart", "--no-block", "cloudnet.service"]);
+    },
+    async restartRunner() {
+      await run(SYSTEMCTL, ["restart", "aethera-runner.service"]);
     },
   };
 }

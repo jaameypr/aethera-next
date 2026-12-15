@@ -3,8 +3,9 @@ import { constants } from "node:fs";
 import { link, open, rename, unlink } from "node:fs/promises";
 
 /**
- * An exclusive lock for the root helper's port book: a file made with
- * O_CREAT|O_EXCL (mode 0600, in root's folder), holding its holder's pid.
+ * An exclusive lock of the root helper's, for its port book and for an
+ * update of the runner: a file made with O_CREAT|O_EXCL (mode 0600, in
+ * root's folder), holding its holder's pid.
  * Node has no flock(2); this is its equivalent for processes of one user
  * on one machine. A lock whose holder is gone, or that is older than the
  * most systemd lets a helper run (its holder was killed before it could
@@ -37,10 +38,23 @@ export interface LockOptions {
   /** A lock older than this is left behind: its holder ran past the most it may. */
   staleMs: number;
   pollMs?: number;
+  /** What the lock is, in an error; the port book's when not said. */
+  what?: string;
+  /** What it fails with when another holds the lock to the end of the wait. */
+  busy?: () => Error;
+  /** Told when it took over a lock left behind: its holder never came to the end of its work. */
+  onLeftBehind?: () => void;
   /** For tests: runs after a lock is judged stale, before it is moved aside. */
   beforeTakeover?: () => Promise<void>;
 }
 
+const BOOK_LOCK = "The port book's lock";
+
+/**
+ * Windows, where only the tests run: a file that is being deleted is there
+ * until its last handle is closed, and can neither be opened nor made anew.
+ */
+const beingDeleted = (code: string | undefined) => process.platform === "win32" && code === "EPERM";
 
 function alive(pid: number): boolean {
   try {
@@ -53,18 +67,19 @@ function alive(pid: number): boolean {
 }
 
 /** Whether the lock at `file` is gone, left behind, or held. */
-async function stateOf(file: string, staleMs: number): Promise<"gone" | "stale" | "held"> {
+async function stateOf(file: string, staleMs: number, what: string): Promise<"gone" | "stale" | "held"> {
   let handle;
   try {
     handle = await open(file, constants.O_RDONLY | NO_FOLLOW);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === "ENOENT") return "gone";
-    throw new Error(`The port book's lock cannot be read (${code ?? "error"})`);
+    if (beingDeleted(code)) return "held";
+    throw new Error(`${what} cannot be read (${code ?? "error"})`);
   }
   try {
     const info = await handle.stat();
-    if (!info.isFile()) throw new Error("The port book's lock is not a plain file");
+    if (!info.isFile()) throw new Error(`${what} is not a plain file`);
     if (Date.now() - info.mtimeMs > staleMs) return "stale";
     const buffer = Buffer.alloc(LOCK_MAX_BYTES + 1);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
@@ -80,47 +95,54 @@ async function stateOf(file: string, staleMs: number): Promise<"gone" | "stale" 
 /**
  * Removes the lock at `file` if it is still stale. It is moved aside first,
  * so of two takers only one has it; a lock that is held after all (a
- * taker's new one) is put back as it was.
+ * taker's new one) is put back as it was. Resolves to whether it removed it.
  */
-async function takeOver(file: string, staleMs: number): Promise<void> {
+async function takeOver(file: string, staleMs: number, what: string): Promise<boolean> {
   const aside = `${file}.${process.pid}-${randomBytes(6).toString("hex")}`;
   try {
     await rename(file, aside);
   } catch (err) {
     // The other taker moved it first.
-    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
-    throw new Error(`A left-behind lock of the port book cannot be moved aside (${(err as NodeJS.ErrnoException).code ?? "error"})`);
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw new Error(`${what}, left behind, cannot be moved aside (${(err as NodeJS.ErrnoException).code ?? "error"})`);
   }
-  if ((await stateOf(aside, staleMs)) === "held") {
+  const held = (await stateOf(aside, staleMs, what)) === "held";
+  if (held) {
     // Not a stale lock: another taker's, taken since. Back, as the same file.
     try {
       await link(aside, file);
     } catch (err) {
-      throw new Error(`The port book's lock changed hands while it was taken over (${(err as NodeJS.ErrnoException).code ?? "error"})`);
+      throw new Error(`${what} changed hands while it was taken over (${(err as NodeJS.ErrnoException).code ?? "error"})`);
     }
   }
   await unlink(aside).catch(() => {});
+  return !held;
 }
 
 /** Takes the lock at `file`, waiting for another holder up to `waitMs`. Resolves to what lets it go. */
 export async function takeLock(file: string, o: LockOptions): Promise<() => Promise<void>> {
   const until = Date.now() + o.waitMs;
+  const what = o.what ?? BOOK_LOCK;
   for (;;) {
     let handle;
     try {
       handle = await open(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | NO_FOLLOW, 0o600);
     } catch (err) {
       const code = (err as NodeJS.ErrnoException).code;
-      if (code !== "EEXIST") throw new Error(`The port book's lock cannot be taken (${code ?? "error"})`);
-      const state = await stateOf(file, o.staleMs);
+      if (beingDeleted(code) && Date.now() < until) {
+        await new Promise((resolve) => setTimeout(resolve, o.pollMs ?? POLL_MS));
+        continue;
+      }
+      if (code !== "EEXIST") throw new Error(`${what} cannot be taken (${code ?? "error"})`);
+      const state = await stateOf(file, o.staleMs, what);
       if (state === "stale") {
         await o.beforeTakeover?.();
-        await takeOver(file, o.staleMs);
+        if (await takeOver(file, o.staleMs, what)) o.onLeftBehind?.();
         continue;
       }
       if (state === "gone") continue;
       if (Date.now() >= until) {
-        throw new Error("Another request to the CloudNet helper is changing its port book: try again in a minute");
+        throw o.busy?.() ?? new Error("Another request to the CloudNet helper is changing its port book: try again in a minute");
       }
       await new Promise((resolve) => setTimeout(resolve, o.pollMs ?? POLL_MS));
       continue;
@@ -133,7 +155,7 @@ export async function takeLock(file: string, o: LockOptions): Promise<() => Prom
     } catch (err) {
       await handle.close();
       await unlink(file).catch(() => {});
-      throw new Error(`The port book's lock cannot be written (${(err as NodeJS.ErrnoException).code ?? "error"})`);
+      throw new Error(`${what} cannot be written (${(err as NodeJS.ErrnoException).code ?? "error"})`);
     }
     await handle.close();
     return async () => {

@@ -19,6 +19,7 @@ import {
 import { TestPanel, runnerRoutes } from "./harness/test-panel";
 import type { ContainerSpec, Host, RoutingState, RoutingWish, ServerRef } from "@/host/types";
 import { ROUTER_IMAGE } from "@/host/routing/router";
+import { nodeMaker } from "./maker";
 
 // Hostname routing on a node, for real (#78): the stand-in VM
 // nodes-test-node1 with the runner built from this checkout, installed with
@@ -240,7 +241,7 @@ describe.skipIf(!ENABLED)("hostname routing on node1: two projects' servers thro
     });
     await panel.start();
 
-    const added = await nodes.addNode("node1", admin);
+    const added = await nodes.addNode("node1", await nodeMaker(admin));
     nodeId = added.nodeId;
     const command =
       `${setup.installCommand(harness.panelUrl, added.token)} --ca-cert ${CA_FILE}` +

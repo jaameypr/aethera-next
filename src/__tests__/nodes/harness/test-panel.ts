@@ -1,7 +1,10 @@
+import { readFileSync } from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import https from "node:https";
+import path from "node:path";
 import { Readable } from "node:stream";
 import { NextRequest } from "next/server";
+import type { CloudnetInstall } from "@/lib/nodes/install-script";
 
 /**
  * The panel's real route handlers for runners (and the install script),
@@ -65,6 +68,43 @@ export async function runnerRoutes(): Promise<Route[]> {
   add("GET", "/api/runner/bulk/[transfer]/[index]", bulk.GET as unknown as Handler);
   const script = await import("@/app/api/nodes/install.sh/route");
   add("GET", "/api/nodes/install.sh", script.GET as unknown as Handler);
+  return routes;
+}
+
+/**
+ * GET <prefix><name>: the file of that name in `dir`, as a release's
+ * download serves it (a CloudNet runner, its manifest and signature).
+ */
+export function serveFiles(prefix: string, dir: string): Route[] {
+  const { routes, add } = routeTable();
+  add("GET", `${prefix}[name]`, async (_req, ctx) => {
+    const { name } = await ctx.params;
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) return new Response(null, { status: 404 });
+    try {
+      return new Response(readFileSync(path.join(dir, name)), { headers: { "Content-Type": "application/octet-stream" } });
+    } catch {
+      return new Response(null, { status: 404 });
+    }
+  });
+  return routes;
+}
+
+/**
+ * GET /api/nodes/install.sh as the panel serves it, with `cloudnet` as the
+ * CloudNet runner it installs: a test release in place of the build's pin.
+ * Put before runnerRoutes(), whose install.sh it stands in for.
+ */
+export function installScriptWith(cloudnet: CloudnetInstall): Route[] {
+  const { routes, add } = routeTable();
+  add("GET", "/api/nodes/install.sh", async () => {
+    const { installScript } = await import("@/lib/nodes/install-script");
+    const { nodeSetup } = await import("@/lib/nodes/setup");
+    const setup = nodeSetup();
+    if (!setup.ready) return new Response("Nodes cannot be added to this panel yet.\n", { status: 503 });
+    return new Response(installScript({ panelUrl: setup.panelUrl, runnerImage: setup.runnerImage, cloudnet }), {
+      headers: { "Content-Type": "text/x-shellscript; charset=utf-8" },
+    });
+  });
   return routes;
 }
 

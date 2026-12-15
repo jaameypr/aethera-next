@@ -12,6 +12,7 @@ import path from "node:path";
 import { CA_FILE, NODE1, PANEL_PORT, REGISTRY, exec, execAsync, resetNode1, up, type Harness } from "./harness/harness";
 import { TestPanel, runnerRoutes } from "./harness/test-panel";
 import type { LogLine } from "@/host/types";
+import { nodeMaker } from "./maker";
 
 // Servers on a node, for real: the stand-in VM nodes-test-node1 with the
 // runner built from this checkout, the panel's real handlers over https in
@@ -181,7 +182,7 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
     });
     await panel.start();
 
-    const added = await nodes.addNode("node1", OWNER);
+    const added = await nodes.addNode("node1", await nodeMaker());
     nodeId = added.nodeId;
     const command = `${setup.installCommand(harness.panelUrl, added.token)} --ca-cert ${CA_FILE} --allowed-images nodes-test-mc`;
     const run = await execAsync(NODE1.name, command, { timeoutMs: 300_000 });

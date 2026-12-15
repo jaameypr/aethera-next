@@ -15,6 +15,7 @@ import { UserProfileDialog } from "./user-profile-dialog";
 import { logoutAction } from "@/app/(app)/actions/auth";
 import { useLocale } from "@/context/locale-context";
 import type { CurrentUserResponse } from "@/lib/api/types";
+import { clearConsoleHistory } from "@/lib/utils/console-history";
 import { cn } from "@/lib/utils";
 
 interface UserProfileButtonProps {
@@ -29,6 +30,7 @@ export function UserProfileButton({ user, collapsed }: UserProfileButtonProps) {
 
   const handleLogout = async () => {
     setLoggingOut(true);
+    clearConsoleHistory();
     await logoutAction();
   };
 

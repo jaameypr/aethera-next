@@ -39,7 +39,7 @@ interface Registered {
   hook: ConnectedHook;
   roles: readonly NodeRole[];
 }
-/** What a runner said of itself, and what the panel had on record before. */
+/** What a runner said of itself, and what it had answered the panel before. */
 type VersionHook = (
   nodeId: string,
   said: RunnerVersion,
@@ -207,6 +207,7 @@ async function ask(nodeId: string, role: NodeRole): Promise<void> {
     said = version.value as RunnerVersion;
     const protocol = said.protocol ?? PROTOCOL_UNNAMED;
     set.runnerVersion = said.version;
+    set.askedVersion = said.version;
     set.runnerProtocol = protocol;
     if (said.image) set.runnerImage = said.image;
     else $unset.runnerImage = 1;
@@ -225,12 +226,14 @@ async function ask(nodeId: string, role: NodeRole): Promise<void> {
     { _id: nodeId, state: "active" },
     { $set: set, ...(Object.keys($unset).length ? { $unset } : {}) },
   )
-    .select("runnerVersion runnerImage")
-    .lean<{ runnerVersion?: string; runnerImage?: string }>();
+    .select("askedVersion runnerVersion runnerImage")
+    .lean<{ askedVersion?: string; runnerVersion?: string; runnerImage?: string }>();
   if (!said || !before) return;
+  // Its session wrote runnerVersion already: what it answered before is what ran before.
+  const was = { runnerVersion: before.askedVersion ?? before.runnerVersion, runnerImage: before.runnerImage };
   for (const hook of [...state().versionHooks]) {
     void Promise.resolve()
-      .then(() => hook(nodeId, said, before))
+      .then(() => hook(nodeId, said, was))
       .catch((err) => console.warn("[nodes] Noting a runner's version failed:", err));
   }
 }

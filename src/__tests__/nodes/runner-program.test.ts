@@ -9,6 +9,7 @@ import { generateKeyPair } from "@/host/protocol/keys";
 import { b64url, sha256 } from "@/host/protocol/codec";
 import { signAnnouncement, signOrder } from "@/host/protocol/messages";
 import type { Host } from "@/host/types";
+import { nodeMaker } from "./maker";
 
 // The runner program against the panel's real gateway, in one process: the
 // runner's fetch is handed to the route handlers. Enrollment, sessions, the
@@ -153,7 +154,7 @@ const TIMING = {
 };
 
 async function enrolled(name = "node-a") {
-  const { token, nodeId } = await nodes.addNode(name, admin);
+  const { token, nodeId } = await nodes.addNode(name, await nodeMaker(admin));
   await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch });
   return nodeId;
 }
@@ -202,11 +203,11 @@ describe("enrolling", () => {
   });
 
   it("names the machine it runs on, and leaves out a name the panel would not take", async () => {
-    const a = await nodes.addNode("node-a", admin);
+    const a = await nodes.addNode("node-a", await nodeMaker(admin));
     await enrollment.enroll({ panelUrl: PANEL, token: a.token, stateDir, fetch: routedFetch, hostname: "vm-1.example" });
     expect((await NodeModel.findById(a.nodeId).lean())?.hostname).toBe("vm-1.example");
 
-    const b = await nodes.addNode("node-b", admin);
+    const b = await nodes.addNode("node-b", await nodeMaker(admin));
     const other = await mkdtemp(path.join(os.tmpdir(), "aethera-runner-"));
     try {
       await enrollment.enroll({ panelUrl: PANEL, token: b.token, stateDir: other, fetch: routedFetch, hostname: "my_host" });
@@ -220,7 +221,7 @@ describe("enrolling", () => {
 
   it("refuses to enroll twice, and to enroll with a panel that is not https", async () => {
     await enrolled();
-    const { token } = await nodes.addNode("node-b", admin);
+    const { token } = await nodes.addNode("node-b", await nodeMaker(admin));
     await expect(enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch })).rejects.toThrow(
       /enrolled already/i,
     );

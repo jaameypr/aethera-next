@@ -16,6 +16,7 @@ import { sizeInside } from "@/host/local/contained-file";
 import { restoreCopyLocation } from "@/host/paths";
 import type { BackupProgress, Host, ServerRef } from "@/host/types";
 import { ARCHIVE_CHANGED } from "@/lib/utils/backup-checksum";
+import { nodeMaker } from "./maker";
 
 // Backups of a server on a node, with the runner program, the panel's real
 // routes (bulk pieces included), the real backup worker and real folders on
@@ -267,7 +268,7 @@ function nodeHost(data: string): Host {
 }
 
 async function nodeRunning(name = "node-a", tamper: (host: Host) => Host = (h) => h): Promise<Running> {
-  const { token, nodeId } = await nodes.addNode(name, OWNER);
+  const { token, nodeId } = await nodes.addNode(name, await nodeMaker());
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "aethera-node-"));
   await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch });
   const data = path.join(root, `node-${++counter}`);
@@ -556,6 +557,11 @@ async function madeBackup(serverId: string) {
   return backupEnded(started._id.toString());
 }
 
+/** A restore gives the server free right after its job has ended, not before. */
+async function claimGivenBack(serverId: string) {
+  await until(async () => !(await ServerModel.findById(serverId).lean())?.restoringSince, 5_000);
+}
+
 async function restored(backupId: string, serverId: string) {
   const job = await strategy.restoreBackupViaWorker(backupId, serverId, ["world"], OWNER);
   return jobEnded(job._id.toString());
@@ -675,7 +681,7 @@ describe("a backup of a node server, as the panel makes it", () => {
       status: before!.status,
       host: before!.host,
     });
-    expect((await ServerModel.findById(id).lean())?.restoringSince).toBeFalsy();
+    await claimGivenBack(id);
   }, 60_000);
 
   it("fails a backup answered as a restore, and frees the server for the next one", async () => {
@@ -758,7 +764,7 @@ describe("a restore with a node", () => {
     expect(job.status).toBe("done");
     expect(await readFile(path.join(dir, "world", "level.dat"), "utf-8")).toBe("made");
     expect(pieces).toEqual([]);
-    expect((await ServerModel.findById(id).lean())?.restoringSince).toBeFalsy();
+    await claimGivenBack(id);
   }, 60_000);
 
   it("restores a node's backup into a server on the panel's machine", async () => {
@@ -895,7 +901,7 @@ describe("a restore with a node", () => {
     expect(await filesIn(path.join(r.backups, "restores"))).toEqual([]);
     expect(await filesIn(path.join(panelBackups, "restores"))).toEqual([]);
     expect(ended.payload).toMatchObject({ uploadId: "u-1", serverId: onNode.id, components: ["world"], actorId: OWNER });
-    expect((await ServerModel.findById(onNode.id).lean())?.restoringSince).toBeFalsy();
+    await claimGivenBack(onNode.id);
   }, 60_000);
 
   it("says once, when no restore starts, that the archive is not needed any more", async () => {
@@ -948,7 +954,7 @@ describe("a restore with a node", () => {
 
     expect(job.status).toBe("error");
     expect(await readFile(path.join(onNode.dir, "world", "level.dat"), "utf-8")).toBe("node");
-    expect((await ServerModel.findById(onNode.id).lean())?.restoringSince).toBeFalsy();
+    await claimGivenBack(onNode.id);
   }, 60_000);
 });
 
@@ -1519,7 +1525,7 @@ describe("the checksum of a backup with a node", () => {
     expect(job.error).toBe(ARCHIVE_CHANGED);
     expect(await readFile(path.join(local.dir, "world", "level.dat"), "utf-8")).toBe("local");
     expect(await filesIn(path.join(panelBackups, "restores"))).toEqual([]);
-    expect((await ServerModel.findById(local.id).lean())?.restoringSince).toBeFalsy();
+    await claimGivenBack(local.id);
   }, 60_000);
 
   it("fails the copy of a node's archive that changed into a server on another node", async () => {
@@ -1536,7 +1542,7 @@ describe("the checksum of a backup with a node", () => {
     expect(job.error).toBe(ARCHIVE_CHANGED);
     expect(await readFile(path.join(onB.dir, "world", "level.dat"), "utf-8")).toBe("b");
     await until(async () => (await filesIn(path.join(b.backups, "restores"))).length === 0);
-    expect((await ServerModel.findById(onB.id).lean())?.restoringSince).toBeFalsy();
+    await claimGivenBack(onB.id);
   }, 60_000);
 
   it("fails the copy of an archive of the panel's machine that changed into a server on a node", async () => {
@@ -1566,7 +1572,7 @@ describe("the checksum of a backup with a node", () => {
     expect(job.status).toBe("error");
     expect(job.error).toBe(ARCHIVE_CHANGED);
     expect(await readFile(path.join(dir, "world", "level.dat"), "utf-8")).toBe("current");
-    expect((await ServerModel.findById(id).lean())?.restoringSince).toBeFalsy();
+    await claimGivenBack(id);
   }, 60_000);
 
   it("gives the server free, with nothing unpacked, when the node goes away while it checks its archive", async () => {
@@ -1598,7 +1604,7 @@ describe("the checksum of a backup with a node", () => {
     expect(failed.status).toBe("error");
     // Neither a copy nor a restore was under way: nothing of either is said.
     expect(failed.error).not.toMatch(/copied|partly restored/);
-    expect((await ServerModel.findById(id).lean())?.restoringSince).toBeFalsy();
+    await claimGivenBack(id);
     expect(await readFile(path.join(dir, "world", "level.dat"), "utf-8")).toBe("current");
   }, 60_000);
 

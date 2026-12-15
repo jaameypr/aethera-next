@@ -65,7 +65,7 @@ export const PROJECT_LOG_ACTIONS = [
   "ROUTE_HOLD_RELEASED",
   /** A server was switched to a name, renamed, or switched back to its own port (`change`, `from`, `to`). */
   "SERVER_ROUTING_CHANGED",
-  /** An admin made a CloudNet network (in the nodes log: networkId, networkName, networkKey). */
+  /** A user made a CloudNet network and became its owner (in the network's log: networkId, networkName, networkKey). */
   "NETWORK_CREATED",
   /** An admin opened a port on a CloudNet node (nodeId, nodeName, port, proto; `result: "unknown"` when the node did not say). */
   "NODE_PORT_OPENED",
@@ -73,6 +73,16 @@ export const PROJECT_LOG_ACTIONS = [
   "NODE_PORT_CLOSED",
   /** An admin restarted CloudNet on a CloudNet node (nodeId, nodeName). */
   "CLOUDNET_RESTARTED",
+  /** A network was renamed or described again (networkId, networkKey, networkName; `from`/`to` for the name, `description: true`). */
+  "NETWORK_UPDATED",
+  /** A member was added to a network (networkId, networkKey, networkName, member, memberId, role). */
+  "NETWORK_MEMBER_ADDED",
+  /** A network member's role changed (the same, with `from` and `to`). */
+  "NETWORK_MEMBER_ROLE_CHANGED",
+  /** A member was removed from a network (the same as added). */
+  "NETWORK_MEMBER_REMOVED",
+  /** A CloudNet node console command, with its full text (`command`) and `outcome`: requested, hint or refused (`reason`). */
+  "NETWORK_CONSOLE_COMMAND",
 ] as const;
 
 export { NODES_LOG_KEY } from "@/lib/constants/nodes";

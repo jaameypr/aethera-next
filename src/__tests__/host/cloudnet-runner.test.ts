@@ -123,14 +123,16 @@ type Helper = (r: HelperRequest, o: { totalMs: number }) => Promise<HelperCall>;
 
 const LIST: PortList = { opened: [{ port: 25570, proto: "tcp" }], fixed: FIXED };
 
-async function handlers(options: { helper?: Helper; call?: (c: RestCall) => Promise<unknown> } = {}) {
+async function handlers(options: { helper?: Helper; call?: (c: RestCall) => Promise<unknown>; log?: (line: string) => void } = {}) {
   const call = vi.fn(options.call ?? (async () => ({ status: 200, contentType: "application/json", body: "{}" })));
   const h = createCloudnetHandlers({
     config,
     relay: { call } as never,
     helper: options.helper ?? fakeHelper({ ok: true, ports: LIST }).helper,
     store: await store(),
-    log: () => {},
+    update: async (_pin, install) => install(),
+    lastUpdate: async () => null,
+    log: options.log ?? (() => {}),
   });
   return { h, call };
 }
@@ -390,7 +392,7 @@ describe("the CloudNet runner's orders", () => {
     await expect(h["cloudnet.rest"]!({ method: "GET", path: "/api/v3/user/x", query: {} })).rejects.toMatchObject({ code: "PATH_REFUSED" });
     for (const [method, path] of [
       ["POST", "/api/v3/database/cloudnet_rest_users/clear"],
-      ["POST", "/api/v3/cluster/Node-1/command"],
+      ["GET", "/api/v3/cluster/Node-1/command"],
       ["POST", "/api/v3/service/lobby-1/start"],
       ["DELETE", "/api/v3/node"],
     ]) {
@@ -399,6 +401,36 @@ describe("the CloudNet runner's orders", () => {
     await expect(h["cloudnet.rest"]!({ method: "GET", path: "/api/v3/node", query: {}, headers: {} })).rejects.toMatchObject({ code: "REFUSED" });
     await expect(h["cloudnet.rest"]!({ method: "TRACE", path: "/api/v3/node", query: {} })).rejects.toMatchObject({ code: "REFUSED" });
     expect(call).not.toHaveBeenCalled();
+  });
+
+  it("hand the node's console one command, and refuse one of the REST module on their own", async () => {
+    const lines: string[] = [];
+    const { h, call } = await handlers({ log: (line) => lines.push(line) });
+    const command = (text: unknown) => ({
+      method: "POST",
+      path: "/api/v3/cluster/Node-1/command",
+      query: {},
+      body: { command: text },
+    });
+    await h["cloudnet.rest"]!(command("tasks list"));
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(call).toHaveBeenCalledWith(command("tasks list"));
+    call.mockClear();
+
+    const refused = ["REST user aethera", "re\u017Ft user aethera", "\u2003rest user", "/rest user x", "tasks list\nrest user x", 5];
+    for (const text of refused) {
+      await expect(h["cloudnet.rest"]!(command(text)), JSON.stringify(text)).rejects.toMatchObject({ name: "HostError", code: "REFUSED" });
+    }
+    for (const body of [undefined, null, {}, { command: "tasks list", x: 1 }]) {
+      await expect(h["cloudnet.rest"]!({ ...command(""), body }), JSON.stringify(body)).rejects.toMatchObject({ code: "REFUSED" });
+    }
+    expect(call).not.toHaveBeenCalled();
+    // Each refusal is in the runner's journal, without the text it was sent.
+    expect(lines).toHaveLength(refused.length + 4);
+    for (const line of lines) {
+      expect(line).toMatch(/^Refused a REST call of the panel: /);
+      expect(line).not.toMatch(/aethera|\p{C}/u);
+    }
   });
 
   it("keep an address the panel announced, as the servers runner does", async () => {
@@ -497,7 +529,7 @@ describe("the CloudNet runner's program", () => {
       const ended = new Promise<void>((resolve) => output.on("end", resolve));
       input.write(line);
       vi.spyOn(console, "error").mockImplementation(() => {});
-      await runHelper(helperOptions(instance, { input, output }));
+      await runHelper(helperOptions(instance, { input, output, signal: new AbortController().signal }));
       await ended;
       return { answer: JSON.parse(Buffer.concat(chunks).toString("utf-8")) as Record<string, unknown>, unread: input.readableLength };
     };

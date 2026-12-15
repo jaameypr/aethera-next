@@ -24,6 +24,7 @@ import {
   parsePortList,
   parseRestAnswer,
   parseRestartAnswer,
+  parseUpdatingAnswer,
 } from "@/host/protocol/cloudnet";
 
 // A node has one role: it runs servers (Docker) or CloudNet. Every order
@@ -64,6 +65,7 @@ describe("the roles of a node", () => {
       "cloudnet.ports",
       "cloudnet.openPort",
       "cloudnet.closePort",
+      "cloudnet.update",
     ]);
     for (const t of [...SHARED_ORDERS, ...CLOUDNET_ORDERS]) expect(ORDER_TYPES).toContain(t);
     expect(new Set(ORDER_TYPES).size).toBe(ORDER_TYPES.length);
@@ -133,6 +135,7 @@ describe("the CloudNet orders' answers and timeouts", () => {
     expect(ORDER_RESULTS["cloudnet.ports"]).toBe(parsePortList);
     expect(ORDER_RESULTS["cloudnet.openPort"]).toBe(parsePortList);
     expect(ORDER_RESULTS["cloudnet.closePort"]).toBe(parsePortList);
+    expect(ORDER_RESULTS["cloudnet.update"]).toBe(parseUpdatingAnswer);
   });
 
   it("lets a relayed answer be large enough for 1 MiB escaped, every other one small", () => {
@@ -147,6 +150,7 @@ describe("the CloudNet orders' answers and timeouts", () => {
     expect(orderTimeoutMs("cloudnet.closePort", {})).toBe(60_000);
     expect(orderTimeoutMs("cloudnet.hostMetrics", {})).toBe(ORDER_TIMEOUT_MS);
     expect(orderTimeoutMs("cloudnet.ports", {})).toBe(60_000);
+    expect(orderTimeoutMs("cloudnet.update", {})).toBe(600_000);
   });
 
   it("speaks protocol 5, keeps serving 2, and the firewall and routing stay at 4 and 3", () => {

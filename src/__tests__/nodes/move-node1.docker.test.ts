@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { CA_FILE, NODE1, PANEL_PORT, docker, exec, execAsync, resetNode1, up, type Harness } from "./harness/harness";
 import { TestPanel, runnerRoutes } from "./harness/test-panel";
+import { nodeMaker } from "./maker";
 
 // Moving a server for real (design 6.7): the stand-in VM nodes-test-node1
 // with the runner built from this checkout, the panel's real handlers over
@@ -181,7 +182,7 @@ describe.skipIf(!ENABLED)("moving a server between node1 and this machine, over 
     });
     await panel.start();
 
-    const added = await nodes.addNode("node1", OWNER);
+    const added = await nodes.addNode("node1", await nodeMaker());
     nodeId = added.nodeId;
     const command = `${setup.installCommand(harness.panelUrl, added.token)} --ca-cert ${CA_FILE} --allowed-images nodes-test-mc --routing-subnet ${ROUTING_SUBNET}`;
     const run = await execAsync(NODE1.name, command, { timeoutMs: 300_000 });

@@ -18,7 +18,7 @@ import { useLocale } from "@/context/locale-context";
 import type { TFunction } from "@/lib/i18n/index";
 
 /** Whether the panel serves a node's runner (design 6.13), as the list says it. */
-export type RunnerSupportView = "current" | "update" | "too-old" | "too-new";
+export type RunnerSupportView = "current" | "update" | "newer" | "too-old" | "too-new";
 
 /** What of a node the runner's state is told from. */
 export interface RunnerNode {
@@ -58,14 +58,20 @@ export function RunnerBadge({ node, t }: { node: RunnerNode; t: TFunction }) {
   if (node.runnerSupport === "too-new") {
     return <StatusBadge variant="stopped">{t("admin.nodes.runner.tooNew")}</StatusBadge>;
   }
+  if (node.runnerSupport === "newer") {
+    return <StatusBadge variant="default">{t("admin.nodes.runner.tooNew")}</StatusBadge>;
+  }
   if (node.runnerSupport === "update") {
     return <StatusBadge variant="default">{t("admin.nodes.runner.available")}</StatusBadge>;
   }
   return null;
 }
 
-/** The line under a node that says what its runner needs, and why. */
-export function RunnerNote({ node, t }: { node: RunnerNode; t: TFunction }) {
+/**
+ * The line under a node that says what its runner needs, and why; after a
+ * failed update with the command that does it on the node (`byHand`), if any.
+ */
+export function RunnerNote({ node, byHand = null, t }: { node: RunnerNode; byHand?: string | null; t: TFunction }) {
   if (node.state !== "active") return null;
   const failed = node.update?.state === "failed";
   const hint =
@@ -73,7 +79,9 @@ export function RunnerNote({ node, t }: { node: RunnerNode; t: TFunction }) {
       ? t("admin.nodes.runner.tooOldHint")
       : node.runnerSupport === "too-new"
         ? t("admin.nodes.runner.tooNewHint")
-        : null;
+        : node.runnerSupport === "newer"
+          ? t("admin.nodes.runner.newerHint")
+          : null;
   if (!failed && !hint) return null;
   return (
     <div className="mt-1 space-y-1 text-xs">
@@ -86,6 +94,12 @@ export function RunnerNote({ node, t }: { node: RunnerNode; t: TFunction }) {
               : t("admin.nodes.runner.failedNoReason")}
           </span>
         </p>
+      )}
+      {failed && byHand && (
+        <>
+          <p className="text-muted-foreground">{t("admin.nodes.runner.failedByHand")}</p>
+          <CopyableField value={byHand} />
+        </>
       )}
       {hint && <p className="text-muted-foreground">{hint}</p>}
     </div>

@@ -106,6 +106,40 @@ async function refusal(promise: Promise<unknown>): Promise<string | undefined> {
   throw new Error("Not refused");
 }
 
+describe("the node console through the relay (#57)", () => {
+  it("sends a command as its one JSON body to the node's command path", async () => {
+    answer = (_req, res) => json(res, 200, { lines: ["| Name |"] });
+    const given = await relay().call({ method: "POST", path: "/api/v3/cluster/Node-1/command", query: {}, body: { command: "tasks list" } });
+    expect(given.status).toBe(200);
+    expect(JSON.parse(given.body)).toEqual({ lines: ["| Name |"] });
+    const sent = seen.filter((r) => r.url !== "/api/v3/auth");
+    expect(sent.map((r) => [r.method, r.url, r.body])).toEqual([
+      ["POST", "/api/v3/cluster/Node-1/command", '{"command":"tasks list"}'],
+    ]);
+  });
+
+  it("asks for the log lines in the format it was given", async () => {
+    await relay().call({ method: "GET", path: "/api/v3/node/logLines", query: { format: "ansi" } });
+    expect(seen.at(-1)).toMatchObject({ method: "GET", url: "/api/v3/node/logLines?format=ansi", body: "" });
+  });
+
+  it("reaches CloudNet at its own address with the pairs as shipped", async () => {
+    const asked: [string, unknown][] = [];
+    const fetcher = (async (url: string | URL | Request, init?: RequestInit) => {
+      asked.push([String(url), init?.body]);
+      const body = String(url).endsWith("/auth") ? { accessToken: { token: "tok", expiresIn: EXPIRES_IN } } : { lines: [] };
+      return new Response(JSON.stringify(body), { status: 200 });
+    }) as typeof fetch;
+    const shipped = new RestRelay({
+      baseUrl: "http://127.0.0.1:2812",
+      credentials: async () => ({ user: USER, password: PASSWORD }),
+      fetch: fetcher,
+    });
+    await shipped.call({ method: "POST", path: "/api/v3/cluster/Node-1/command", query: {}, body: { command: "tasks list" } });
+    expect(asked.at(-1)).toEqual(["http://127.0.0.1:2812/api/v3/cluster/Node-1/command", '{"command":"tasks list"}']);
+  });
+});
+
 describe("the REST relay's token", () => {
   it("is asked for with Basic auth and the scopes body, then sent as a bearer token", async () => {
     const answered = await relay().call(GET_NODE);
@@ -243,7 +277,8 @@ describe("a relayed call", () => {
     const refused: [RelayMethod, string][] = [
       ["GET", "/api/v3/database/cloudnet_rest_users/keys"],
       ["POST", "/api/v3/database/cloudnet_rest_users/clear"],
-      ["POST", "/api/v3/cluster/Node-1/command"],
+      ["GET", "/api/v3/cluster/Node-1/command"],
+      ["POST", "/api/v3/node/logLines"],
       ["PUT", "/api/v3/node/config"],
       ["POST", "/api/v3/module/evil/load"],
       ["POST", "/api/v3/serviceVersion/load"],

@@ -63,6 +63,117 @@ export function isCloudnetVersion(value: unknown): value is string {
 }
 
 // ---------------------------------------------------------------------------
+// A command of the node's console (#57)
+// ---------------------------------------------------------------------------
+
+/** Characters of a console command, at most. */
+export const CONSOLE_COMMAND_MAX = 1024;
+
+/** A node's uniqueId in its cluster, as the command path names it: one plain path segment. */
+export const CLOUDNET_NODE_ID = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$/;
+
+/**
+ * The console words of CloudNet's REST module: its one root, which has no
+ * alias (`help` of CloudNet 4.0.0-RC17 with module-rest 0.5.1).
+ */
+export const REST_COMMAND_WORDS: readonly string[] = ["rest"];
+
+/** CloudNet's command on a proxy, with its alias: typed into the proxy's own console, it runs a command of the node. */
+const PROXY_COMMAND_WORDS: readonly string[] = ["cloudnet", "cloud"];
+/** What `service <name> …` takes before a line for that service's console, with its alias. */
+const SERVICE_COMMAND_WORDS: readonly string[] = ["command", "cmd"];
+
+/**
+ * Whether CloudNet may read `typed` as the console word `word` (given in
+ * lower case). It compares without case the Java way, where U+017F counts as
+ * an S, so lower case alone would let `re\u017Ft` through as another word.
+ * Compatibility forms (fullwidth letters, ligatures) count as well: stricter
+ * than CloudNet, and no real command is written in them.
+ */
+function isConsoleWord(typed: string, word: string): boolean {
+  const plain = typed.normalize("NFKC");
+  return (
+    plain.toLowerCase() === word ||
+    typed.toUpperCase() === word.toUpperCase() ||
+    plain.toUpperCase().toLowerCase() === word
+  );
+}
+
+/**
+ * The words of a command as CloudNet splits it, each in one plain form for a
+ * comparison (isConsoleWord's). White space of any kind separates them: it
+ * trims and splits on all of Unicode's. Leading slashes are dropped, as the
+ * in-game form of a command has one (CloudNet itself knows no such command).
+ */
+export function consoleWords(command: string): string[] {
+  return splitCommand(command).map((word) => word.normalize("NFKC").toUpperCase().toLowerCase());
+}
+
+function splitCommand(command: string): string[] {
+  return command
+    .replace(/^[\s/]+/u, "")
+    .split(/\s+/u)
+    .filter((word) => word !== "");
+}
+
+/**
+ * Whether the command is one of CloudNet's REST module (`rest user …`),
+ * which creates and deletes REST users and their scopes. Also where a proxy
+ * would hand it to the node: `cloudnet rest …` (or `cloud`) at the start of
+ * the line, or at the start of one for a service's console (`service Proxy-1
+ * command cloudnet rest …`). In another place the two words are a text, such
+ * as a chat message, and no command.
+ *
+ * This is defence in depth, not a boundary: it keeps a REST user from being
+ * made by mistake, or by somebody who only knows the plain way. Who may use
+ * this console runs code on the node as the user `cloudnet`: a task names
+ * the java its services start, templates hold plugins, and either can make a
+ * REST user, by CloudNet's driver or in its database, without a command that
+ * is seen here. Nor does this see a proxy's alias for the command, another
+ * plugin that runs commands, or a wrapper around one. What does hold is the
+ * split of the users on the node (the runner is not `cloudnet`), that every
+ * command is logged, and that the relay takes no path but RELAY_ALLOWED's.
+ */
+export function isRestCommand(command: string): boolean {
+  const words = splitCommand(command);
+  const isOneOf = (typed: string | undefined, known: readonly string[]) =>
+    typed !== undefined && known.some((word) => isConsoleWord(typed, word));
+  if (isOneOf(words[0], REST_COMMAND_WORDS)) return true;
+  // A service's console may take its line with a slash or in quotes.
+  const bare = words.map((word) => word.replace(/^["'/]+|["']+$/g, ""));
+  return bare.some(
+    (word, at) =>
+      isOneOf(word, PROXY_COMMAND_WORDS) &&
+      isOneOf(bare[at + 1], REST_COMMAND_WORDS) &&
+      (at === 0 || isOneOf(bare[at - 1], SERVICE_COMMAND_WORDS)),
+  );
+}
+
+/**
+ * Why `command` is not one the node's console is given, or null: a text of 1
+ * to CONSOLE_COMMAND_MAX characters, on one line and of visible characters
+ * only (no control, format, private-use or unassigned one, no line or
+ * paragraph separator), not blank, and none of the REST module. The text
+ * says nothing of the command itself: it travels as a refusal and is logged.
+ */
+export function consoleCommandProblem(command: unknown): string | null {
+  if (typeof command !== "string") return "The command is not a text";
+  if (command.length < 1 || command.length > CONSOLE_COMMAND_MAX) {
+    return `A command has 1 to ${CONSOLE_COMMAND_MAX} characters`;
+  }
+  if (/[\p{C}\p{Zl}\p{Zp}]/u.test(command)) return "A command is one line without control or invisible characters";
+  if (command.trim() === "") return "The command is blank";
+  if (isRestCommand(command)) return "The commands of CloudNet's REST module are not taken from the panel";
+  return null;
+}
+
+/** The path of the command endpoint of the node `nodeId` (its uniqueId in the cluster). */
+export function consoleCommandPath(nodeId: string): string {
+  if (typeof nodeId !== "string" || !CLOUDNET_NODE_ID.test(nodeId)) fail("Not the id of a CloudNet node");
+  return `/api/v3/cluster/${nodeId}/command`;
+}
+
+// ---------------------------------------------------------------------------
 // The REST relay
 // ---------------------------------------------------------------------------
 
@@ -80,11 +191,22 @@ const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
 /**
  * The calls the relay makes, as (method, path) pairs: every other one is
  * refused (PATH_REFUSED) before anything is sent. Checked against the
- * routes of module-rest 0.5.1 (V3HttpHandlerNode). #57 adds its pairs one
- * by one, each reviewed.
+ * routes of module-rest 0.5.1 (V3HttpHandlerNode, V3HttpHandlerCluster).
+ * Pairs are added one by one, each reviewed.
  *
- *   GET /api/v3/node         the node's info (Task 13's check that the relay works)
- *   GET /api/v3/node/ping    a ping, with no body worth reading
+ *   GET  /api/v3/node                     the node's info, its uniqueId in it
+ *   GET  /api/v3/node/ping                a ping, with no body worth reading
+ *   GET  /api/v3/node/logLines            the last log lines (#57), which
+ *                                         hold no credentials, at any level
+ *   POST /api/v3/cluster/<node>/command   one line for the node's console
+ *                                         (#57)
+ *
+ * The command pair has a rule for its body (BODY_RULES), which parseRestCall
+ * applies on both sides: exactly `{"command": <text>}`, and the text one
+ * consoleCommandProblem finds nothing wrong with. So the runner refuses a
+ * plain command of the REST module by itself, whatever the panel sends:
+ * defence in depth, not a boundary, as this console is code execution as
+ * `cloudnet` (isRestCommand says what it does not see).
  *
  * Never allowed, whatever a later feature wants (module-rest 0.5.1):
  *   - auth*, user*, module/cloudnet-rest*: CloudNet's tokens and REST users;
@@ -95,20 +217,35 @@ const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
  *     a module is a jar the node runs;
  *   - PUT node/config: the java every service starts, the listeners, the
  *     IP whitelist;
- *   - cluster POST, PUT and DELETE: the node would connect out to another
- *     host;
+ *   - cluster itself with POST, PUT and DELETE: the node would connect out
+ *     to another host;
  *   - serviceVersion/load and serviceVersion/install: the node fetches any
  *     URL (SSRF from the node).
- * When #57 admits the console (POST /api/v3/cluster/<node>/command), the
- * runner refuses a command whose first word is `rest`, in any case: the
- * REST module's console command creates and deletes REST users and their
- * scopes, and the install's user stays the only one.
  */
 export type RelayPairs = ReadonlyArray<readonly [RelayMethod, RegExp]>;
 
 export const RELAY_ALLOWED: RelayPairs = [
   ["GET", /^\/api\/v3\/node$/],
   ["GET", /^\/api\/v3\/node\/ping$/],
+  ["GET", /^\/api\/v3\/node\/logLines$/],
+  ["POST", /^\/api\/v3\/cluster\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\/command$/],
+];
+
+/**
+ * What the body of a pair must be, by method and path: each rule throws a
+ * ProtocolError for any other body (none at all too). Kept apart from
+ * RELAY_ALLOWED and written out in full, so that a pair added later gets no
+ * rule, and no exception from one, by accident.
+ */
+const BODY_RULES: ReadonlyArray<readonly [RelayMethod, RegExp, (body: unknown) => void]> = [
+  [
+    "POST",
+    /^\/api\/v3\/cluster\/[^/]+\/command$/,
+    (body) => {
+      const problem = consoleCommandProblem(object(body, ["command"]).command);
+      if (problem) fail(problem);
+    },
+  ],
 ];
 
 /** For tests only: other pairs than RELAY_ALLOWED, to reach the rules for a body. */
@@ -163,9 +300,10 @@ export function relayBodyBytes(body: unknown): number {
 }
 
 /**
- * A call for the relay. Throws a ProtocolError for one that is malformed, a
- * HostError PATH_REFUSED for a path the relay does not take, and a HostError
- * TOO_LARGE for a body of RELAY_BODY_MAX bytes or more.
+ * A call for the relay. Throws a ProtocolError for one that is malformed or
+ * whose body is not what its pair takes (BODY_RULES), a HostError
+ * PATH_REFUSED for a path the relay does not take, and a HostError TOO_LARGE
+ * for a body of RELAY_BODY_MAX bytes or more.
  */
 export function parseRestCall(v: unknown, o: RelayCheckOptions = {}): RestCall {
   const c = object(v, ["method", "path", "query"], ["body"]);
@@ -182,6 +320,9 @@ export function parseRestCall(v: unknown, o: RelayCheckOptions = {}): RestCall {
       throw new HostError("TOO_LARGE", `The body is larger than the relay takes (${RELAY_BODY_MAX} bytes)`);
     }
     call.body = c.body;
+  }
+  for (const [method, pattern, check] of BODY_RULES) {
+    if (method === call.method && pattern.test(call.path)) check(call.body);
   }
   return call;
 }
@@ -241,6 +382,13 @@ export function parseRestartAnswer(value: unknown): { state: "restarting" } {
   const o = object(value, ["state"]);
   if (o.state !== "restarting") fail("Not a restart state");
   return { state: "restarting" };
+}
+
+/** What `cloudnet.update` answers: the new runner is in place, and the helper restarts it (its end: `node.version`). */
+export function parseUpdatingAnswer(value: unknown): { state: "updating" } {
+  const o = object(value, ["state"]);
+  if (o.state !== "updating") fail("Not an update state");
+  return { state: "updating" };
 }
 
 export interface PortSpec {

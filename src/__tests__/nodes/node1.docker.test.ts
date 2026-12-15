@@ -4,6 +4,7 @@ import mongoose from "mongoose";
 import { readFileSync } from "node:fs";
 import { CA_FILE, NODE1, PANEL_PORT, exec, execAsync, reachableListeners, resetNode1, up, type Harness } from "./harness/harness";
 import { TestPanel, runnerRoutes } from "./harness/test-panel";
+import { nodeMaker } from "./maker";
 
 // A node, for real: the stand-in VM nodes-test-node1 (Docker in Docker), the
 // runner image built from this checkout and pulled by digest, the install
@@ -90,7 +91,7 @@ describe.skipIf(!ENABLED)("a node: one command on a stand-in VM, against the pan
 
   it("one command on a fresh machine makes an online node, and asks nothing", async () => {
     before = reachableListeners(NODE1.name);
-    const added = await nodes.addNode("node1", admin);
+    const added = await nodes.addNode("node1", await nodeMaker(admin));
     nodeId = added.nodeId;
     token = added.token;
     expect(setup.nodeSetup().ready).toBe(true);

@@ -23,6 +23,9 @@ const DIGEST_NEW = `sha256:${"2".repeat(64)}`;
 const PANEL_IMAGE = `ghcr.io/jaameypr/aethera-runner:1.3.0@${DIGEST_NEW}`;
 const OLD_IMAGE = `ghcr.io/jaameypr/aethera-runner@${DIGEST_OLD}`;
 const NEW_IMAGE = `ghcr.io/jaameypr/aethera-runner@${DIGEST_NEW}`;
+/** The CloudNet runner the panel pins: its version and the two executables' SHA-256s. */
+const CN_PIN = { version: "1.5.0", sha256: { amd64: "a".repeat(64), arm64: "b".repeat(64) } };
+const CLOUDNET_RUNNER = `${CN_PIN.version} ${CN_PIN.sha256.amd64} ${CN_PIN.sha256.arm64}`;
 
 let mongo: MongoMemoryServer;
 let updates: typeof import("@/lib/nodes/node-update.service");
@@ -42,6 +45,7 @@ beforeAll(async () => {
   process.env.MONGODB_URI = mongo.getUri();
   process.env.JWT_SECRET = "test-jwt-secret-that-is-long-enough-for-hmac-256";
   process.env.AETHERA_RUNNER_IMAGE = PANEL_IMAGE;
+  process.env.AETHERA_CLOUDNET_RUNNER = CLOUDNET_RUNNER;
   process.env.APP_PUBLIC_URL = "https://panel.example.com";
   await (await import("@/lib/db/connection")).connectDB();
   updates = await import("@/lib/nodes/node-update.service");
@@ -56,6 +60,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   delete process.env.AETHERA_RUNNER_IMAGE;
+  delete process.env.AETHERA_CLOUDNET_RUNNER;
   delete process.env.APP_PUBLIC_URL;
   await mongoose.disconnect();
   await mongo.stop();
@@ -251,6 +256,244 @@ describe("updating a node's runner", () => {
     await flush();
     expect(sent.map((s) => s.nodeId)).toEqual([a]);
     expect(b).toBeTruthy();
+  });
+});
+
+describe("updating a CloudNet node's runner", () => {
+  const cloudnetNode = (over: Record<string, unknown> = {}) =>
+    activeNode({
+      role: "cloudnet",
+      network: new mongoose.Types.ObjectId(),
+      runnerVersion: "1.4.0",
+      runnerImage: undefined,
+      cloudnetVersion: "4.0.0-RC17",
+      ...over,
+    });
+  const said = (version: string, over: Record<string, unknown> = {}) => ({ version, protocol: PROTOCOL, cloudnetVersion: "4.0.0-RC17", ...over });
+  const record = async (nodeId: string) => (await NodeModel.findById(nodeId).lean())?.update;
+  const logged = async () => (await ProjectLogModel.find({ action: "NODE_UPDATED" }).lean()).map((l) => ({ by: l.actor.toString(), ...l.details }));
+
+  it("needs no update before its first session: its record has the version of its enrollment, and no protocol yet", async () => {
+    const enrolled = await cloudnetNode({ runnerProtocol: undefined });
+    const shown = async () => (await nodes.listNodes()).find((n) => n.id === enrolled);
+    expect(await shown()).toMatchObject({ runnerSupport: null, updatesItself: false });
+    expect(await updates.startAllRunnerUpdates(admin.toString())).toEqual({ started: [], skipped: [] });
+    await NodeModel.updateOne({ _id: enrolled }, { $set: { runnerProtocol: PROTOCOL } });
+    expect(await shown()).toMatchObject({ runnerSupport: "update", updatesItself: true });
+    // A servers runner without one is from before the protocol had a number.
+    const servers = await activeNode({ runnerProtocol: undefined });
+    expect((await nodes.listNodes()).find((n) => n.id === servers)?.runnerSupport).toBe("too-old");
+  });
+
+  it("orders cloudnet.update with the version and the SHA-256s the panel pins, never node.update, and puts it on record", async () => {
+    const servers = await activeNode();
+    const nodeId = await cloudnetNode();
+    expect(await updates.startRunnerUpdate(nodeId, admin.toString())).toEqual({ state: "updating" });
+    await updates.startRunnerUpdate(servers, admin.toString());
+    await flush();
+    expect(sent).toEqual([
+      { nodeId, type: "cloudnet.update", args: CN_PIN },
+      { nodeId: servers, type: "node.update", args: { image: PANEL_IMAGE } },
+    ]);
+    const update = await record(nodeId);
+    expect(update).toMatchObject({ to: "1.5.0", fromVersion: "1.4.0", state: "running" });
+    expect(update).not.toHaveProperty("from");
+  });
+
+  it("logs it once the runner is back as that version", async () => {
+    const nodeId = await cloudnetNode();
+    await updates.startRunnerUpdate(nodeId, admin.toString());
+    await flush();
+    await updates.noteRunnerVersion(nodeId, said("1.4.0"), { runnerVersion: "1.4.0" });
+    expect((await record(nodeId))?.state).toBe("running");
+    await updates.noteRunnerVersion(nodeId, said("1.5.0"), { runnerVersion: "1.4.0" });
+    expect(await record(nodeId)).toBeUndefined();
+    expect(await logged()).toEqual([
+      { by: admin.toString(), nodeId, nodeName: expect.any(String), result: "updated", from: "1.4.0", to: "1.5.0" },
+    ]);
+  });
+
+  it("ends it as failed with the runner's reason when the helper went back, and not for another version's failure", async () => {
+    const nodeId = await cloudnetNode();
+    await updates.startRunnerUpdate(nodeId, admin.toString());
+    await flush();
+    await updates.noteRunnerVersion(nodeId, said("1.4.0", { updateFailed: { version: "1.4.9", error: "another" } }), { runnerVersion: "1.4.0" });
+    expect((await record(nodeId))?.state).toBe("running");
+    await updates.noteRunnerVersion(
+      nodeId,
+      said("1.4.0", { updateFailed: { version: "1.5.0", error: "The new runner had no session with the panel within 120 s" } }),
+      { runnerVersion: "1.4.0" },
+    );
+    expect(await record(nodeId)).toMatchObject({ state: "failed", error: "The new runner had no session with the panel within 120 s" });
+    expect(await logged()).toEqual([
+      expect.objectContaining({ result: "failed", from: "1.4.0", to: "1.5.0", error: "The new runner had no session with the panel within 120 s" }),
+    ]);
+  });
+
+  it("ends it as failed when the runner or its helper refuses, or the order does not reach it", async () => {
+    const { OrderError } = await import("@/lib/nodes/outbox");
+    for (const [code, detail] of [["UPDATE_REFUSED", "The release's manifest does not name the SHA-256s the panel pins"], ["DROPPED", undefined]] as const) {
+      const nodeId = await cloudnetNode();
+      answer = async () => {
+        throw new OrderError("The order failed", code, detail);
+      };
+      await updates.startRunnerUpdate(nodeId, admin.toString());
+      await flush();
+      expect(await record(nodeId), code).toMatchObject({ state: "failed", error: expect.stringContaining(detail ?? "The order failed") });
+    }
+  });
+
+  it("leaves it running when the runner was replaced before its answer reached the panel: its version tells", async () => {
+    const { OrderError } = await import("@/lib/nodes/outbox");
+    for (const code of ["ALREADY_TAKEN", "ANSWER_GONE", "TIMEOUT"]) {
+      const nodeId = await cloudnetNode();
+      answer = async () => {
+        throw new OrderError("No answer", code);
+      };
+      await updates.startRunnerUpdate(nodeId, admin.toString());
+      await flush();
+      expect((await record(nodeId))?.state, code).toBe("running");
+      await updates.noteRunnerVersion(nodeId, said("1.5.0"), { runnerVersion: "1.4.0" });
+      expect(await record(nodeId), code).toBeUndefined();
+    }
+    // A servers runner answers before it is replaced: it ends as failed, as before.
+    const servers = await activeNode();
+    await updates.startRunnerUpdate(servers, admin.toString());
+    await flush();
+    expect((await record(servers))?.state).toBe("failed");
+  });
+
+  it("shows one that went back after the panel had seen the new runner, and logged it as done, as failed", async () => {
+    const nodeId = await cloudnetNode();
+    await updates.startRunnerUpdate(nodeId, admin.toString());
+    await flush();
+    await updates.noteRunnerVersion(nodeId, said("1.5.0"), { runnerVersion: "1.4.0" });
+    expect(await record(nodeId)).toBeUndefined();
+    await ProjectLogModel.deleteMany({});
+
+    // The helper did not see the new runner's session and put the one before back.
+    const error = "The new runner had no session with the panel within 120 s";
+    const back = said("1.4.0", { updateFailed: { version: "1.5.0", error } });
+    await updates.noteRunnerVersion(nodeId, back, { runnerVersion: "1.5.0" });
+    await updates.noteRunnerVersion(nodeId, back, { runnerVersion: "1.4.0" });
+    expect((await nodes.listNodes()).find((n) => n.id === nodeId)?.update).toMatchObject({ state: "failed", error });
+    expect(await record(nodeId)).toMatchObject({ to: "1.5.0", fromVersion: "1.4.0" });
+    // Failed, once; not an update by hand to the older version.
+    expect(await logged()).toEqual([{ by: nodeId, nodeId, nodeName: expect.any(String), result: "failed", from: "1.4.0", to: "1.5.0", error }]);
+    // It can be ordered again.
+    await expect(updates.startRunnerUpdate(nodeId, admin.toString())).resolves.toEqual({ state: "updating" });
+    await flush();
+  });
+
+  it("is refused when the panel pins no CloudNet runner, the node's is newer or the same, or the node is away", async () => {
+    const start = (nodeId: string) => updates.startRunnerUpdate(nodeId, admin.toString());
+    const nodeId = await cloudnetNode();
+    for (const [name, value, code] of [["AETHERA_CLOUDNET_RUNNER", CLOUDNET_RUNNER, "NO_CLOUDNET_RUNNER"], ["APP_PUBLIC_URL", "https://panel.example.com", "NO_PANEL_URL"]] as const) {
+      delete process.env[name];
+      try {
+        await expect(start(nodeId)).rejects.toMatchObject({ statusCode: 409, code });
+      } finally {
+        process.env[name] = value;
+      }
+    }
+    await expect(start(await cloudnetNode({ runnerVersion: "1.5.1" }))).rejects.toMatchObject({ statusCode: 409, code: "RUNNER_TOO_NEW" });
+    await expect(start(await cloudnetNode({ runnerVersion: "1.5.0" }))).rejects.toMatchObject({ statusCode: 409, code: "RUNNER_CURRENT" });
+    const away = await cloudnetNode();
+    await flush();
+    presence.forget(away);
+    await NodeModel.updateOne({ _id: away }, { $set: { lastSeenAt: new Date(0) } });
+    await expect(start(away)).rejects.toMatchObject({ code: "NODE_UNREACHABLE" });
+    // It needs no servers runner image.
+    const other = await cloudnetNode();
+    delete process.env.AETHERA_RUNNER_IMAGE;
+    try {
+      await expect(start(other)).resolves.toEqual({ state: "updating" });
+    } finally {
+      process.env.AETHERA_RUNNER_IMAGE = PANEL_IMAGE;
+    }
+    await flush();
+    expect(sent.map((s) => s.nodeId)).toEqual([other]);
+  });
+
+  it("is in the update of all, beside the servers nodes; a role this panel does not know is in neither", async () => {
+    const servers = await activeNode();
+    const cloudnet = await cloudnetNode();
+    const unknown = await activeNode();
+    await NodeModel.collection.updateOne({ _id: new mongoose.Types.ObjectId(unknown) }, { $set: { role: "proxy" } });
+    expect((await updates.startAllRunnerUpdates(admin.toString())).started.sort()).toEqual([servers, cloudnet].sort());
+    await flush();
+    expect(sent.map((s) => s.type).sort()).toEqual(["cloudnet.update", "node.update"]);
+    await expect(updates.startRunnerUpdate(unknown, admin.toString())).rejects.toMatchObject({ statusCode: 409, code: "WRONG_ROLE" });
+
+    // Without one of the two, only the nodes it is for are left out, with why; without both, it is refused.
+    await NodeModel.updateMany({}, { $unset: { update: 1 } });
+    delete process.env.AETHERA_CLOUDNET_RUNNER;
+    try {
+      const all = await updates.startAllRunnerUpdates(admin.toString());
+      expect(all).toEqual({ started: [servers], skipped: [{ nodeId: cloudnet, reason: "NO_CLOUDNET_RUNNER" }] });
+      delete process.env.AETHERA_RUNNER_IMAGE;
+      await expect(updates.startAllRunnerUpdates(admin.toString())).rejects.toMatchObject({ code: "NO_RUNNER_IMAGE" });
+    } finally {
+      process.env.AETHERA_RUNNER_IMAGE = PANEL_IMAGE;
+      process.env.AETHERA_CLOUDNET_RUNNER = CLOUDNET_RUNNER;
+    }
+    await flush();
+  });
+
+  it("logs one updated by hand on the node once its new version is seen, and a failed update ends with it", async () => {
+    const nodeId = await cloudnetNode();
+    answer = async () => {
+      throw new Error("refused");
+    };
+    await updates.startRunnerUpdate(nodeId, admin.toString());
+    await flush();
+    expect((await record(nodeId))?.state).toBe("failed");
+    await ProjectLogModel.deleteMany({});
+    // The same version again: nothing.
+    await updates.noteRunnerVersion(nodeId, said("1.4.0"), { runnerVersion: "1.4.0" });
+    expect(await logged()).toEqual([]);
+    await updates.noteRunnerVersion(nodeId, said("1.5.0"), { runnerVersion: "1.4.0" });
+    expect(await logged()).toEqual([{ by: nodeId, nodeId, nodeName: expect.any(String), result: "updated", byHand: true, from: "1.4.0", to: "1.5.0" }]);
+    expect(await record(nodeId)).toBeUndefined();
+  });
+});
+
+describe("a runner updated by hand, as the panel comes to know it", () => {
+  // Its session writes its version into the record before the panel asks it
+  // (the runner's session route), so the record alone does not say it changed.
+  it.each([
+    ["a CloudNet node's", "cloudnet", undefined, undefined],
+    ["a servers node's", "servers", OLD_IMAGE, NEW_IMAGE],
+  ])("%s is logged with the version before, once", async (_whose, role, imageWas, imageIs) => {
+    updates.watchRunnerUpdates();
+    try {
+      const nodeId = await activeNode({
+        role,
+        runnerVersion: "1.4.0",
+        runnerImage: imageWas,
+        ...(role === "cloudnet" ? { network: new mongoose.Types.ObjectId(), cloudnetVersion: "4.0.0-RC17" } : {}),
+      });
+      const logged = async () => (await ProjectLogModel.find({ action: "NODE_UPDATED" }).lean()).map((l) => l.details);
+      const runs = async (version: string, image?: string) => {
+        answer = async (type) => {
+          if (type !== "node.version") throw new Error("not asked here");
+          return { version, protocol: PROTOCOL, ...(image ? { image } : { cloudnetVersion: "4.0.0-RC17" }) };
+        };
+        presence.forget(nodeId);
+        await NodeModel.updateOne({ _id: nodeId }, { $set: { runnerVersion: version } });
+        presence.touch(nodeId);
+        presence.connected(nodeId, role as "cloudnet" | "servers");
+        await new Promise((resolve) => setTimeout(resolve, 150));
+      };
+      await runs("1.4.0", imageWas);
+      expect(await logged()).toEqual([]);
+      await runs("1.5.0", imageIs);
+      await runs("1.5.0", imageIs);
+      expect(await logged()).toEqual([expect.objectContaining({ nodeId, byHand: true, result: "updated", from: "1.4.0", to: "1.5.0" })]);
+    } finally {
+      globalThis.aetheraRunnerUpdates?.();
+      globalThis.aetheraRunnerUpdates = undefined;
+    }
   });
 });
 

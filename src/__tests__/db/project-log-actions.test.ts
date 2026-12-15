@@ -6,3 +6,23 @@ describe("PROJECT_LOG_ACTIONS", () => {
     expect(PROJECT_LOG_ACTIONS).toContain("SERVER_VERSION_UPDATED");
   });
 });
+
+import { ACTION_GROUPS } from "@/lib/utils/activity-groups";
+
+describe("the action groups", () => {
+  it("put every action in exactly one group", () => {
+    for (const action of PROJECT_LOG_ACTIONS) {
+      expect(ACTION_GROUPS.filter((g) => g.actions.includes(action)).map((g) => g.key)).toHaveLength(1);
+    }
+  });
+
+  it("have a network group with the network's own actions, and the member group its member actions", () => {
+    const group = (key: string) => ACTION_GROUPS.find((g) => g.key === key)?.actions ?? [];
+    expect(group("network")).toEqual(["NETWORK_CREATED", "NETWORK_UPDATED", "NETWORK_CONSOLE_COMMAND"]);
+    expect(group("node")).not.toContain("NETWORK_CREATED");
+    for (const action of ["NETWORK_MEMBER_ADDED", "NETWORK_MEMBER_ROLE_CHANGED", "NETWORK_MEMBER_REMOVED"] as const) {
+      expect(PROJECT_LOG_ACTIONS).toContain(action);
+      expect(group("member")).toContain(action);
+    }
+  });
+});

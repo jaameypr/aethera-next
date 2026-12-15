@@ -1,0 +1,2039 @@
+import { describe, it, expect, beforeAll, beforeEach, afterEach } from "vitest";
+import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { crc32 } from "node:zlib";
+import { parseCloudnetConfig } from "@/host/cloudnet/config";
+import { MANIFEST_NAME, SIGNATURE_NAME, cloudnetAsset, manifestText } from "@/host/protocol/release";
+import { ADOPTIUM_FINGERPRINT, ADOPTIUM_KEY, CLOUDNET_FILES } from "@/lib/nodes/cloudnet-pins";
+import { installScript, type CloudnetInstall } from "@/lib/nodes/install-script";
+import { CLOUDNET_FUNCTIONS, cloudnetFunctions } from "@/lib/nodes/install-cloudnet";
+
+// The install script's CloudNet part (--role cloudnet), run by `sh` with its
+// system paths under a temp folder and the tools it asks on PATH as stubs:
+// what it refuses before it changes anything, the nine steps of its install
+// and the undo when one fails. The real thing on a fresh
+// Debian 12 and Ubuntu 24.04: cloudnet.docker.test.ts.
+
+const IMAGE = `ghcr.io/jaameypr/aethera-runner:1.2.3@sha256:${"b".repeat(64)}`;
+const TOKEN = "A".repeat(43);
+const PANEL = "https://panel.example.com";
+const RUNNER_VERSION = "1.4.0";
+const keys = generateKeyPairSync("ed25519");
+const RELEASE_KEY = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
+const sha256 = (data: string | Buffer) => createHash("sha256").update(data).digest("hex");
+
+/**
+ * The CloudNet runner of a test's release: it enrolls with the install
+ * token it is given in its environment, as the real one does, and says its
+ * version.
+ */
+const FAKE_RUNNER = [
+  "#!/bin/sh",
+  'echo "aethera-runner $*" >> "$STUB_DIR/calls.log"',
+  'case "$1" in',
+  "  enroll)",
+  '    if [ -n "${STUB_ENROLL_REFUSED:-}" ]; then echo "[aethera] Enrollment refused: the install token has expired." >&2; exit 1; fi',
+  `    [ "$AETHERA_INSTALL_TOKEN" = "${TOKEN}" ] || { echo "[aethera] No install token." >&2; exit 1; }`,
+  '    [ -d "$AETHERA_RUNNER_STATE" ] || exit 4',
+  '    : > "$AETHERA_RUNNER_STATE/runner.json"',
+  '    echo "[aethera] Enrolled as node n-1."',
+  "    ;;",
+  `  version) echo '{"version":"${RUNNER_VERSION}"}' ;;`,
+  "esac",
+  "",
+].join("\n");
+const FAKE_RUNNER_ARM64 = FAKE_RUNNER.replace("#!/bin/sh\n", "#!/bin/sh\n# arm64\n");
+const RUNNER_SHA = sha256(FAKE_RUNNER);
+const RUNNER_SHA_ARM64 = sha256(FAKE_RUNNER_ARM64);
+
+/** A zip of one file, stored: CloudNet.zip, as unzip reads it. */
+function storedZip(name: string, data: Buffer): Buffer {
+  const file = Buffer.from(name);
+  const crc = crc32(data);
+  const local = Buffer.alloc(30);
+  local.writeUInt32LE(0x04034b50, 0);
+  local.writeUInt16LE(10, 4);
+  local.writeUInt32LE(crc, 14);
+  local.writeUInt32LE(data.length, 18);
+  local.writeUInt32LE(data.length, 22);
+  local.writeUInt16LE(file.length, 26);
+  const central = Buffer.alloc(46);
+  central.writeUInt32LE(0x02014b50, 0);
+  central.writeUInt16LE(20, 4);
+  central.writeUInt16LE(10, 6);
+  central.writeUInt32LE(crc, 16);
+  central.writeUInt32LE(data.length, 20);
+  central.writeUInt32LE(data.length, 24);
+  central.writeUInt16LE(file.length, 28);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(1, 8);
+  end.writeUInt16LE(1, 10);
+  end.writeUInt32LE(central.length + file.length, 12);
+  end.writeUInt32LE(local.length + file.length + data.length, 16);
+  return Buffer.concat([local, file, data, central, file, end]);
+}
+const LAUNCHER = Buffer.from("fake launcher.jar\n");
+/** The test's CloudNet files, by name: the script's pins are rewritten to them. */
+const FAKE_FILES: Record<string, Buffer> = Object.fromEntries(
+  CLOUDNET_FILES.map((f) => [f.name, f.to.startsWith("zip:") ? storedZip(f.to.slice("zip:".length), LAUNCHER) : Buffer.from(`fake ${f.name}\n`)]),
+);
+
+/** The units, as Task 16 has them, with S4's SuccessExitStatus and PR A's helper lines. */
+const cloudnetUnit = (java: string) => `[Unit]
+Description=CloudNet node (Aethera)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cloudnet
+Group=cloudnet
+WorkingDirectory=/opt/cloudnet
+RuntimeDirectory=cloudnet
+RuntimeDirectoryMode=0700
+Environment=CLOUDNET_CONFIG_LISTENERS=127.0.0.1%%1410 CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1 CLOUDNET_CONFIG_IPWHITELIST=127.0.0.1 CLOUDNET_CONFIG_JVMCOMMAND=${java}
+ExecStartPre=/usr/bin/mkfifo -m 0600 /run/cloudnet/console
+ExecStart=/bin/sh -c 'exec 3<>/run/cloudnet/console; exec "$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' ${java}
+Restart=on-failure
+RestartSec=10
+SuccessExitStatus=143
+TimeoutStopSec=90
+LimitNOFILE=65535
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/opt/cloudnet
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+InaccessiblePaths=-/var/run/docker.sock -/run/docker.sock -/var/lib/aethera-runner
+
+[Install]
+WantedBy=multi-user.target
+`;
+/** `extra`: the CA's environment line, with --ca-cert. */
+const runnerUnit = (extra: string) => `[Unit]
+Description=Aethera runner (CloudNet node)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aethera-runner
+Group=aethera-runner
+Environment=AETHERA_RUNNER_STATE=/var/lib/aethera-runner${extra}
+ExecStart=/usr/local/bin/aethera-runner run
+Restart=always
+RestartSec=5
+UMask=0077
+MemoryMax=256M
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/aethera-runner
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+InaccessiblePaths=-/var/run/docker.sock -/run/docker.sock -/run/containerd
+
+[Install]
+WantedBy=multi-user.target
+`;
+const HELPER_SOCKET = `[Unit]
+Description=Aethera CloudNet helper socket
+
+[Socket]
+ListenStream=/run/aethera-cloudnet-helper.sock
+SocketUser=root
+SocketGroup=aethera-runner
+SocketMode=0660
+Accept=yes
+MaxConnections=2
+
+[Install]
+WantedBy=sockets.target
+`;
+const HELPER_SERVICE = `[Unit]
+Description=Aethera CloudNet helper
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/aethera-runner helper %i
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=300
+TimeoutStopSec=90
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/aethera/cloudnet-helper /etc/ufw /usr/local/bin /run
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW CAP_DAC_READ_SEARCH
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
+SystemCallArchitectures=native
+`;
+
+const CLOUDNET: CloudnetInstall = {
+  version: RUNNER_VERSION,
+  sha256: { amd64: RUNNER_SHA, arm64: RUNNER_SHA_ARM64 },
+  base: `${PANEL}/test/cloudnet`,
+  releaseKeyPem: RELEASE_KEY,
+};
+
+/** The firewall's system paths, which the CloudNet install shares (install-firewall-paths.ts). */
+const FIREWALL_PATHS = [
+  "/etc/ufw",
+  "/etc/default/ufw",
+  "/etc/systemd/system",
+  "/usr/local/lib/aethera",
+  "/usr/local/sbin",
+  "/var/lib/aethera/firewall",
+  "/run/sshd",
+  "/usr/sbin/sshd",
+  "/proc/sys/net/ipv6",
+];
+/** The CloudNet install's own system paths, by the constant each is in. */
+const CN_PATHS: [string, string][] = [
+  ["CN_ETC", "/etc/aethera-runner"],
+  ["CN_BIN", "/usr/local/bin"],
+  ["CN_STATE", "/var/lib/aethera-runner"],
+  ["CN_HELPER_STATE", "/var/lib/aethera/cloudnet-helper"],
+  ["CN_DIR", "/opt/cloudnet"],
+  ["CN_CONSOLE", "/run/cloudnet/console"],
+  ["APT_KEYRINGS", "/etc/apt/keyrings"],
+  ["APT_SOURCES", "/etc/apt/sources.list.d"],
+  ["OS_RELEASE", "/etc/os-release"],
+  ["SYSTEMD_RUN", "/run/systemd/system"],
+  ["UFW_SHARE", "/usr/share/ufw/iptables"],
+  ["DOCKER_SOCKET", "/run/docker.sock"],
+  ["SNAP_BIN", "/snap/bin"],
+];
+/** Paths the CloudNet part may name outside its constants: what the units hold and what no run touches. */
+const NAMED = [
+  // CloudNet's REST path, in a message: no file.
+  "/api/v3/node",
+  "/dev/null",
+  "/usr/sbin/nologin",
+  "/bin/sh",
+  "/usr/bin/mkfifo",
+  "/run/aethera-cloudnet-helper.sock",
+  // In the units only; /var/run is /run on every machine the install takes (DOCKER_SOCKET).
+  "/var/run/docker.sock",
+  "/run/containerd",
+  "/bin/java",
+  "/run",
+];
+
+const DEBIAN_12 = 'PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\nNAME="Debian GNU/Linux"\nVERSION_ID="12"\nVERSION="12 (bookworm)"\nVERSION_CODENAME=bookworm\nID=debian\n';
+const osRelease = (id: string, version: string | null, codename = "bookworm") =>
+  `NAME="${id}"\n${version === null ? "" : `VERSION_ID="${version}"\n`}VERSION_CODENAME=${codename}\nID=${id}\n`;
+
+/** The machine's own tools on PATH; every other name there is a stub. */
+const LINKS = [
+  "sh", "grep", "sed", "awk", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "chmod", "tr", "cut", "head", "tail", "wc", "dirname", "basename",
+  "readlink", "mktemp", "cmp", "openssl", "sha256sum", "unzip", "timeout", "sort", "ln", "find",
+];
+/**
+ * The tools the script may hand a secret to: each logs its arguments to
+ * argv.log, as every user of the machine could read them in /proc, then is
+ * the real one. A call that matches the shell pattern STUB_TOOL_FAIL fails
+ * with 2, as grep does on an error. The stubs use the real tools
+ * ($STUB_DIR/real).
+ */
+const WATCHED = ["grep", "sed", "cut", "awk", "cp"];
+
+/** The run of CloudNet's unit, as systemd names it (InvocationID). */
+const INVOCATION = "0f".repeat(16);
+
+/**
+ * The stubs, by name. Each logs its call to calls.log (its name and
+ * arguments, a line) and answers from STUB_* settings or its state under the
+ * test's folder ($STUB_DIR). docker and ufw are on PATH only when a test
+ * puts them there (`with`).
+ */
+const STUBS: Record<string, string[]> = {
+  uname: ['case "$1" in -s) echo Linux ;; -m) echo x86_64 ;; -n) echo cn-one ;; esac'],
+  id: ['echo "${STUB_UID:-0}"'],
+  // The clock: sleep moves it on, date +%s reads it ($STUB_DIR/clock, in
+  // seconds). Any other date is the real one; STUB_RACE makes the install's
+  // folder then, as a second install would between the checks and step 1.
+  sleep: ['echo $(( $(cat "$STUB_DIR/clock" 2>/dev/null || echo 0) + ${1:-1} )) > "$STUB_DIR/clock"'],
+  date: [
+    'if [ "$*" = +%s ]; then echo $(( 1700000000 + $(cat "$STUB_DIR/clock" 2>/dev/null || echo 0) )); exit 0; fi',
+    '[ -z "${STUB_RACE:-}" ] || mkdir -p "$STUB_DIR/root/etc/aethera-runner"',
+    'PATH=/usr/bin:/bin exec date "$@"',
+  ],
+  // A package's status: installed for those in STUB_DPKG_INSTALLED, unknown for the rest.
+  "dpkg-query": [
+    "for p; do :; done",
+    'case " ${STUB_DPKG_INSTALLED:-} " in *" $p "*) printf "installed"; exit 0 ;; esac',
+    'echo "dpkg-query: no packages found matching $p" >&2; exit 1',
+  ],
+  // ps -a: STUB_PS's lines, each "<name> <image>".
+  docker: ['case "$1" in ps) printf "%b" "${STUB_PS:-}" ;; *) exit 1 ;; esac'],
+  // df -Pk: the filesystem of the folder, with STUB_FREE_KB available (10 GiB when unset).
+  df: [
+    '[ "$1" = -Pk ] || exit 1',
+    'echo "Filesystem     1024-blocks    Used Available Capacity Mounted on"',
+    '[ -n "${STUB_DF_NONE:-}" ] || echo "/dev/sda1         41152736 3000000 ${STUB_FREE_KB:-10485760}       8% /"',
+  ],
+  // sshd -T: a port line for each of STUB_SSH_PORTS (22 when unset); it
+  // fails while the (rewritten) privilege separation folder is missing.
+  sshd: [
+    '[ "${1:-}" = -T ] || exit 1',
+    'if [ -n "${STUB_SSHD_FAIL:-}" ]; then echo "sshd_config line 3: Bad configuration option: Prot" >&2; exit 255; fi',
+    'if [ ! -d "$STUB_DIR/root/run/sshd" ]; then echo "Missing privilege separation directory: /run/sshd" >&2; exit 255; fi',
+    'for port in ${STUB_SSH_PORTS-22}; do echo "port $port"; done',
+    'echo "addressfamily any"',
+    'for port in ${STUB_SSH_PORTS-22}; do echo "listenaddress [::]:$port"; echo "listenaddress 0.0.0.0:$port"; done',
+  ],
+  dpkg: [
+    'case "$1" in',
+    '  --print-architecture) echo "${STUB_ARCH-amd64}" ;;',
+    // The package's files: its java, unless STUB_NO_JAVA.
+    '  -L) [ "$2" = temurin-25-jre ] || exit 1',
+    '    j="$STUB_DIR/root/usr/lib/jvm/temurin-25-jre-amd64"',
+    '    echo "$j"; [ -n "${STUB_NO_JAVA:-}" ] || echo "$j/bin/java"; echo "$j/bin/jfr" ;;',
+    "  *) exit 1 ;;",
+    "esac",
+  ],
+  // Installing ufw puts its stub on PATH, its rules files (the package's in
+  // /usr/share/ufw/iptables, and in /etc/ufw those that are missing there)
+  // and its defaults (STUB_UFW_DEFAULTS, or IPV6=yes) where they are
+  // missing; temurin-25-jre its java. update notes whether Adoptium's
+  // source is there.
+  "apt-get": [
+    'case "$*" in',
+    "  *install*ufw*)",
+    '    cp "$STUB_DIR/kit/ufw" "$STUB_DIR/bin/ufw"',
+    '    mkdir -p "$STUB_DIR/root/etc/ufw" "$STUB_DIR/root/etc/default" "$STUB_DIR/root/usr/share/ufw/iptables"',
+    "    for f in before.rules after.rules before6.rules after6.rules user.rules user6.rules; do",
+    '      printf "# ufw: %s\\n" "$f" > "$STUB_DIR/root/usr/share/ufw/iptables/$f"',
+    '      [ -f "$STUB_DIR/root/etc/ufw/$f" ] || cp "$STUB_DIR/root/usr/share/ufw/iptables/$f" "$STUB_DIR/root/etc/ufw/$f"',
+    "    done",
+    '    [ -f "$STUB_DIR/root/etc/ufw/ufw.conf" ] || echo "ENABLED=no" > "$STUB_DIR/root/etc/ufw/ufw.conf"',
+    '    if [ ! -f "$STUB_DIR/root/etc/default/ufw" ]; then',
+    '      if [ -n "${STUB_UFW_DEFAULTS:-}" ]; then printf "%b" "$STUB_UFW_DEFAULTS"; else printf "IPV6=yes\\nDEFAULT_INPUT_POLICY=\\"DROP\\"\\n"; fi > "$STUB_DIR/root/etc/default/ufw"',
+    "    fi ;;",
+    "  *install*temurin-25-jre*)",
+    '    j="$STUB_DIR/root/usr/lib/jvm/temurin-25-jre-amd64/bin"; mkdir -p "$j"; printf "#!/bin/sh\\n" > "$j/java"; chmod 0755 "$j/java" ;;',
+    '  update*) if [ -f "$STUB_DIR/root/etc/apt/sources.list.d/adoptium.list" ]; then echo "  has adoptium.list" >> "$STUB_DIR/calls.log"; fi ;;',
+    "esac",
+  ],
+  systemctl: [
+    'case "$*" in',
+    '  "cat docker.service") [ -n "${STUB_DOCKER_UNIT:-}" ] || { echo "No files found for docker.service." >&2; exit 1; } ;;',
+    '  *is-active*firewalld*) [ -n "${STUB_FIREWALLD:-}" ] || exit 3 ;;',
+    '  *is-enabled*firewalld*) [ -n "${STUB_FIREWALLD_ENABLED:-}" ] || exit 1 ;;',
+    '  *is-enabled*nftables.service*) [ -n "${STUB_NFTABLES_ENABLED:-}" ] || exit 1 ;;',
+    // Docker as a snap: its units.
+    '  "list-unit-files --no-legend snap.docker*") [ -z "${STUB_SNAP_DOCKER:-}" ] || echo "snap.docker.dockerd.service enabled enabled" ;;',
+    "  daemon-reload) ;;",
+    // CloudNet starts (its runtime folder, where its console is), unless STUB_CLOUDNET_DEAD.
+    '  "enable --now cloudnet.service aethera-cloudnet-helper.socket")',
+    '    mkdir -p "$STUB_DIR/root/run/cloudnet"',
+    '    [ -n "${STUB_CLOUDNET_DEAD:-}" ] || : > "$STUB_DIR/cloudnet-up" ;;',
+    // The runner has its session with the panel, unless STUB_NO_SESSION: session-ok holds its version.
+    '  "enable --now aethera-runner.service")',
+    `    [ -n "\${STUB_NO_SESSION:-}" ] || printf "%s" "\${STUB_SESSION_VERSION:-${RUNNER_VERSION}}" > "$STUB_DIR/root/var/lib/aethera-runner/session-ok" ;;`,
+    '  "disable --now cloudnet.service") rm -f "$STUB_DIR/cloudnet-up" ;;',
+    // The unit's run. STUB_NO_INVOCATION: systemd names none; STUB_RESTARTED: CloudNet is started again once a line was typed.
+    '  "show -p InvocationID --value cloudnet.service")',
+    '    if [ -n "${STUB_NO_INVOCATION:-}" ]; then echo ""',
+    `    elif [ -n "\${STUB_RESTARTED:-}" ] && [ -s "$STUB_DIR/root/run/cloudnet/console" ]; then echo ${"1e".repeat(16)}`,
+    `    else echo ${INVOCATION}; fi ;;`,
+    '  "disable --now "* | "stop "*) ;;',
+    // The runner at its place starts and has its session, as the version it
+    // holds, unless that is STUB_NO_SESSION_AS; STUB_START_FAIL: systemd does not start it.
+    '  "start aethera-runner.service" | "restart aethera-runner.service")',
+    '    [ -z "${STUB_START_FAIL:-}" ] || [ "$1" != start ] || { echo "Job for aethera-runner.service failed." >&2; exit 1; }',
+    '    v=$(sed -n \'s/.*{"version":"\\([^"]*\\)"}.*/\\1/p\' "$STUB_DIR/root/usr/local/bin/aethera-runner")',
+    '    [ "$v" = "${STUB_NO_SESSION_AS:-}" ] || printf "%s" "$v" > "$STUB_DIR/root/var/lib/aethera-runner/session-ok" ;;',
+    "  *) exit 1 ;;",
+    "esac",
+  ],
+  // ufw, its state in $STUB_DIR/ufw-stub: active (there or not) and rules (as
+  // show added prints them). STUB_UFW_FAIL is a call it fails. allow notes
+  // the IPV6 line of ufw's defaults it saw. As the real one, it writes its
+  // files: allow into user.rules, default into its defaults; reset moves
+  // each rules file aside and puts the package's in its place; enable and
+  // disable say in ufw.conf whether it is on at boot. STUB_HUP_UNDO: disable
+  // hangs up on the install and breaks its pipe, as a dropped SSH session
+  // does. STUB_UFW_HALF: disable stops it, but leaves it on at boot;
+  // STUB_UFW_DEAD: once it is on, every call fails; STUB_UFW_BROKEN: each one does.
+  ufw: [
+    's="$STUB_DIR/ufw-stub"',
+    'u="$STUB_DIR/root/etc/ufw"',
+    'mkdir -p "$s"',
+    '[ -f "$s/rules" ] || : > "$s/rules"',
+    'if [ -n "${STUB_UFW_BROKEN:-}" ] || { [ -n "${STUB_UFW_DEAD:-}" ] && [ -f "$s/active" ]; }; then echo "ERROR: problem running iptables" >&2; exit 1; fi',
+    'if [ -n "${STUB_UFW_FAIL:-}" ] && [ "$*" = "$STUB_UFW_FAIL" ]; then echo "ERROR: problem running ufw-init" >&2; exit 1; fi',
+    'case "$*" in',
+    '  status*) if [ -f "$s/active" ]; then echo "Status: active"; else echo "Status: inactive"; fi ;;',
+    "  \"show added\") echo \"Added user rules (see 'ufw status' for running firewall):\"; if [ -s \"$s/rules\" ]; then cat \"$s/rules\"; else echo \"(None)\"; fi ;;",
+    '  "allow "*)',
+    '    l=$(grep "^IPV6=" "$STUB_DIR/root/etc/default/ufw" 2>/dev/null | tail -n 1); echo "  has ${l:-no IPV6 line}" >> "$STUB_DIR/calls.log"',
+    "    if [ \"${3:-}\" = comment ]; then echo \"ufw allow $2 comment '$4'\" >> \"$s/rules\"; else echo \"ufw allow $2\" >> \"$s/rules\"; fi",
+    '    [ ! -d "$u" ] || echo "### tuple ### allow $2" >> "$u/user.rules"',
+    '    echo "Rule added" ;;',
+    '  "default "*)',
+    '    [ ! -f "$STUB_DIR/root/etc/default/ufw" ] || echo "# ufw default $2 $3" >> "$STUB_DIR/root/etc/default/ufw"',
+    '    echo "Default $3 policy changed to \'$2\'" ;;',
+    '  "--force enable") : > "$s/active"; echo "ENABLED=yes" > "$u/ufw.conf"; echo "Firewall is active and enabled on system startup" ;;',
+    '  "--force disable")',
+    '    rm -f "$s/active"',
+    '    [ -n "${STUB_UFW_HALF:-}" ] || echo "ENABLED=no" > "$u/ufw.conf"',
+    '    [ -z "${STUB_HUP_UNDO:-}" ] || { kill -HUP $PPID; kill -PIPE $PPID; }',
+    '    echo "Firewall stopped and disabled on system startup" ;;',
+    '  "--force reset")',
+    '    rm -f "$s/active"; : > "$s/rules"',
+    '    for f in "$u"/*.rules; do [ -f "$f" ] || continue; mv "$f" "$f.20261214_120000"; cp "$STUB_DIR/root/usr/share/ufw/iptables/${f##*/}" "$f"; done',
+    '    echo "Resetting all rules to installed defaults." ;;',
+    '  *) echo "ERROR: Invalid syntax" >&2; exit 1 ;;',
+    "esac",
+  ],
+  // iptables -S ufw-user-input: the chain of the rules ufw has live, once it
+  // is active; STUB_LIVE_EXTRA's ports are in it too, as rules an earlier
+  // ufw left would be. ip6tables the same, for IPv6 (STUB_LIVE6_EXTRA).
+  iptables: [
+    '[ "$*" = "-S ufw-user-input" ] || exit 1',
+    '[ -f "$STUB_DIR/ufw-stub/active" ] || { echo "iptables: No chain/target/match by that name." >&2; exit 1; }',
+    'echo "-N ufw-user-input"',
+    'sed -n "s|^ufw allow \\([0-9]*\\)/tcp.*|-A ufw-user-input -p tcp -m tcp --dport \\1 -j ACCEPT|p" "$STUB_DIR/ufw-stub/rules"',
+    'for p in ${STUB_LIVE_EXTRA:-}; do echo "-A ufw-user-input -p tcp -m tcp --dport $p -j ACCEPT"; done',
+  ],
+  ip6tables: [
+    '[ "$*" = "-S ufw6-user-input" ] || exit 1',
+    '[ -f "$STUB_DIR/ufw-stub/active" ] || { echo "ip6tables: No chain/target/match by that name." >&2; exit 1; }',
+    'echo "-N ufw6-user-input"',
+    'sed -n "s|^ufw allow \\([0-9]*\\)/tcp.*|-A ufw6-user-input -p tcp -m tcp --dport \\1 -j ACCEPT|p" "$STUB_DIR/ufw-stub/rules"',
+    'for p in ${STUB_LIVE6_EXTRA:-}; do echo "-A ufw6-user-input -p tcp -m tcp --dport $p -j ACCEPT"; done',
+  ],
+  // getent passwd|group <name>: there for the names in STUB_GETENT and the users useradd made.
+  getent: [
+    'case " ${STUB_GETENT:-} " in *" $2 "*) echo "$2:x:999:999::/nonexistent:/usr/sbin/nologin"; exit 0 ;; esac',
+    'grep -qx "$2" "$STUB_DIR/users" 2>/dev/null || exit 2',
+    'echo "$2:x:998:998::/nonexistent:/usr/sbin/nologin"',
+  ],
+  // The user is the last argument. STUB_PIPE: the pipe the install writes
+  // to breaks then, as when what reads it is gone with the session.
+  useradd: ['for name; do :; done', 'echo "$name" >> "$STUB_DIR/users"', '[ -z "${STUB_PIPE:-}" ] || kill -PIPE $PPID'],
+  // STUB_USERDEL_FAIL: a user userdel cannot remove, as one a process still runs as.
+  userdel: [
+    'if [ "$1" = "${STUB_USERDEL_FAIL:-}" ]; then echo "userdel: user $1 is currently used by process 4242" >&2; exit 8; fi',
+    '[ -f "$STUB_DIR/users" ] || exit 6',
+    'grep -vx "$1" "$STUB_DIR/users" > "$STUB_DIR/users.new" || true',
+    'mv "$STUB_DIR/users.new" "$STUB_DIR/users"',
+  ],
+  // runuser -u <user> [-w <names>] -- <command>: runs it as this user; notes
+  // that the install token, or a CA for the runner, is in its environment
+  // (never the token itself).
+  runuser: [
+    '[ "$1" = -u ] || exit 1',
+    "shift 2",
+    '[ "$1" != -w ] || shift 2',
+    '[ "$1" != -- ] || shift',
+    '[ -z "${AETHERA_INSTALL_TOKEN:-}" ] || echo "  token set" >> "$STUB_DIR/calls.log"',
+    '[ -z "${NODE_EXTRA_CA_CERTS:-}" ] || echo "  extra CA $NODE_EXTRA_CA_CERTS" >> "$STUB_DIR/calls.log"',
+    'exec "$@"',
+  ],
+  // As root, chown gives CloudNet's folder to its user; the test's user keeps it.
+  chown: ["true"],
+  // ss -Hltn: sshd on each of STUB_SSH_PORTS, and CloudNet's two ports on
+  // 127.0.0.1, IPv4-mapped as Java binds them, once it runs (unless
+  // STUB_NO_REST); STUB_SS_WIDE adds its REST port on every address.
+  ss: [
+    '[ "$*" = -Hltn ] || exit 1',
+    'for port in ${STUB_SSH_PORTS-22}; do echo "LISTEN 0      128          0.0.0.0:$port      0.0.0.0:*"; done',
+    'if [ -f "$STUB_DIR/cloudnet-up" ] && [ -z "${STUB_NO_REST:-}" ]; then',
+    '  echo "LISTEN 0      4096   [::ffff:127.0.0.1]:1410               *:*"',
+    '  echo "LISTEN 0      50     [::ffff:127.0.0.1]:2812               *:*"',
+    '  [ -z "${STUB_SS_WIDE:-}" ] || echo "LISTEN 0      50                     *:2812               *:*"',
+    "fi",
+  ],
+  // journalctl -o cat: CloudNet's journal, of the run it is asked for: what
+  // it logs at its start, that the start is done once the clock is at
+  // STUB_STARTED_AT (default 0; STUB_NOT_STARTED: never), and its answer to
+  // each line typed (STUB_JOURNAL_CUT: none, as of a journal that ends
+  // before; STUB_ANSWER_AT: once the clock is there). STUB_JOURNAL_EMPTY: no entry, as with Storage=none, which is no
+  // error; STUB_JOURNAL_FAIL: it cannot be read. STUB_ECHO: in any form, the
+  // console shows each create line it is reading again, twice on a line, as
+  // JLine does when CloudNet logs meanwhile, with the password's first 20
+  // characters.
+  journalctl: [
+    'console="$STUB_DIR/root/run/cloudnet/console"',
+    'none() { case " $* " in *" -q "*) ;; *) echo "-- No entries --" ;; esac; exit 0; }',
+    'case "$*" in',
+    '  *"-o cat"*)',
+    '    [ -z "${STUB_JOURNAL_FAIL:-}" ] || { echo "Failed to open journal" >&2; exit 1; }',
+    '    [ -z "${STUB_JOURNAL_EMPTY:-}" ] && [ -f "$STUB_DIR/cloudnet-up" ] || none "$@"',
+    `    case "$*" in *_SYSTEMD_INVOCATION_ID=*) case "$*" in *"_SYSTEMD_INVOCATION_ID=${INVOCATION} "*) ;; *) none "$@" ;; esac ;; esac`,
+    '    echo "[15.12 04:38:15.151] INFO : Loaded 11 service versions..."',
+    '    if [ -z "${STUB_NOT_STARTED:-}" ] && [ "$(cat "$STUB_DIR/clock" 2>/dev/null || echo 0)" -ge "${STUB_STARTED_AT:-0}" ]; then',
+    '      echo "[15.12 04:38:18.301] INFO : Startup done, starting tick loop (Took 4,128ms)"',
+    "    fi",
+    '    [ -n "${STUB_JOURNAL_CUT:-}" ] || [ ! -f "$console" ] || [ "$(cat "$STUB_DIR/clock" 2>/dev/null || echo 0)" -lt "${STUB_ANSWER_AT:-0}" ] || sed -n -e "s/^ *rest user create aethera .*/INFO : The rest user aethera was successfully created/p" -e "s/^ *rest user aethera add scope \\(.*\\)/INFO : The scope \\1 was successfully added to rest user aethera/p" "$console"',
+    "    ;;",
+    '  *"-u cloudnet -n 30"*) echo "-- No entries --" ;;',
+    '  *) echo "-- No entries --"; exit 0 ;;',
+    "esac",
+    '[ -z "${STUB_ECHO:-}" ] || sed -n "s/^ *\\(rest user create aethera .\\{20\\}\\).*/cloudnet@4.0.0-RC17 => \\1 cloudnet@4.0.0-RC17 => \\1 [2K[15.12 04:38:18.301] INFO : Startup done/p" "$console" 2>/dev/null',
+    "exit 0",
+  ],
+  // curl: the release's files and CloudNet's from the test's folder; CloudNet's
+  // REST API answers as the spike saw it: auth 200 once the user was typed
+  // into the console with the password curl was given on stdin (CloudNet
+  // trims the line), the node
+  // 200 once its scope was too (STUB_AUTH_FAIL, STUB_NODE_403: never;
+  // STUB_SCOPE_DROPPED: CloudNet drops the first scope line). The token is
+  // STUB_TOKEN, if set. STUB_CURL_SLOW: each call to the REST API takes that
+  // many seconds of the clock, as one that hangs until --max-time.
+  curl: [
+    "out=; url=; cfg=",
+    "while [ $# -gt 0 ]; do",
+    '  case "$1" in',
+    "    -o) out=$2; shift 2 ;;",
+    '    -K) if [ "$2" = - ]; then cfg=$(cat); echo "  config on stdin" >> "$STUB_DIR/calls.log"; fi; shift 2 ;;',
+    "    -w | -X | -H | --data | --max-filesize | --retry | --max-time | --proto) shift 2 ;;",
+    "    -*) shift ;;",
+    "    *) url=$1; shift ;;",
+    "  esac",
+    "done",
+    'console="$STUB_DIR/root/run/cloudnet/console"',
+    'case "$url" in http://127.0.0.1:*) [ -z "${STUB_CURL_SLOW:-}" ] || echo $(( $(cat "$STUB_DIR/clock" 2>/dev/null || echo 0) + STUB_CURL_SLOW )) > "$STUB_DIR/clock" ;; esac',
+    'case "$url" in',
+    `  ${PANEL}/test/cloudnet/*) f="$STUB_DIR/release/\${url##*/}" ;;`,
+    '  https://*) f="$STUB_DIR/files/${url##*/}" ;;',
+    "  http://127.0.0.1:2812/api/v3/auth)",
+    '    pw=$(printf "%s\\n" "$cfg" | sed -n "s/^user = \\"aethera:\\(.*\\)\\"$/\\1/p")',
+    '    if [ -z "${STUB_AUTH_FAIL:-}" ] && [ -n "$pw" ] && grep -qx " *rest user create aethera $pw" "$console" 2>/dev/null; then',
+    '      printf \'{"accessToken":{"token":"%s","expiresIn":43199981},"refreshToken":{"token":"r","expiresIn":259199989},"scopes":[]}\' "${STUB_TOKEN-tok-ok}" > "$out"; printf 200',
+    '    else : > "$out"; printf 401; fi',
+    "    exit 0 ;;",
+    "  http://127.0.0.1:2812/api/v3/node)",
+    '    tok=$(printf "%s\\n" "$cfg" | sed -n "s/^header = \\"Authorization: Bearer \\(.*\\)\\"$/\\1/p")',
+    '    scoped=$(grep -cx "rest user aethera add scope global:admin" "$console" 2>/dev/null)',
+    '    if [ -n "${STUB_SCOPE_DROPPED:-}" ]; then scoped=$((scoped - 1)); fi',
+    '    if [ -z "${STUB_NODE_403:-}" ] && [ "$tok" = tok-ok ] && [ "${scoped:-0}" -gt 0 ]; then printf 200; else printf 403; fi',
+    "    exit 0 ;;",
+    "  *) exit 6 ;;",
+    "esac",
+    '[ -f "$f" ] || { echo "curl: (22) The requested URL returned error: 404" >&2; exit 22; }',
+    'cp "$f" "$out"',
+  ],
+};
+/** Stubs a test puts on PATH with `with`. */
+const OPTIONAL = ["docker", "ufw"];
+
+/** A change to the machine: any of these in calls.log. */
+const CHANGES = /^(ufw (allow|delete|default|--force|reload|enable|disable|reset)|apt-get|systemctl (enable|disable|start|stop|restart|daemon-reload)|useradd|userdel|groupadd|runuser|curl|install |chown|docker (pull|run|rm))/m;
+
+const shell = process.platform === "linux" && spawnSync("sh", ["-c", "true"]).status === 0;
+const where = (tool: string) => spawnSync("sh", ["-c", `command -v ${tool}`]).stdout.toString().trim();
+const terminal = shell && where("script") !== "";
+
+describe("the CloudNet part's values", () => {
+  it("fills in the pinned runner, the release's address and key; nothing without one", () => {
+    const filled = cloudnetFunctions(CLOUDNET);
+    expect(filled).toContain(`\nCN_RUNNER_VERSION='${RUNNER_VERSION}'\n`);
+    expect(filled).toContain(`\nCN_RUNNER_SHA256_AMD64='${RUNNER_SHA}'\n`);
+    expect(filled).toContain(`\nCN_RUNNER_SHA256_ARM64='${RUNNER_SHA_ARM64}'\n`);
+    expect(filled).toContain(`<<'AETHERA_RELEASE_KEY'\n${RELEASE_KEY}AETHERA_RELEASE_KEY\n`);
+    expect(filled).toContain(`\nCN_RUNNER_BASE='${PANEL}/test/cloudnet'\n`);
+    expect(filled).not.toMatch(/__CN_[A-Z0-9_]+__/);
+    const none = cloudnetFunctions(null);
+    expect(none).toContain("\nCN_RUNNER_VERSION=''\n");
+    expect(none).toContain("\nCN_RUNNER_BASE=''\n");
+    expect(none).not.toMatch(/__CN_[A-Z0-9_]+__/);
+    // installScript takes it; without it, none.
+    expect(installScript({ panelUrl: PANEL, runnerImage: IMAGE, cloudnet: CLOUDNET })).toContain(`\nCN_RUNNER_VERSION='${RUNNER_VERSION}'\n`);
+    expect(installScript({ panelUrl: PANEL, runnerImage: IMAGE })).toContain("\nCN_RUNNER_VERSION=''\n");
+  });
+
+  it.each([
+    ["a version that is not one", { version: "1.4" }],
+    ["a version that ends a quote", { version: "1.4.0-x'y" }],
+    ["a short SHA-256", { sha256: { amd64: "a".repeat(63), arm64: "c".repeat(64) } }],
+    ["an upper-case SHA-256", { sha256: { amd64: "a".repeat(64), arm64: "C".repeat(64) } }],
+    ["an http address", { base: "http://panel.example.com/test" }],
+    ["an address with a quote", { base: "https://panel.example.com/te'st" }],
+    ["an address with a token's underscores", { base: "https://panel.example.com/__CN_RUNNER_VERSION__" }],
+    ["an address with a space", { base: "https://panel.example.com/a b" }],
+    ["a private key", { releaseKeyPem: keys.privateKey.export({ type: "pkcs8", format: "pem" }).toString() }],
+    ["a key with a line around it", { releaseKeyPem: `${RELEASE_KEY}AETHERA_RELEASE_KEY\n` }],
+    ["no key", { releaseKeyPem: "" }],
+  ])("refuses %s", (_what, change) => {
+    expect(() => cloudnetFunctions({ ...CLOUDNET, ...change } as CloudnetInstall)).toThrow();
+  });
+
+  it("names each of its system paths once, in its constant, and no other but the units' and the ones no run touches", () => {
+    // Whole paths: /run/docker.sock is not in /var/run/docker.sock.
+    const count = (text: string, part: string) =>
+      text.split(new RegExp(`(?<![A-Za-z0-9._/])${part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9._-])`)).length - 1;
+    for (const [name, at] of CN_PATHS) {
+      expect(count(CLOUDNET_FUNCTIONS, at), at).toBe(1);
+      expect(CLOUDNET_FUNCTIONS).toContain(`\n${name}=${at}\n`);
+    }
+    // The firewall's paths come from its constants (UNIT_DIR, UFW_DIR, ...).
+    for (const at of FIREWALL_PATHS) expect(count(CLOUDNET_FUNCTIONS, at), at).toBe(0);
+    const rest = NAMED.reduce(
+      (text, at) => text.replaceAll(at, ""),
+      CLOUDNET_FUNCTIONS.split("\n")
+        .filter((line) => !/^[A-Z_]+=\//.test(line))
+        .join("\n"),
+    );
+    expect(rest).not.toMatch(/(^|[\s"'=(-])\/[a-z]/m);
+  });
+});
+
+describe("the pins", () => {
+  it("embed Adoptium's key, whose v4 fingerprint is the one Adoptium publishes", () => {
+    expect(ADOPTIUM_FINGERPRINT).toBe("3B04D753C9050D9A5D343F39843C48A565F8F04B");
+    const lines = ADOPTIUM_KEY.split("\n");
+    expect(lines[0]).toBe("-----BEGIN PGP PUBLIC KEY BLOCK-----");
+    // The armor: headers, a blank line, the data in base64, its checksum ("=...").
+    const start = lines.indexOf("") + 1;
+    const end = lines.findIndex((line, i) => i >= start && line.startsWith("="));
+    const data = Buffer.from(lines.slice(start, end).join(""), "base64");
+    // The first packet, the public key (tag 6): its body, by its header's form.
+    let length: number;
+    let offset: number;
+    if (data[0] & 0x40) {
+      expect(data[0] & 0x3f).toBe(6);
+      if (data[1] < 192) [length, offset] = [data[1], 2];
+      else if (data[1] < 224) [length, offset] = [((data[1] - 192) << 8) + data[2] + 192, 3];
+      else [length, offset] = [data.readUInt32BE(2), 6];
+    } else {
+      expect((data[0] >> 2) & 0x0f).toBe(6);
+      const kind = data[0] & 0x03;
+      if (kind === 0) [length, offset] = [data[1], 2];
+      else if (kind === 1) [length, offset] = [data.readUInt16BE(1), 3];
+      else [length, offset] = [data.readUInt32BE(1), 5];
+    }
+    const body = data.subarray(offset, offset + length);
+    expect(body[0]).toBe(4);
+    // RFC 4880 12.2: SHA-1 over 0x99, the body's length in two bytes, the body.
+    const fingerprint = createHash("sha1")
+      .update(Buffer.from([0x99, length >> 8, length & 0xff]))
+      .update(body)
+      .digest("hex")
+      .toUpperCase();
+    expect(fingerprint).toBe(ADOPTIUM_FINGERPRINT);
+  });
+});
+
+describe.skipIf(!shell)("install.sh --role cloudnet", () => {
+  let sh: string;
+  let setsid: string;
+  let pty: string;
+  let linked: string[][];
+  let realInstall: string;
+  /** A panel's CA certificate, as openssl makes one (PEM). */
+  let CERT: string;
+  beforeAll(() => {
+    realInstall = where("install");
+    sh = where("sh");
+    setsid = where("setsid");
+    pty = where("script");
+    linked = LINKS.map((tool) => [tool, where(tool)]).filter(([, found]) => found);
+    const made = mkdtempSync(path.join(os.tmpdir(), "aethera-cn-ca-"));
+    try {
+      const res = spawnSync(where("openssl"), [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj", "/CN=panel", "-days", "2",
+        "-keyout", path.join(made, "key.pem"), "-out", path.join(made, "ca.pem"),
+      ]);
+      expect(res.status, `${res.stderr}`).toBe(0);
+      CERT = readFileSync(path.join(made, "ca.pem"), "utf-8");
+    } finally {
+      rmSync(made, { recursive: true, force: true });
+    }
+  });
+
+  let dir: string;
+  let root: string;
+  let kit: string;
+  let bin: string;
+
+  /** A system path, as a run has it under its temp folder. */
+  const sys = (at: string) => path.join(root, at);
+  const mode = (at: string) => statSync(at).mode & 0o777;
+
+  /** The test release: both executables, the manifest of `version` and `sha256`, signed with `key`. */
+  function release({ version = RUNNER_VERSION, sha256: pins = CLOUDNET.sha256, key = keys.privateKey } = {}) {
+    const at = path.join(dir, "release");
+    mkdirSync(at, { recursive: true });
+    writeFileSync(path.join(at, cloudnetAsset("amd64")), FAKE_RUNNER);
+    writeFileSync(path.join(at, cloudnetAsset("arm64")), FAKE_RUNNER_ARM64);
+    const manifest = manifestText(version, pins);
+    writeFileSync(path.join(at, MANIFEST_NAME), manifest);
+    writeFileSync(path.join(at, SIGNATURE_NAME), sign(null, Buffer.from(manifest), key));
+  }
+  /** The script with its system paths under the temp folder, every one of them. */
+  function rewrite(script: string) {
+    let out = FIREWALL_PATHS.reduce((done, p) => done.replaceAll(p, root + p), script);
+    for (const [name, at] of CN_PATHS) {
+      const line = `\n${name}=${at}\n`;
+      expect(out, name).toContain(line);
+      out = out.replace(line, `\n${name}=${root}${at}\n`);
+    }
+    // CloudNet's files are the test's: their pins are.
+    for (const f of CLOUDNET_FILES) {
+      expect(out.split(f.sha256).length, f.name).toBe(2);
+      out = out.replace(f.sha256, sha256(FAKE_FILES[f.name]));
+    }
+    const proc = out.replace("\nPROC_DIR=/proc\n", `\nPROC_DIR=${path.join(root, "proc")}\n`);
+    expect(proc).not.toBe(out);
+    // A run never reaches the machine's own paths: the firewall's are all
+    // rewritten; the CloudNet part names its own only in the constants
+    // rewritten above (the servers part names some of them too, out of reach).
+    for (const p of FIREWALL_PATHS) expect(proc.split(p).length, p).toBe(proc.split(root + p).length);
+    return proc;
+  }
+
+  beforeEach(() => {
+    dir = mkdtempSync(path.join(os.tmpdir(), "aethera-cn-install-"));
+    root = path.join(dir, "root");
+    kit = path.join(dir, "kit");
+    bin = path.join(dir, "bin");
+    // A fresh Debian 12 with systemd: its folders, its os-release, an apt source of its own.
+    for (const d of ["run/systemd/system", "etc/systemd/system", "etc/apt/sources.list.d", "opt", "usr/sbin", "usr/local/bin", "var/lib", "tmp"]) {
+      mkdirSync(sys(d), { recursive: true });
+    }
+    writeFileSync(sys("etc/os-release"), DEBIAN_12);
+    writeFileSync(sys("etc/apt/sources.list.d/debian.sources"), "Types: deb\nURIs: http://deb.debian.org/debian\nSuites: bookworm\nComponents: main\n");
+    mkdirSync(kit);
+    for (const [name, lines] of Object.entries(STUBS)) {
+      writeFileSync(path.join(kit, name), ["#!/bin/sh", 'PATH="$STUB_DIR/real:$PATH"', `echo "${name} $*" >> "$STUB_DIR/calls.log"`, ...lines, ""].join("\n"));
+      chmodSync(path.join(kit, name), 0o755);
+    }
+    mkdirSync(path.join(dir, "real"));
+    for (const [tool, found] of linked.filter(([name]) => WATCHED.includes(name))) {
+      symlinkSync(found, path.join(dir, "real", tool));
+      writeFileSync(
+        path.join(kit, tool),
+        [
+          "#!/bin/sh",
+          `printf '%s\\n' "${tool} $*" >> "$STUB_DIR/argv.log"`,
+          `[ -z "\${STUB_TOOL_FAIL:-}" ] || case "${tool} $*" in $STUB_TOOL_FAIL) echo "${tool}: failed" >&2; exit 2 ;; esac`,
+          `exec ${found} "$@"`,
+          "",
+        ].join("\n"),
+      );
+      chmodSync(path.join(kit, tool), 0o755);
+    }
+    // As root, install gives what it makes to -o and -g; the test's user keeps it.
+    writeFileSync(
+      path.join(kit, "install"),
+      [
+        "#!/bin/sh",
+        'echo "install $*" >> "$STUB_DIR/calls.log"',
+        "skip=",
+        "n=$#",
+        "for a; do",
+        '  if [ -n "$skip" ]; then skip=; elif [ "$a" = -o ] || [ "$a" = -g ]; then skip=1; else set -- "$@" "$a"; fi',
+        "done",
+        'shift "$n"',
+        `exec ${realInstall} "$@"`,
+        "",
+      ].join("\n"),
+    );
+    chmodSync(path.join(kit, "install"), 0o755);
+    release();
+    mkdirSync(path.join(dir, "files"));
+    for (const [name, data] of Object.entries(FAKE_FILES)) writeFileSync(path.join(dir, "files", name), data);
+  });
+
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** PATH for a run: the links and the stubs, with the optional ones in `with` and without those in `without`; calls.log starts empty. */
+  function fresh(withStubs: string[], without: string[]) {
+    rmSync(bin, { recursive: true, force: true });
+    mkdirSync(bin);
+    for (const [tool, found] of linked) {
+      if (!without.includes(tool)) symlinkSync(WATCHED.includes(tool) ? path.join(kit, tool) : found, path.join(bin, tool));
+    }
+    for (const name of [...Object.keys(STUBS), "install"]) {
+      if (without.includes(name) || (OPTIONAL.includes(name) && !withStubs.includes(name))) continue;
+      symlinkSync(path.join(kit, name), path.join(bin, name));
+    }
+    for (const log of ["calls.log", "argv.log", "clock"]) rmSync(path.join(dir, log), { force: true });
+  }
+  /** What the WATCHED tools were given in their argv, a line for each call. */
+  const argvLog = () => readFileSync(path.join(dir, "argv.log"), "utf-8");
+  const callsLog = () => (existsSync(path.join(dir, "calls.log")) ? readFileSync(path.join(dir, "calls.log"), "utf-8") : "");
+  /** The seconds the stubs' clock moved on (sleep, and a slow REST API). */
+  const clock = () => (existsSync(path.join(dir, "clock")) ? Number(readFileSync(path.join(dir, "clock"), "utf-8").trim()) : 0);
+
+  /** Every file under the temp root, with its content. */
+  function files(at = root): Record<string, string> {
+    const found: Record<string, string> = {};
+    for (const name of readdirSync(at)) {
+      const full = path.join(at, name);
+      if (lstatSync(full).isDirectory()) Object.assign(found, files(full));
+      else found[path.relative(root, full)] = lstatSync(full).isSymbolicLink() ? "link" : readFileSync(full, "utf-8");
+    }
+    return found;
+  }
+
+  interface RunOptions {
+    with?: string[];
+    without?: string[];
+    cloudnet?: CloudnetInstall | null;
+  }
+  const scriptFor = (cloudnet: CloudnetInstall | null) => rewrite(installScript({ panelUrl: PANEL, runnerImage: IMAGE, cloudnet }));
+
+  /** Runs the script as `curl ... | sudo sh -s -- <args>` does on a machine nobody watches: no terminal, umask 077. */
+  function run(args: string[], env: Record<string, string> = {}, o: RunOptions = {}) {
+    fresh(o.with ?? [], o.without ?? []);
+    const inner = [sh, "-c", 'umask 077 && exec sh -s -- "$@"', "sh", ...args];
+    const res = spawnSync(setsid || sh, setsid ? inner : inner.slice(1), {
+      input: scriptFor(o.cloudnet === undefined ? CLOUDNET : o.cloudnet),
+      env: { PATH: bin, STUB_DIR: dir, TMPDIR: sys("tmp"), ...env } as unknown as NodeJS.ProcessEnv,
+      timeout: 20_000,
+    });
+    return { status: res.status, out: `${res.stdout}${res.stderr}`, stdout: `${res.stdout}`, calls: callsLog() };
+  }
+
+  /** Runs the script on a terminal, as an owner does who answers its question with `answer`. */
+  function onTerminal(args: string[], env: Record<string, string>, answer: string) {
+    fresh([], []);
+    writeFileSync(path.join(dir, "install.sh"), scriptFor(CLOUDNET));
+    const res = spawnSync(pty, ["-qec", `sh ${path.join(dir, "install.sh")} ${args.join(" ")}`, "/dev/null"], {
+      input: answer,
+      env: { PATH: bin, STUB_DIR: dir, TMPDIR: sys("tmp"), ...env } as unknown as NodeJS.ProcessEnv,
+      timeout: 20_000,
+    });
+    return { status: res.status, out: `${res.stdout}${res.stderr}`, calls: callsLog() };
+  }
+
+  const cloudnet = (...more: string[]) => ["--token", TOKEN, "--role", "cloudnet", ...more];
+  const accepted = (...more: string[]) => cloudnet("--accept-eula", ...more);
+
+  /** A refused run: exit 1, the text, nothing changed, no file made or changed under the temp root. */
+  function refused(args: string[], env: Record<string, string>, text: string, o: RunOptions = {}) {
+    const before = files();
+    const res = run(args, env, o);
+    expect(res.out).toContain(text);
+    expect(res.status, res.out).toBe(1);
+    expect(res.calls).not.toMatch(CHANGES);
+    expect(files()).toEqual(before);
+    return res;
+  }
+
+  describe("refuses a machine that is not one for a CloudNet node, before it changes anything", () => {
+    it("1: not root", () => {
+      refused(accepted(), { STUB_UID: "1000" }, "Run this as root (sudo).");
+    });
+
+    it.each([
+      ["Debian 11", osRelease("debian", "11", "bullseye")],
+      ["Ubuntu 20.04", osRelease("ubuntu", "20.04", "focal")],
+      ["Ubuntu 21.10", osRelease("ubuntu", "21.10", "impish")],
+      ["Debian testing, which has no version", osRelease("debian", null, "trixie")],
+      ["Fedora", osRelease("fedora", "40", "")],
+      ["a version that is not a number", osRelease("debian", "12x")],
+      ["no codename", osRelease("debian", "12", "")],
+      ["no os-release", null],
+    ])("2: %s", (_what, release) => {
+      if (release === null) rmSync(sys("etc/os-release"));
+      else writeFileSync(sys("etc/os-release"), release);
+      refused(accepted(), {}, "A CloudNet node needs Debian 12+ or Ubuntu 22.04+");
+    });
+
+    it.each([
+      ["Debian 12", osRelease("debian", "12", "bookworm")],
+      ["Debian 13", osRelease("debian", "13", "trixie")],
+      ["Ubuntu 22.04", osRelease("ubuntu", "22.04", "jammy")],
+      ["Ubuntu 24.04", osRelease("ubuntu", "24.04", "noble")],
+      ["Ubuntu 22.10", osRelease("ubuntu", "22.10", "kinetic")],
+    ])("2: takes %s", (_what, release) => {
+      writeFileSync(sys("etc/os-release"), release);
+      // The next check refuses: row 2 did not.
+      refused(accepted(), { STUB_ARCH: "armhf" }, "A CloudNet node needs amd64 or arm64.");
+    });
+
+    it.each(["armhf", "i386", ""])("3: architecture %j", (arch) => {
+      refused(accepted(), { STUB_ARCH: arch }, "A CloudNet node needs amd64 or arm64.");
+    });
+
+    it("3: takes arm64", () => {
+      rmSync(sys("run/systemd/system"), { recursive: true });
+      refused(accepted(), { STUB_ARCH: "arm64" }, "A CloudNet node needs systemd.");
+    });
+
+    it("4: no systemd", () => {
+      rmSync(sys("run/systemd/system"), { recursive: true });
+      refused(accepted(), {}, "A CloudNet node needs systemd.");
+    });
+
+    it("5: the panel's machine, with its words, not Docker's", () => {
+      const res = refused(accepted(), { STUB_PS: "aethera-app ghcr.io/jaameypr/aethera-next:1.3.0\\n" }, "This is the panel's machine. A CloudNet node needs a machine of its own.", {
+        with: ["docker"],
+      });
+      expect(res.out).not.toContain("Docker is installed");
+    });
+
+    it("6: a servers node's runner, with its words, not Docker's", () => {
+      const res = refused(
+        accepted(),
+        { STUB_PS: "aethera-runner ghcr.io/jaameypr/aethera-runner:1.3.0\\nmc-1 itzg/minecraft-server\\n" },
+        "This machine runs a servers node's runner. A CloudNet node needs a machine of its own.",
+        { with: ["docker"] },
+      );
+      expect(res.out).not.toContain("Docker is installed");
+    });
+
+    it("7: Docker, on PATH, as a unit, by its socket, or as a snap that sudo's PATH does not find", () => {
+      const text = "Docker is installed: its published ports bypass the firewall. A CloudNet node runs on a machine without Docker.";
+      refused(accepted(), { STUB_PS: "web nginx\\n" }, text, { with: ["docker"] });
+      refused(accepted(), { STUB_DOCKER_UNIT: "1" }, text);
+      refused(accepted(), { STUB_SNAP_DOCKER: "1" }, text);
+      writeFileSync(sys("run/docker.sock"), "");
+      refused(accepted(), {}, text);
+      rmSync(sys("run/docker.sock"));
+      mkdirSync(sys("snap/bin"), { recursive: true });
+      writeFileSync(sys("snap/bin/docker"), "");
+      refused(accepted(), {}, text);
+    });
+
+    it("8: CloudNet installed already, and what removes it", () => {
+      mkdirSync(sys("etc/aethera-runner"));
+      writeFileSync(sys("etc/aethera-runner/cloudnet.json"), "{}");
+      refused(
+        accepted(),
+        {},
+        "CloudNet is installed here already. No command of this panel removes a CloudNet node yet: to install one again, start from a fresh machine.",
+      );
+    });
+
+    it.each([
+      ["etc/aethera-runner", "dir"],
+      ["var/lib/aethera-runner", "dir"],
+      ["var/lib/aethera/cloudnet-helper", "dir"],
+      ["opt/cloudnet", "dir"],
+      ["usr/local/bin/aethera-runner", "file"],
+      ["etc/systemd/system/cloudnet.service", "file"],
+      ["etc/systemd/system/aethera-runner.service", "file"],
+      ["etc/systemd/system/aethera-cloudnet-helper.socket", "file"],
+      ["etc/systemd/system/aethera-cloudnet-helper@.service", "file"],
+      ["etc/aethera-runner", "link"],
+      ["var/lib/aethera-runner", "link"],
+      ["var/lib/aethera/cloudnet-helper", "link"],
+      ["opt/cloudnet", "link"],
+      ["usr/local/bin/aethera-runner", "link"],
+      ["etc/systemd/system/cloudnet.service", "link"],
+      ["etc/systemd/system/aethera-runner.service", "link"],
+      ["etc/systemd/system/aethera-cloudnet-helper.socket", "link"],
+      ["etc/systemd/system/aethera-cloudnet-helper@.service", "link"],
+    ])("what an install makes, there before: %s (%s)", (at, kind) => {
+      mkdirSync(path.dirname(sys(at)), { recursive: true });
+      if (kind === "dir") mkdirSync(sys(at));
+      else if (kind === "file") writeFileSync(sys(at), "");
+      // A link to nothing: the undo's rm would take the owner's link.
+      else symlinkSync("/nonexistent", sys(at));
+      refused(accepted(), {}, `Already on this machine: ${sys(at)}. A CloudNet install that was cut short left this`);
+    });
+
+    it.each(["aethera-runner", "cloudnet"])("the user or group %s, there before", (name) => {
+      refused(accepted(), { STUB_GETENT: name }, `Already on this machine: the user or group ${name}. A CloudNet install`);
+    });
+
+    it("all that is there before, in one message", () => {
+      mkdirSync(sys("var/lib/aethera-runner"));
+      mkdirSync(sys("opt/cloudnet"));
+      writeFileSync(sys("etc/systemd/system/cloudnet.service"), "");
+      refused(
+        accepted(),
+        { STUB_GETENT: "cloudnet" },
+        `Already on this machine: ${sys("var/lib/aethera-runner")}, ${sys("opt/cloudnet")}, ${sys("etc/systemd/system/cloudnet.service")}, the user or group cloudnet. ` +
+          "A CloudNet install that was cut short left this, or something else uses it, and the install's undo would remove it. Nothing was changed: remove it, then run this again.",
+      );
+    });
+
+    it.each([
+      [{ STUB_FIREWALLD: "1" }, "firewalld is active. The CloudNet install uses ufw and does not run beside another firewall."],
+      [{ STUB_FIREWALLD_ENABLED: "1" }, "firewalld is enabled: it would start at the next boot. The CloudNet install uses ufw and does not run beside another firewall."],
+      [{ STUB_NFTABLES_ENABLED: "1" }, "nftables.service is enabled: at boot it loads rules of its own, which may flush ufw's. The CloudNet install does not run beside it"],
+      [{ STUB_DPKG_INSTALLED: "netfilter-persistent" }, "netfilter-persistent is installed, which ufw's package breaks"],
+      [{ STUB_DPKG_INSTALLED: "iptables-persistent" }, "iptables-persistent is installed, which ufw's package breaks"],
+    ])("9: another firewall (%j)", (env, text) => {
+      refused(accepted(), env, text);
+    });
+
+    it("10: ufw active, or with a rule", () => {
+      const text = "ufw has rules already. The CloudNet install sets the firewall up on a fresh machine.";
+      mkdirSync(path.join(dir, "ufw-stub"));
+      writeFileSync(path.join(dir, "ufw-stub", "active"), "");
+      refused(accepted(), {}, text, { with: ["ufw"] });
+      rmSync(path.join(dir, "ufw-stub", "active"));
+      writeFileSync(path.join(dir, "ufw-stub", "rules"), "ufw allow 22/tcp\n");
+      refused(accepted(), {}, text, { with: ["ufw"] });
+    });
+
+    it.each([
+      ["user.rules", "*filter\n### tuple ### allow tcp 3306 0.0.0.0/0 any 0.0.0.0/0 in\n-A ufw-user-input -p tcp --dport 3306 -j ACCEPT\nCOMMIT\n"],
+      ["user6.rules", "*filter\n### tuple ### allow tcp 3306 ::/0 any ::/0 in\n-A ufw6-user-input -p tcp --dport 3306 -j ACCEPT\nCOMMIT\n"],
+      // On again as its package is installed again, before SSH is allowed.
+      ["ufw.conf", "# /etc/ufw/ufw.conf\nENABLED=yes\nLOGLEVEL=low\n"],
+    ])("10: %s of a ufw that was removed, not purged: its package would take it again", (file, content) => {
+      mkdirSync(sys("etc/ufw"));
+      writeFileSync(sys(`etc/ufw/${file}`), content);
+      refused(accepted(), {}, "ufw has rules already. The CloudNet install sets the firewall up on a fresh machine.");
+    });
+
+    it.each(["before.rules", "after.rules", "before6.rules", "after6.rules"])("10: an installed ufw whose %s is not its package's", (file) => {
+      mkdirSync(path.join(dir, "ufw-stub"));
+      mkdirSync(sys("etc/ufw"));
+      mkdirSync(sys("usr/share/ufw/iptables"), { recursive: true });
+      for (const f of ["before.rules", "after.rules", "before6.rules", "after6.rules", "user.rules", "user6.rules"]) {
+        writeFileSync(sys(`usr/share/ufw/iptables/${f}`), `# ufw: ${f}\n`);
+        writeFileSync(sys(`etc/ufw/${f}`), `# ufw: ${f}\n`);
+      }
+      writeFileSync(sys(`etc/ufw/${file}`), `# ufw: ${file}\n-A ufw-before-input -p tcp --dport 3306 -j ACCEPT\n`);
+      refused(
+        accepted(),
+        {},
+        `${sys(`etc/ufw/${file}`)} is not ufw's own (${sys(`usr/share/ufw/iptables/${file}`)}): its rules would be live once the install turns the firewall on. The CloudNet install sets the firewall up on a fresh machine.`,
+        { with: ["ufw"] },
+      );
+    });
+
+    it("an apt source of Adoptium's of someone else's", () => {
+      writeFileSync(sys("etc/apt/sources.list.d/temurin.list"), "deb https://packages.adoptium.net/artifactory/deb bookworm main\n");
+      refused(accepted(), {}, `${sys("etc/apt/sources.list.d/temurin.list")} names Adoptium's repository already.`);
+    });
+
+    it("12: less than 4 GiB free on /opt, or df says nothing, and before sshd -T", () => {
+      let res = refused(accepted(), { STUB_FREE_KB: String(4 * 1024 * 1024 - 1) }, `CloudNet needs 4 GiB free on ${sys("opt")}.`);
+      expect(res.calls.split("\n")).toContain(`df -Pk ${sys("opt")}`);
+      expect(res.calls).not.toMatch(/^sshd/m);
+      res = refused(accepted(), { STUB_DF_NONE: "1" }, `CloudNet needs 4 GiB free on ${sys("opt")}, and df does not say how much is.`);
+      expect(res.calls).not.toMatch(/^sshd/m);
+    });
+
+    it.each([
+      ["no SSH server", {}, ["sshd"], "No SSH server found. The CloudNet install keeps SSH open and must know its port."],
+      ["sshd -T failing", { STUB_SSHD_FAIL: "1" }, [], "sshd -T does not say SSH's port: The CloudNet install changes nothing."],
+      ["sshd -T without a port", { STUB_SSH_PORTS: "" }, [], "sshd -T does not say SSH's port: The CloudNet install changes nothing."],
+      [
+        "more than 16 SSH ports",
+        { STUB_SSH_PORTS: Array.from({ length: 17 }, (_, i) => 2200 + i).join(" ") },
+        [],
+        "SSH listens on more than 16 ports. The CloudNet install keeps at most 16 SSH ports open.",
+      ],
+    ])("11: %s", (_what, env, without, text) => {
+      refused(accepted(), env, text, { without });
+    });
+
+    it("the proxy's port is SSH's", () => {
+      refused(accepted(), { STUB_SSH_PORTS: "22 25565" }, "The proxy port 25565 is SSH's. Give the proxy another port (--proxy-port).");
+      refused(accepted("--proxy-port", "2222"), { STUB_SSH_PORTS: "2222" }, "The proxy port 2222 is SSH's.");
+    });
+
+    it.each(["1023", "1410", "2812", "51820", "65536", "0", "025565", "x25565", "25565 ", "-1"])("13: the proxy port %j, before any other check", (port) => {
+      const res = refused(accepted("--proxy-port", port), { STUB_UID: "1000" }, "The proxy port must be from 1024 to 65535 and not 1410, 2812 or 51820.");
+      expect(res.calls).toBe("");
+    });
+  });
+
+  describe("its options", () => {
+    it.each([
+      ["--data-dir", "/srv/run"],
+      ["--backup-dir", "/srv/backup"],
+      ["--yes"],
+      ["--firewall"],
+      ["--uninstall"],
+      ["--allowed-images", "ghcr.io/me/mc"],
+      ["--server-hardening"],
+      ["--routing-subnet", "10.214.0.0/16"],
+    ])("refuses %s with --role cloudnet, before anything", (...option) => {
+      const res = refused(accepted(...option), {}, `${option[0]} is not for a CloudNet node.`);
+      expect(res.calls).toBe("");
+    });
+
+    it("refuses no token, or not one the panel makes", () => {
+      refused(["--role", "cloudnet", "--accept-eula"], {}, "No install token given, or not one the panel makes.");
+      refused(["--role", "cloudnet", "--token", "short"], {}, "No install token given, or not one the panel makes.");
+    });
+
+    it("refuses another role", () => {
+      refused(["--token", TOKEN, "--role", "servers"], {}, "--role takes cloudnet, for a CloudNet node; a servers node takes no --role.");
+    });
+
+    it("refuses --accept-eula and --proxy-port without --role cloudnet", () => {
+      refused(["--token", TOKEN, "--accept-eula"], {}, "--accept-eula is for a CloudNet node (--role cloudnet).");
+      refused(["--token", TOKEN, "--proxy-port", "25570"], {}, "--proxy-port is for a CloudNet node (--role cloudnet).");
+    });
+
+    it("refuses --role cloudnet in a build without a CloudNet runner", () => {
+      refused(accepted(), {}, "This panel build cannot install CloudNet nodes.", { cloudnet: null });
+    });
+
+    it("refuses a CA certificate it cannot read", () => {
+      refused(accepted("--ca-cert", path.join(dir, "missing.pem")), {}, `Cannot read the CA certificate ${path.join(dir, "missing.pem")}`);
+    });
+
+    it("refuses a CA certificate that is a symlink, before anything", () => {
+      writeFileSync(path.join(dir, "ca.pem"), CERT);
+      symlinkSync(path.join(dir, "ca.pem"), path.join(dir, "link.pem"));
+      const res = refused(accepted("--ca-cert", path.join(dir, "link.pem")), {}, `The CA certificate ${path.join(dir, "link.pem")} is a symlink: give the file itself.`);
+      expect(res.calls).toBe("");
+    });
+
+    it("checks the CA certificate's path as its folder really is, not as a link names it", () => {
+      // /proc/self/status by a linked folder: a file root may not hand out.
+      symlinkSync("/proc/self", path.join(dir, "proc-link"));
+      const res = refused(accepted("--ca-cert", path.join(dir, "proc-link", "status")), {}, "The CA certificate cannot be /proc/");
+      expect(res.calls).toBe("");
+    });
+
+    it.each([
+      ["a private key besides the certificate", () => `${CERT}-----BEGIN PRIVATE KEY-----\nMC4CAQAwBQYDK2VwBCIEIA==\n-----END PRIVATE KEY-----\n`, "holds more than certificates: give the panel's CA certificate alone."],
+      ["a private key alone", () => "-----BEGIN EC PRIVATE KEY-----\nMHcCAQEE\n-----END EC PRIVATE KEY-----\n", "holds more than certificates: give the panel's CA certificate alone."],
+      ["no certificate at all", () => "root:x:0:0:root:/root:/bin/bash\n", "holds no certificate (PEM)."],
+    ])("refuses a CA file with %s, before anything", (_what, content, text) => {
+      const ca = path.join(dir, "ca.pem");
+      writeFileSync(ca, content());
+      const res = refused(accepted("--ca-cert", ca), {}, `The CA certificate ${ca} ${text}`);
+      expect(res.calls).toBe("");
+    });
+  });
+
+  describe("the servers install on a CloudNet node", () => {
+    const text = "This machine is a CloudNet node. A servers node needs a machine of its own.";
+
+    it("is refused by the role file, first, in every mode, with the mode's words", () => {
+      mkdirSync(sys("etc/aethera-runner"));
+      writeFileSync(sys("etc/aethera-runner/role"), "cloudnet\n");
+      for (const [args, said] of [
+        [["--token", TOKEN], text],
+        [["--token", TOKEN, "--firewall"], text],
+        [["--update"], "This machine is a CloudNet node. --update is for servers nodes. Here it is --role cloudnet --update."],
+        [["--uninstall"], "This machine is a CloudNet node. --uninstall is for servers nodes."],
+        [["--firewall"], "This machine is a CloudNet node. --firewall is for servers nodes."],
+        [["--firewall-off"], "This machine is a CloudNet node. --firewall-off is for servers nodes."],
+      ] as [string[], string][]) {
+        const res = refused(args, { STUB_UID: "1000" }, said);
+        // Before its own checks: root is asked after.
+        expect(res.calls).toBe("");
+      }
+    });
+
+    it("is refused by the runner's unit", () => {
+      writeFileSync(sys("etc/systemd/system/aethera-runner.service"), "[Unit]\n");
+      refused(["--token", TOKEN], {}, text);
+    });
+
+    it("is not refused by a role file that names another role", () => {
+      mkdirSync(sys("etc/aethera-runner"));
+      writeFileSync(sys("etc/aethera-runner/role"), "cloudnetx\n");
+      const res = run(["--token", TOKEN], { STUB_UID: "1000" });
+      expect(res.out).not.toContain(text);
+      expect(res.out).toContain("Run this as root");
+    });
+  });
+
+  describe("the update by hand (--role cloudnet --update)", () => {
+    const UPDATE = ["--role", "cloudnet", "--update"];
+    const OLD_RUNNER = FAKE_RUNNER.replaceAll(RUNNER_VERSION, "1.3.0");
+    const RUNNER = "usr/local/bin/aethera-runner";
+    const LOCK = "var/lib/aethera/cloudnet-helper/update.lock";
+    const RESULT = "var/lib/aethera/cloudnet-helper/last-update.json";
+
+    /** A CloudNet node as an install left it, with the runner 1.3.0. */
+    beforeEach(() => {
+      for (const d of ["etc/aethera-runner", "var/lib/aethera-runner", "var/lib/aethera/cloudnet-helper"]) mkdirSync(sys(d), { recursive: true });
+      writeFileSync(sys("etc/aethera-runner/role"), "cloudnet\n");
+      writeFileSync(sys("etc/aethera-runner/cloudnet.json"), "{}\n");
+      writeFileSync(sys("var/lib/aethera-runner/session-ok"), "1.3.0");
+      writeFileSync(sys(RUNNER), OLD_RUNNER, { mode: 0o755 });
+    });
+
+    /** The runner before is there and runs, and nothing of the update is left. */
+    function back(res: { status: number | null; out: string; calls: string }) {
+      expect(res.status, res.out).toBe(1);
+      expect(res.out).toContain("The runner was not updated.");
+      expect(readFileSync(sys(RUNNER), "utf-8")).toBe(OLD_RUNNER);
+      expect(readdirSync(sys("usr/local/bin"))).toEqual(["aethera-runner"]);
+      expect(existsSync(sys(LOCK))).toBe(false);
+      expect(readdirSync(sys("tmp"))).toEqual([]);
+    }
+
+    it("replaces the runner with this panel's, keeps the one before, and touches nothing else", () => {
+      const before = files();
+      const res = run(UPDATE);
+      expect(res.status, res.out).toBe(0);
+      expect(res.out).toContain(`Done: the runner is ${RUNNER_VERSION}. The one before is kept as ${sys(RUNNER)}.old.`);
+      expect(readFileSync(sys(RUNNER), "utf-8")).toBe(FAKE_RUNNER);
+      expect(mode(sys(RUNNER))).toBe(0o755);
+      expect(files()).toEqual({
+        ...before,
+        [RUNNER]: FAKE_RUNNER,
+        [`${RUNNER}.old`]: OLD_RUNNER,
+        "var/lib/aethera-runner/session-ok": RUNNER_VERSION,
+        [RESULT]: expect.stringContaining('"ok":true'),
+      });
+      // Checked before the runner stops; the runner is never run by the script, and nothing but it is restarted.
+      const steps = res.calls.split("\n").filter((line) => /^(curl|install|systemctl|aethera-runner|runuser|ufw|apt-get)/.test(line));
+      expect(steps.map((line) => line.split(" ").slice(0, 3).join(" ")).filter((line) => !line.startsWith("curl"))).toEqual([
+        "install -m 0755",
+        "systemctl stop aethera-runner.service",
+        "systemctl start aethera-runner.service",
+      ]);
+      expect(steps.filter((line) => line.startsWith("curl"))).toHaveLength(3);
+    });
+
+    it("on arm64, takes its executable; a second update says there is nothing to do", () => {
+      expect(run(UPDATE, { STUB_ARCH: "arm64" }).status).toBe(0);
+      expect(readFileSync(sys(RUNNER), "utf-8")).toBe(FAKE_RUNNER_ARM64);
+      const res = run(UPDATE, { STUB_ARCH: "arm64" });
+      expect(res.status).toBe(0);
+      expect(res.out).toContain(`The runner is this panel's already (${RUNNER_VERSION}): nothing to update.`);
+      expect(res.calls).not.toMatch(CHANGES);
+      expect(readFileSync(sys(`${RUNNER}.old`), "utf-8")).toBe(OLD_RUNNER);
+    });
+
+    it("puts the runner before back when the new one has no session with the panel within a minute", () => {
+      const res = run(UPDATE, { STUB_NO_SESSION_AS: RUNNER_VERSION, CN_WAIT_SCALE: "30" });
+      expect(res.out).toContain("The new runner did not reach the panel within a minute (see above).");
+      expect(res.out).toContain("The runner before is back and runs.");
+      back(res);
+      expect(res.calls).toContain("journalctl -u aethera-runner -n 20 --no-pager");
+      expect(res.calls).toContain("systemctl restart aethera-runner.service");
+      expect(readFileSync(sys("var/lib/aethera-runner/session-ok"), "utf-8")).toBe("1.3.0");
+    });
+
+    it("puts the runner before back when systemd does not start the new one", () => {
+      const res = run(UPDATE, { STUB_START_FAIL: "1" });
+      expect(res.out).toContain("The new runner did not start (journalctl -u aethera-runner).");
+      back(res);
+      expect(res.calls).toContain("systemctl restart aethera-runner.service");
+    });
+
+    it.each([
+      ["a manifest another key signed", () => release({ key: generateKeyPairSync("ed25519").privateKey }), "is not signed with the release key"],
+      ["a manifest of another version", () => release({ version: "1.4.1" }), "names the runner 1.4.1, but this panel installs 1.4.0"],
+      ["a manifest of other SHA-256s", () => release({ sha256: { amd64: "a".repeat(64), arm64: "b".repeat(64) } }), "does not name the SHA-256s this panel pins"],
+      ["an executable its manifest does not name", () => writeFileSync(path.join(dir, "release", cloudnetAsset("amd64")), "other"), "is not the one its manifest names"],
+      ["a release that is gone", () => rmSync(path.join(dir, "release", MANIFEST_NAME)), "Could not download"],
+    ])("%s: the runner is not stopped", (_what, change, text) => {
+      change();
+      const res = run(UPDATE);
+      expect(res.out).toContain(text);
+      expect(res.status).toBe(1);
+      expect(res.calls).not.toContain("systemctl");
+      expect(readFileSync(sys(RUNNER), "utf-8")).toBe(OLD_RUNNER);
+      expect(readdirSync(sys("usr/local/bin"))).toEqual(["aethera-runner"]);
+      expect(readdirSync(sys("tmp"))).toEqual([]);
+    });
+
+    it("waits for no other update: one under way refuses it, one whose process is gone does not", () => {
+      writeFileSync(sys(LOCK), `${process.pid}\n`);
+      const res = run(UPDATE);
+      expect(res.out).toContain(
+        `An update of this runner is under way (${sys(LOCK)}): try again in a few minutes. ` +
+          "If it stays so, stop the runner (systemctl stop aethera-runner) and run this command again.",
+      );
+      expect(res.status).toBe(1);
+      expect(res.calls).not.toContain("systemctl");
+      expect(readFileSync(sys(RUNNER), "utf-8")).toBe(OLD_RUNNER);
+      // The other one's lock stays.
+      expect(readFileSync(sys(LOCK), "utf-8")).toBe(`${process.pid}\n`);
+      const gone = spawnSync(sh, ["-c", "echo $$"]).stdout.toString().trim();
+      writeFileSync(sys(LOCK), `${gone}\n`);
+      expect(run(UPDATE).status).toBe(0);
+      expect(existsSync(sys(LOCK))).toBe(false);
+    });
+
+    it("takes a lock older than any update runs as left behind, also when its number is another process's now, or it has none", () => {
+      const minutesOld = (minutes: number) => {
+        const at = new Date(Date.now() - minutes * 60_000);
+        utimesSync(sys(LOCK), at, at);
+      };
+      for (const holder of [`${process.pid}\n`, ""]) {
+        writeFileSync(sys(RUNNER), OLD_RUNNER, { mode: 0o755 });
+        writeFileSync(sys(LOCK), holder);
+        // A helper its unit stops after 5 minutes has 90 s more to go back.
+        minutesOld(6);
+        expect(run(UPDATE).out).toContain("An update of this runner is under way");
+        minutesOld(8);
+        const res = run(UPDATE);
+        expect(res.status, res.out).toBe(0);
+        expect(existsSync(sys(LOCK))).toBe(false);
+      }
+    });
+
+    it("says that an update before was cut short (a power cut), and where the runner before that is", () => {
+      const CUT_SHORT = "An update before this one was cut short";
+      writeFileSync(sys(`${RUNNER}.old`), OLD_RUNNER);
+      const gone = spawnSync(sh, ["-c", "echo $$"]).stdout.toString().trim();
+      writeFileSync(sys(LOCK), `${gone}\n`);
+      const res = run(UPDATE);
+      expect(res.out).toContain(CUT_SHORT);
+      expect(res.out).toContain(`${sys(RUNNER)}.old`);
+      expect(res.status, res.out).toBe(0);
+      // Not of one that had ended: its result is there.
+      writeFileSync(sys(RUNNER), OLD_RUNNER, { mode: 0o755 });
+      writeFileSync(sys(LOCK), `${gone}\n`);
+      writeFileSync(sys(RESULT), '{"version":"1.4.0","ok":true,"at":"2026-12-13T10:00:00.000Z"}');
+      const next = run(UPDATE);
+      expect(next.out).not.toContain(CUT_SHORT);
+      expect(next.status, next.out).toBe(0);
+    });
+
+    it("writes how it ended in place of how the update before did, as the helper would, and nothing when it failed", async () => {
+      writeFileSync(sys(RESULT), '{"version":"1.4.0","ok":false,"at":"2026-12-13T10:00:00.000Z","reason":"The new runner had no session"}');
+      expect(run(UPDATE).status).toBe(0);
+      const { readLastUpdate } = await import("@/host/cloudnet/helper/update");
+      const said = await readLastUpdate(sys(RESULT));
+      expect(said).toEqual({ version: RUNNER_VERSION, ok: true, at: expect.any(String) });
+      expect(Math.abs(Date.now() - Date.parse(said!.at))).toBeLessThan(60_000);
+      expect(mode(sys(RESULT))).toBe(0o644);
+
+      writeFileSync(sys(RUNNER), OLD_RUNNER, { mode: 0o755 });
+      rmSync(sys(`${RUNNER}.old`));
+      back(run(UPDATE, { STUB_START_FAIL: "1" }));
+      expect(existsSync(sys(RESULT))).toBe(false);
+    });
+
+    it("goes through where the runner before put a folder, or a link to one, in session-ok's place", () => {
+      const marker = sys("var/lib/aethera-runner/session-ok");
+      const elsewhere = path.join(dir, "elsewhere");
+      mkdirSync(elsewhere);
+      writeFileSync(path.join(elsewhere, "kept"), "x");
+      for (const plant of [
+        () => {
+          mkdirSync(path.join(marker, "a"), { recursive: true });
+          writeFileSync(path.join(marker, "a", "b"), "x");
+          symlinkSync(elsewhere, path.join(marker, "link"));
+        },
+        () => symlinkSync(elsewhere, marker),
+      ]) {
+        writeFileSync(sys(RUNNER), OLD_RUNNER, { mode: 0o755 });
+        rmSync(marker, { recursive: true, force: true });
+        plant();
+        const res = run(UPDATE);
+        expect(res.status, res.out).toBe(0);
+        expect(readFileSync(marker, "utf-8")).toBe(RUNNER_VERSION);
+        expect(lstatSync(marker).isFile()).toBe(true);
+        // Only the link goes, never what it leads to.
+        expect(readdirSync(elsewhere)).toEqual(["kept"]);
+      }
+    });
+
+    it.each([
+      ["not root", { STUB_UID: "1000" }, "Run this as root (sudo)."],
+      ["another architecture", { STUB_ARCH: "armhf" }, "A CloudNet node needs amd64 or arm64."],
+    ])("%s is refused", (_what, env, text) => {
+      refused(UPDATE, env as Record<string, string>, text);
+    });
+
+    it("a machine without systemd, or of another system, is refused", () => {
+      writeFileSync(sys("etc/os-release"), osRelease("fedora", "42"));
+      refused(UPDATE, {}, "A CloudNet node needs Debian 12+ or Ubuntu 22.04+.");
+      writeFileSync(sys("etc/os-release"), DEBIAN_12);
+      rmSync(sys("run/systemd/system"), { recursive: true });
+      refused(UPDATE, {}, "A CloudNet node needs systemd.");
+    });
+
+    it("a machine that is no CloudNet node, or whose runner is a link, is refused", () => {
+      symlinkSync("/bin/true", path.join(dir, "elsewhere"));
+      rmSync(sys(RUNNER));
+      symlinkSync(path.join(dir, "elsewhere"), sys(RUNNER));
+      refused(UPDATE, {}, "The runner of this CloudNet node is not as the install left it");
+      rmSync(sys("etc/aethera-runner/cloudnet.json"));
+      refused(UPDATE, {}, "This machine is not a CloudNet node");
+    });
+
+    it.each([
+      ["--token", TOKEN],
+      ["--accept-eula"],
+      ["--proxy-port", "25570"],
+      ["--ca-cert", "/tmp/ca.pem"],
+      ["--yes"],
+      ["--firewall"],
+      ["--data-dir", "/srv/run"],
+      ["--purge"],
+    ])("refuses %s beside it, before anything", (...option) => {
+      const res = refused([...UPDATE, ...option], {}, `${option[0]} does not go with --role cloudnet --update, which takes no other option.`);
+      expect(res.calls).toBe("");
+    });
+
+    it("is refused in a build without a CloudNet runner", () => {
+      refused(UPDATE, {}, "This panel build cannot install CloudNet nodes.", { cloudnet: null });
+    });
+  });
+
+  describe("the EULA", () => {
+    it("takes a ufw that is installed but has no rule and is off, and Adoptium's source as the install writes it", () => {
+      mkdirSync(path.join(dir, "ufw-stub"));
+      writeFileSync(sys("etc/apt/sources.list.d/adoptium.list"), "deb [signed-by=" + sys("etc/apt/keyrings") + "/adoptium.asc] https://packages.adoptium.net/artifactory/deb bookworm main\n");
+      const res = run(accepted("--proxy-port", "25570"), {}, { with: ["ufw"] });
+      expect(res.out).toContain("SSH listens on port(s) 22: they stay open, and the proxy's port 25570/tcp.");
+      expect(res.out).toContain("EULA accepted (--accept-eula)");
+    });
+
+    it("without --accept-eula and without a terminal, is refused", () => {
+      refused(cloudnet(), {}, "Accept the Minecraft EULA: run again with --accept-eula, or in a terminal.");
+    });
+
+    it.skipIf(!terminal)("asked on a terminal, once, and answered no, is refused", () => {
+      const before = files();
+      const res = onTerminal(cloudnet(), {}, "n\n");
+      expect(res.out).toContain("Do you accept the Minecraft EULA (https://aka.ms/MinecraftEULA)? [y/N]");
+      expect(res.out.split("[y/N]").length - 1).toBe(1);
+      expect(res.out).toContain("The EULA was not accepted. Nothing was changed.");
+      expect(res.status).toBe(1);
+      expect(res.calls).not.toMatch(CHANGES);
+      expect(files()).toEqual(before);
+    });
+  });
+  describe("the install", () => {
+    const JAVA = "/usr/lib/jvm/temurin-25-jre-amd64/bin/java";
+    const UNITS = ["cloudnet.service", "aethera-runner.service", "aethera-cloudnet-helper.socket", "aethera-cloudnet-helper@.service"];
+    /** A file of the install, with the temp root taken out of it. */
+    const read = (at: string) => readFileSync(sys(at), "utf-8").replaceAll(root, "");
+    const users = () => (existsSync(path.join(dir, "users")) ? readFileSync(path.join(dir, "users"), "utf-8").split("\n").filter(Boolean) : []);
+    const ufwState = () => ({
+      active: existsSync(path.join(dir, "ufw-stub", "active")),
+      rules: existsSync(path.join(dir, "ufw-stub", "rules")) ? readFileSync(path.join(dir, "ufw-stub", "rules"), "utf-8") : "",
+    });
+    /** The index of the first line of calls that holds `part` (that starts with it, after a "^"), which must be there. */
+    function at(calls: string, part: string) {
+      const found = calls
+        .split("\n")
+        .findIndex((line) => (part.startsWith("^") ? line.startsWith(part.slice(1)) : line.includes(part)));
+      expect(found, part).toBeGreaterThanOrEqual(0);
+      return found;
+    }
+    function inOrder(calls: string, parts: string[]) {
+      const found = parts.map((part) => at(calls, part));
+      expect(found).toEqual([...found].sort((a, b) => a - b));
+    }
+
+    /** A failed install, undone: nothing of its own is left (no unit, user, folder, role file, runner or temp folder). */
+    function undone(res: { status: number | null; out: string; calls: string }, step: number, status = 1) {
+      expect(res.status, res.out).toBe(status);
+      expect(res.out).toContain(`The install stopped at step ${step} of 9. Undoing what it did...`);
+      // From step 8 on the undo has ufw to turn off, and says that it is.
+      const ufw = step < 8 ? "" : "ufw is off again, with its files as they were. ";
+      expect(res.out).toContain(`Undone. ${ufw}What apt installed stays (Java, ufw and the rest), and Adoptium's apt source.`);
+      expect(res.out).not.toContain("Not everything could be removed");
+      expect(res.out).not.toContain("ufw is still on");
+      expect(res.out).not.toContain("Done: this node shows as online");
+      gone(res.calls);
+    }
+    /** Nothing of the install's own is left but, maybe, ufw's state. */
+    function gone(calls: string) {
+      for (const part of [
+        "etc/aethera-runner",
+        "var/lib/aethera-runner",
+        "var/lib/aethera",
+        "opt/cloudnet",
+        "usr/local/bin/aethera-runner",
+        ...UNITS.map((unit) => `etc/systemd/system/${unit}`),
+      ]) {
+        expect(existsSync(sys(part)), part).toBe(false);
+      }
+      expect(users()).toEqual([]);
+      expect(readdirSync(sys("tmp"))).toEqual([]);
+      for (const unit of ["aethera-runner.service", "cloudnet.service", "aethera-cloudnet-helper.socket"]) {
+        expect(calls.split("\n")).toContain(`systemctl disable --now ${unit}`);
+      }
+    }
+
+    it("installs in nine steps, in order, and waits until the node had a session with the panel", () => {
+      const res = run(accepted());
+      expect(res.out).toContain("Done: this node shows as online in the panel.");
+      expect(res.status, res.out).toBe(0);
+      expect(res.out).toContain("EULA accepted (--accept-eula)");
+      expect(res.out).toContain("SSH listens on port(s) 22: they stay open, and the proxy's port 25565/tcp.");
+      expect(res.out).toContain("[aethera] Enrolled as node n-1.");
+      inOrder(res.calls, [
+        "apt-get update -qq",
+        "apt-get install -y -qq --no-install-recommends ca-certificates curl openssl libatomic1 ufw unzip iproute2",
+        `curl -fsSL --proto =https --tlsv1.2 --retry 3 --max-filesize 400M -o ${sys("tmp")}`,
+        `${PANEL}/test/cloudnet/aethera-runner-cloudnet-linux-amd64`,
+        `${PANEL}/test/cloudnet/aethera-runner-cloudnet.manifest`,
+        `${PANEL}/test/cloudnet/aethera-runner-cloudnet.manifest.sig`,
+        `install -m 0755 -o root -g root ${sys("tmp")}`,
+        `useradd --system --user-group --shell /usr/sbin/nologin --home-dir ${sys("var/lib/aethera-runner")} --no-create-home aethera-runner`,
+        `useradd --system --user-group --shell /usr/sbin/nologin --home-dir ${sys("opt/cloudnet")} --no-create-home cloudnet`,
+        `install -d -m 0700 -o aethera-runner -g aethera-runner ${sys("var/lib/aethera-runner")}`,
+        `install -d -m 0755 -o root -g root ${sys("var/lib/aethera/cloudnet-helper")}`,
+        `install -d -m 0750 -o cloudnet -g cloudnet ${sys("opt/cloudnet")}`,
+        `runuser -u aethera-runner -w AETHERA_INSTALL_TOKEN,AETHERA_RUNNER_STATE,NODE_EXTRA_CA_CERTS -- ${sys("usr/local/bin/aethera-runner")} enroll --panel ${PANEL}`,
+        "  token set",
+        `^aethera-runner enroll --panel ${PANEL}`,
+        "apt-get install -y -qq --no-install-recommends temurin-8-jre temurin-17-jre temurin-21-jre temurin-25-jre",
+        "dpkg -L temurin-25-jre",
+        ...CLOUDNET_FILES.map((f) => f.url),
+        `chown -R cloudnet:cloudnet ${sys("opt/cloudnet")}`,
+        "systemctl daemon-reload",
+        "systemctl enable --now cloudnet.service aethera-cloudnet-helper.socket",
+        "ss -Hltn",
+        // CloudNet's start done, as its journal of this run of its unit says.
+        "systemctl show -p InvocationID --value cloudnet.service",
+        `journalctl -a _SYSTEMD_INVOCATION_ID=${INVOCATION} -o cat --no-pager -q`,
+        `runuser -u cloudnet -- timeout 10 sh -c cat >> "$0" ${sys("run/cloudnet/console")}`,
+        "http://127.0.0.1:2812/api/v3/auth",
+        "http://127.0.0.1:2812/api/v3/node",
+        `install -m 0600 -o aethera-runner -g aethera-runner ${sys("tmp")}`,
+        "ufw default deny incoming",
+        "ufw default allow outgoing",
+        "ufw allow 22/tcp comment aethera-ssh",
+        "ufw allow 25565/tcp comment aethera-proxy",
+        "ufw --force enable",
+        // What is live then: SSH and the proxy, nothing else.
+        "iptables -S ufw-user-input",
+        `${sys("etc/aethera-runner/cloudnet.json")}`,
+        "systemctl enable --now aethera-runner.service",
+      ]);
+      // Adoptium's source is there for the second update.
+      const lines = res.calls.split("\n");
+      expect(lines.filter((line) => line === "apt-get update -qq")).toHaveLength(2);
+      expect(lines[lines.lastIndexOf("apt-get update -qq") + 1]).toBe("  has adoptium.list");
+      expect(read("etc/apt/keyrings/adoptium.asc")).toBe(`${ADOPTIUM_KEY}\n`);
+      expect(read("etc/apt/sources.list.d/adoptium.list")).toBe(
+        "deb [signed-by=/etc/apt/keyrings/adoptium.asc] https://packages.adoptium.net/artifactory/deb bookworm main\n",
+      );
+
+      // The token is in the enrollment's environment only, never in an argv.
+      expect(res.calls).not.toContain(TOKEN);
+      expect(lines.filter((line) => line === "  token set")).toHaveLength(1);
+
+      expect(read("etc/aethera-runner/role")).toBe("cloudnet\n");
+      expect(readFileSync(sys("usr/local/bin/aethera-runner"), "utf-8")).toBe(FAKE_RUNNER);
+      expect(mode(sys("usr/local/bin/aethera-runner"))).toBe(0o755);
+      expect(mode(sys("var/lib/aethera-runner"))).toBe(0o700);
+      expect(mode(sys("var/lib/aethera/cloudnet-helper"))).toBe(0o755);
+      expect(mode(sys("opt/cloudnet"))).toBe(0o750);
+      expect(users()).toEqual(["aethera-runner", "cloudnet"]);
+
+      // CloudNet's files, each the pinned one, and its launcher's settings.
+      expect(readFileSync(sys("opt/cloudnet/launcher.jar"))).toEqual(LAUNCHER);
+      for (const f of CLOUDNET_FILES.filter((one) => !one.to.startsWith("zip:"))) {
+        expect(readFileSync(sys(`opt/cloudnet/${f.to}`)), f.to).toEqual(FAKE_FILES[f.name]);
+      }
+      expect(read("opt/cloudnet/launcher.cnl")).toBe(
+        [
+          "var cloudnet.dev true",
+          "var cloudnet.debug.port -1",
+          "var cloudnet.auto.update false",
+          "var cloudnet.updateRepo CloudNetService/launchermeta",
+          "var cloudnet.updateBranch beta",
+          "var cloudnet.log.level INFO",
+          "var cloudnet.node.memory 256",
+          "var cloudnet.installation.skip true",
+          "var cloudnet.net.leak-detection-enabled false",
+          "",
+        ].join("\n"),
+      );
+
+      // The units, as decided (S2, S4, S5, S8; PR A round 2).
+      expect(read("etc/systemd/system/cloudnet.service")).toBe(cloudnetUnit(JAVA));
+      expect(read("etc/systemd/system/aethera-runner.service")).toBe(runnerUnit(""));
+      expect(read("etc/systemd/system/aethera-cloudnet-helper.socket")).toBe(HELPER_SOCKET);
+      expect(read("etc/systemd/system/aethera-cloudnet-helper@.service")).toBe(HELPER_SERVICE);
+      for (const unit of UNITS) expect(mode(sys(`etc/systemd/system/${unit}`)), unit).toBe(0o644);
+
+      // The REST user: created, then given its scope, each its own command,
+      // typed into the console; its password reached curl on stdin only.
+      const rest = JSON.parse(readFileSync(sys("var/lib/aethera-runner/cloudnet-rest.json"), "utf-8"));
+      expect(Object.keys(rest)).toEqual(["user", "password"]);
+      expect(rest.user).toBe("aethera");
+      expect(rest.password).toMatch(/^[0-9a-f]{48}$/);
+      expect(mode(sys("var/lib/aethera-runner/cloudnet-rest.json"))).toBe(0o600);
+      // The space before the create keeps it out of the history CloudNet's
+      // console writes to its folder (JLine: HISTORY_IGNORE_SPACE).
+      expect(readFileSync(sys("run/cloudnet/console"), "utf-8")).toBe(` rest user create aethera ${rest.password}\nrest user aethera add scope global:admin\n`);
+      // No part of it in any argv, which every user could read in /proc.
+      const argv = argvLog();
+      expect(argv).toMatch(/^grep .*\/journal$/m);
+      for (const given of [res.calls, argv]) {
+        for (let i = 0; i + 12 <= rest.password.length; i++) expect(given).not.toContain(rest.password.slice(i, i + 12));
+      }
+      expect(lines.filter((line) => line === "  config on stdin").length).toBeGreaterThanOrEqual(2);
+      // Once the user can read the node, CloudNet's journal of this run
+      // is read again, for the line with the password, before it is kept.
+      const node = lines.reduce((last, line, i) => (line.includes("http://127.0.0.1:2812/api/v3/node") ? i : last), -1);
+      const kept = lines.findIndex((line, i) => i > node && line.startsWith("install -m 0600 -o aethera-runner"));
+      expect(node).toBeGreaterThan(0);
+      expect(kept).toBeGreaterThan(node);
+      expect(lines.slice(node, kept)).toContain(`journalctl -a _SYSTEMD_INVOCATION_ID=${INVOCATION} -o cat --no-pager -q`);
+
+      // The firewall: nothing in but SSH and the proxy.
+      expect(ufwState()).toEqual({ active: true, rules: "ufw allow 22/tcp comment 'aethera-ssh'\nufw allow 25565/tcp comment 'aethera-proxy'\n" });
+
+      // cloudnet.json, last: as the runner and its helper read it.
+      const config = parseCloudnetConfig(JSON.parse(readFileSync(sys("etc/aethera-runner/cloudnet.json"), "utf-8")));
+      expect(config).toEqual({
+        cloudnetDir: sys("opt/cloudnet"),
+        restUrl: "http://127.0.0.1:2812",
+        cloudnetVersion: "4.0.0-RC17",
+        proxyPort: 25565,
+        sshPorts: [22],
+        nodePort: 1410,
+        restPort: 2812,
+        wireguardPort: 51820,
+        eulaAcceptedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/),
+      });
+      expect(Math.abs(Date.parse(config.eulaAcceptedAt) - Date.now())).toBeLessThan(60_000);
+      expect(mode(sys("etc/aethera-runner/cloudnet.json"))).toBe(0o644);
+      // The temp folder is gone; nothing is undone, nothing typed twice.
+      expect(readdirSync(sys("tmp"))).toEqual([]);
+      expect(res.out).not.toContain("Undoing");
+      expect(res.out).not.toContain("typing it again");
+      // The REST API's calls wait 5 s at most each.
+      const restCalls = lines.filter((line) => line.startsWith("curl ") && line.includes("http://127.0.0.1:2812/"));
+      expect(restCalls.length).toBeGreaterThanOrEqual(2);
+      for (const line of restCalls) expect(line).toContain(" --max-time 5 ");
+    });
+
+    it("on arm64 and Ubuntu 24.04, with a CA, another proxy port and two SSH ports: each where it goes", () => {
+      writeFileSync(sys("etc/os-release"), osRelease("ubuntu", "24.04", "noble"));
+      const ca = path.join(dir, "panel-ca.pem");
+      // openssl x509 -text's words around it: only the certificate is copied.
+      writeFileSync(ca, `subject=CN = panel\nissuer=CN = panel\n${CERT}`);
+      const res = run(accepted("--proxy-port", "25570", "--ca-cert", ca), { STUB_ARCH: "arm64", STUB_SSH_PORTS: "22 2222" });
+      expect(res.status, res.out).toBe(0);
+      expect(res.calls).toContain(`${PANEL}/test/cloudnet/aethera-runner-cloudnet-linux-arm64`);
+      expect(res.calls).not.toContain("aethera-runner-cloudnet-linux-amd64");
+      expect(readFileSync(sys("usr/local/bin/aethera-runner"), "utf-8")).toBe(FAKE_RUNNER_ARM64);
+      expect(read("etc/apt/sources.list.d/adoptium.list")).toContain(" noble main\n");
+      expect(read("etc/aethera-runner/panel-ca.pem")).toBe(CERT);
+      // A CA is public: root's, readable by all.
+      expect(mode(sys("etc/aethera-runner/panel-ca.pem"))).toBe(0o644);
+      expect(read("etc/systemd/system/aethera-runner.service")).toBe(runnerUnit("\nEnvironment=NODE_EXTRA_CA_CERTS=/etc/aethera-runner/panel-ca.pem"));
+      expect(res.calls).toContain(`  extra CA ${sys("etc/aethera-runner/panel-ca.pem")}`);
+      expect(ufwState().rules).toBe(
+        "ufw allow 22/tcp comment 'aethera-ssh'\nufw allow 2222/tcp comment 'aethera-ssh'\nufw allow 25570/tcp comment 'aethera-proxy'\n",
+      );
+      const config = parseCloudnetConfig(JSON.parse(readFileSync(sys("etc/aethera-runner/cloudnet.json"), "utf-8")));
+      expect(config.proxyPort).toBe(25570);
+      expect(config.sshPorts).toEqual([22, 2222]);
+    });
+
+    it("sets ufw's IPV6=yes before it allows SSH, where the kernel has IPv6", () => {
+      mkdirSync(sys("proc/sys/net/ipv6"), { recursive: true });
+      const res = run(accepted(), { STUB_UFW_DEFAULTS: 'IPV6=no\\nDEFAULT_INPUT_POLICY="DROP"\\n' });
+      expect(res.status, res.out).toBe(0);
+      const lines = res.calls.split("\n");
+      expect(lines[lines.indexOf("ufw allow 22/tcp comment aethera-ssh") + 1]).toBe("  has IPV6=yes");
+      expect(read("etc/default/ufw")).toBe('IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n# ufw default deny incoming\n# ufw default allow outgoing\n');
+      // What is live over IPv6 is checked too.
+      inOrder(res.calls, ["ufw --force enable", "iptables -S ufw-user-input", "ip6tables -S ufw6-user-input"]);
+    });
+
+    it.skipIf(!terminal)("on a terminal: one question, the EULA, and the install", () => {
+      const res = onTerminal(cloudnet(), {}, "y\n");
+      expect(res.out.split("[y/N]").length - 1).toBe(1);
+      expect(res.out).toContain("Done: this node shows as online in the panel.");
+      expect(res.status, res.out).toBe(0);
+    });
+
+    describe("a wrong download stops at step 2, and nothing of it is installed", () => {
+      it.each([
+        ["a manifest signed by another key", () => release({ key: generateKeyPairSync("ed25519").privateKey }), "The runner's manifest is not signed with the release key"],
+        ["a manifest of another version", () => release({ version: "1.4.1" }), "The release's manifest names the runner 1.4.1, but this panel installs 1.4.0"],
+        [
+          "a manifest of other SHA-256s",
+          () => release({ sha256: { amd64: "d".repeat(64), arm64: RUNNER_SHA_ARM64 } }),
+          "The release's manifest does not name the SHA-256s this panel pins",
+        ],
+        [
+          "a runner with a changed byte",
+          () => writeFileSync(path.join(dir, "release", "aethera-runner-cloudnet-linux-amd64"), FAKE_RUNNER.replace("enroll)", "enrol))")),
+          "The runner downloaded is not the one its manifest names",
+        ],
+        ["no signature", () => rmSync(path.join(dir, "release", "aethera-runner-cloudnet.manifest.sig")), "Could not download"],
+      ])("%s", (_what, change, text) => {
+        change();
+        const res = run(accepted());
+        expect(res.out).toContain(text);
+        undone(res, 2);
+        expect(res.calls).not.toContain("useradd");
+        expect(res.calls).not.toContain("enroll");
+        expect(res.out).not.toContain("The node was enrolled");
+      });
+    });
+
+    it("a CloudNet file with a changed byte stops at step 6, says the node was enrolled, and undoes", () => {
+      writeFileSync(path.join(dir, "files", "cloudnet-rest.jar"), "fake cloudnet-rest.jar, changed\n");
+      const res = run(accepted());
+      expect(res.out).toContain("A CloudNet file is not the one this panel pins (see above): CloudNet is not installed.");
+      undone(res, 6);
+      expect(res.calls).not.toContain("systemctl enable");
+      expect(res.out).toContain("The node was enrolled. Remove it in the panel, add it again, and run the new command.");
+    });
+
+    it("a refused enrollment stops at step 4 with the runner's text, and undoes", () => {
+      const res = run(accepted(), { STUB_ENROLL_REFUSED: "1" });
+      expect(res.out).toContain("[aethera] Enrollment refused: the install token has expired.");
+      expect(res.out).toContain("The node could not enroll (see above). Make a new command in the panel and run it again.");
+      undone(res, 4);
+      expect(res.out).not.toContain("The node was enrolled");
+      expect(res.calls).not.toContain("temurin");
+    });
+
+    it("no java of temurin-25-jre stops at step 5, and undoes", () => {
+      const res = run(accepted(), { STUB_NO_JAVA: "1" });
+      expect(res.out).toContain("temurin-25-jre is installed, but dpkg names no java of it.");
+      undone(res, 5);
+    });
+
+    it("CloudNet never listening on 2812 stops after the wait, by the clock, shows CloudNet's journal, and undoes", () => {
+      const res = run(accepted(), { STUB_NO_REST: "1", CN_WAIT_SCALE: "100" });
+      expect(res.out).toContain("CloudNet's REST API did not come up on 127.0.0.1:2812 within 5 minutes (see above).");
+      // 300 s cut by 100: a try at 0, 1, 2 and 3 s.
+      expect(clock()).toBe(3);
+      expect(res.calls.split("\n").filter((line) => line === "ss -Hltn")).toHaveLength(4);
+      expect(res.calls).toContain("journalctl -a -u cloudnet -n 30 --no-pager");
+      undone(res, 7);
+      expect(res.calls).not.toContain("ufw default");
+      expect(res.calls).not.toContain("runuser -u cloudnet");
+    });
+
+    it("CloudNet listening on more than 127.0.0.1 stops the install, and undoes", () => {
+      const res = run(accepted(), { STUB_SS_WIDE: "1" });
+      expect(res.out).toContain("CloudNet listens on *:2812, which other machines could reach: the install stops.");
+      undone(res, 7);
+      expect(res.calls).not.toContain("ufw default");
+    });
+
+    /** The lines of `calls` that are `line`. */
+    const times = (calls: string, line: string) => calls.split("\n").filter((l) => l === line).length;
+    const JOURNAL = "journalctl -a -u cloudnet -n 30 --no-pager";
+
+    it("a REST user CloudNet does not take: typed three times at most, each time said, in 30 s, then the install stops", () => {
+      const res = run(accepted(), { STUB_AUTH_FAIL: "1" });
+      expect(res.out).toContain("CloudNet's REST API does not take the user the install created (the auth answered 401; see above).");
+      expect(res.out).toContain("CloudNet did not take the line; typing it again (round 2)");
+      expect(res.out).toContain("CloudNet did not take the line; typing it again (round 3)");
+      // CloudNet's journal at each retype, and at the end.
+      expect(times(res.calls, JOURNAL)).toBe(3);
+      expect(clock()).toBe(30);
+      undone(res, 7);
+      expect(res.calls.split("\n").filter((line) => line.startsWith("runuser -u cloudnet"))).toHaveLength(3);
+    });
+
+    it("a REST user without its scope stops the install: an auth alone proves nothing", () => {
+      const res = run(accepted(), { STUB_NODE_403: "1" });
+      expect(res.out).toContain("CloudNet's REST API does not let the install's user read the node (GET /api/v3/node answered 403; see above).");
+      expect(res.out).toContain("CloudNet did not take the line; typing it again (round 2)");
+      expect(res.out).toContain("CloudNet did not take the line; typing it again (round 3)");
+      expect(times(res.calls, JOURNAL)).toBe(3);
+      expect(clock()).toBe(30);
+      undone(res, 7);
+      // The user typed once, its scope three times.
+      expect(res.calls.split("\n").filter((line) => line.startsWith("runuser -u cloudnet"))).toHaveLength(4);
+    });
+
+    it("a scope line CloudNet drops is typed again, said, with CloudNet's journal, and the install goes on", () => {
+      const res = run(accepted(), { STUB_SCOPE_DROPPED: "1" });
+      expect(res.status, res.out).toBe(0);
+      expect(res.out).toContain("Done: this node shows as online in the panel.");
+      expect(res.out.split("CloudNet did not take the line; typing it again (round 2)").length - 1).toBe(1);
+      expect(res.out).not.toContain("(round 3)");
+      expect(times(res.calls, JOURNAL)).toBe(1);
+      expect(res.calls.split("\n").filter((line) => line.startsWith("runuser -u cloudnet"))).toHaveLength(3);
+    });
+
+    it("a REST API that hangs ends each round by its deadline, not by a count of tries", () => {
+      // Each call takes 5 s: a try of the scope (auth, node) 10 s.
+      const res = run(accepted(), { STUB_NODE_403: "1", STUB_CURL_SLOW: "5" });
+      expect(res.out).toContain("CloudNet's REST API does not let the install's user read the node (GET /api/v3/node answered 403; see above).");
+      // The user's auth (5 s), then three rounds of 10 s, each over by one try at most.
+      expect(clock()).toBeLessThanOrEqual(5 + 3 * (10 + 10));
+      undone(res, 7);
+    });
+
+    // PR C round 1: on all three distributions CloudNet's REST port listened
+    // a second before its console knew the rest command ("Command could not
+    // be found!", 9 installs of 10), and a line it was still reading while
+    // it logged came back in its journal, the password with it (JLine).
+    const OF_RUN = `journalctl -a _SYSTEMD_INVOCATION_ID=${INVOCATION} -o cat --no-pager -q`;
+    const NOT_STARTED = "CloudNet did not say within a minute that its start is done; the install types its lines now.";
+    const ECHOED =
+      "CloudNet wrote the line with its REST user's password into its journal. The install stops, and its undo removes CloudNet with that user, so the password opens nothing. This command's install token is spent: the next install needs a new command from the panel.";
+    /** The REST user's password as the install typed it into CloudNet's console. */
+    const typedPassword = () => /^ *rest user create aethera ([0-9a-f]{48})$/m.exec(readFileSync(sys("run/cloudnet/console"), "utf-8"))?.[1] ?? "";
+
+    it("types the first line only once CloudNet says its start is done, by the clock", () => {
+      const res = run(accepted(), { STUB_STARTED_AT: "5" });
+      expect(res.status, res.out).toBe(0);
+      expect(res.out).not.toContain(NOT_STARTED);
+      expect(res.out).not.toContain("typing it again");
+      // A try at 0, 1, 2, 3, 4 and 5 s, then the line.
+      expect(clock()).toBe(5);
+      const lines = res.calls.split("\n");
+      const first = lines.findIndex((line) => line.startsWith("runuser -u cloudnet"));
+      expect(lines.slice(0, first).filter((line) => line === OF_RUN)).toHaveLength(6);
+    });
+
+    it("a CloudNet that never says its start is done gets its lines after a minute, said", () => {
+      const res = run(accepted(), { STUB_NOT_STARTED: "1" });
+      expect(res.status, res.out).toBe(0);
+      expect(res.out).toContain(NOT_STARTED);
+      expect(clock()).toBe(60);
+      expect(res.out).toContain("Done: this node shows as online in the panel.");
+    });
+
+    it("a password CloudNet echoed into its journal stops the install, and the undo takes the user with CloudNet", () => {
+      const res = run(accepted(), { STUB_ECHO: "1" });
+      expect(res.out).toContain(ECHOED);
+      undone(res, 7);
+      // What to do about the spent token, last.
+      expect(res.out).toContain("The node was enrolled. Remove it in the panel, add it again, and run the new command.");
+      const password = typedPassword();
+      expect(password).toMatch(/^[0-9a-f]{48}$/);
+      expect(res.out).not.toContain(password.slice(0, 12));
+      expect(res.calls).not.toContain("ufw default");
+    });
+
+    it("CloudNet's journal at a retype hides the password it echoed, each time a line shows it", () => {
+      const res = run(accepted(), { STUB_ECHO: "1", STUB_SCOPE_DROPPED: "1" });
+      expect(res.out).toContain("CloudNet did not take the line; typing it again (round 2)");
+      expect(res.out.split("rest user create aethera (password hidden)").length - 1).toBe(2);
+      expect(res.out).not.toContain(typedPassword().slice(0, 12));
+      expect(res.out).toContain(ECHOED);
+      undone(res, 7);
+    });
+
+    // The check for the password passes only on a journal that shows the
+    // install's lines answered, searched without an error.
+    it.each([
+      ["cannot be read", { STUB_JOURNAL_FAIL: "1" }, "could not be read"],
+      ["is empty (journald keeps none)", { STUB_JOURNAL_EMPTY: "1" }, "shows no answer to the install's lines (does journald keep a journal? See Storage= in journald.conf)"],
+      ["ends before the install's lines", { STUB_JOURNAL_CUT: "1" }, "shows no answer to the install's lines (does journald keep a journal? See Storage= in journald.conf)"],
+      ["cannot be searched", { STUB_TOOL_FAIL: "grep*/journal" }, "could not be searched"],
+      ["is of another run: CloudNet was started again", { STUB_RESTARTED: "1" }, "is not of one start (CloudNet was started again meanwhile)"],
+    ])("a journal that %s stops the install: it cannot tell the password is not in it", (_what, env, why) => {
+      const res = run(accepted(), env);
+      expect(res.out).toContain(`CloudNet's journal ${why}, so the install cannot tell its REST user's password is not in it. The install stops.`);
+      undone(res, 7);
+      expect(res.calls).not.toContain("ufw default");
+    });
+
+    it("waits for CloudNet's answers to reach the journal before it looks for the password there", () => {
+      const res = run(accepted(), { STUB_ANSWER_AT: "3" });
+      expect(res.status, res.out).toBe(0);
+      expect(clock()).toBe(3);
+    });
+
+    it("a CloudNet whose run systemd does not name gets no line: its journal could not be told from an earlier one's", () => {
+      const res = run(accepted(), { STUB_NO_INVOCATION: "1" });
+      expect(res.out).toContain("systemd does not name CloudNet's run (InvocationID).");
+      undone(res, 7);
+      expect(res.calls).not.toContain("runuser -u cloudnet");
+    });
+
+    it.each([
+      ["no token", "", "the auth's answer holds no token"],
+      ["a token that is not a JWT", "a+b/c=", "the auth's token is not a JWT"],
+      ["a token that would end the line of curl's config", "a\\\\b", "the auth's token is not a JWT"],
+    ])("an auth with %s stops the install at step 7, and says so", (_name, token, seen) => {
+      const res = run(accepted(), { STUB_TOKEN: token });
+      expect(res.out).toContain(`CloudNet's REST API does not let the install's user read the node (${seen}; see above).`);
+      expect(res.calls).not.toContain("http://127.0.0.1:2812/api/v3/node");
+      undone(res, 7);
+    });
+
+    /** ufw's files as its package installed them, and its defaults as `defaults`: what the undo puts back. */
+    function ufwAsInstalled(defaults: string) {
+      expect(read("etc/ufw/ufw.conf")).toBe("ENABLED=no\n");
+      const rules = readdirSync(sys("etc/ufw")).filter((name) => name !== "ufw.conf").sort();
+      expect(rules).toEqual(["after.rules", "after6.rules", "before.rules", "before6.rules", "user.rules", "user6.rules"]);
+      for (const f of rules) expect(read(`etc/ufw/${f}`), f).toBe(`# ufw: ${f}\n`);
+      expect(read("etc/default/ufw")).toBe(defaults);
+    }
+
+    it("ufw failing at step 8: the undo turns ufw off, puts its files back as they were, and says to remove the node in the panel", () => {
+      mkdirSync(sys("proc/sys/net/ipv6"), { recursive: true });
+      const res = run(accepted(), { STUB_UFW_FAIL: "--force enable", STUB_UFW_DEFAULTS: 'IPV6=no\\nDEFAULT_INPUT_POLICY="DROP"\\n' });
+      undone(res, 8);
+      inOrder(res.calls, ["ufw --force enable", "ufw --force disable"]);
+      // Not ufw's reset, which puts the package's files in place of the owner's.
+      expect(res.calls).not.toContain("ufw --force reset");
+      expect(ufwState().active).toBe(false);
+      ufwAsInstalled('IPV6=no\nDEFAULT_INPUT_POLICY="DROP"\n');
+      expect(res.out).toContain("The node was enrolled. Remove it in the panel, add it again, and run the new command.");
+    });
+
+    it.each([
+      ["IPv4", {}, "iptables -S ufw-user-input", { STUB_LIVE_EXTRA: "3306" }, "-A ufw-user-input -p tcp -m tcp --dport 3306 -j ACCEPT"],
+      ["IPv6", { ipv6: true }, "ip6tables -S ufw6-user-input", { STUB_LIVE6_EXTRA: "3306" }, "-A ufw6-user-input -p tcp -m tcp --dport 3306 -j ACCEPT"],
+    ])("a rule the install did not write, live over %s once the firewall is on, stops step 8, and undoes", (_what, o, command, env, line) => {
+      if ((o as { ipv6?: boolean }).ipv6) mkdirSync(sys("proc/sys/net/ipv6"), { recursive: true });
+      const res = run(accepted(), env);
+      expect(res.out).toContain(`ufw's live rules (${command}) let in more than SSH and the proxy: rules the install did not write, which an earlier ufw left. The install stops.`);
+      expect(res.out).toContain(line);
+      undone(res, 8);
+      expect(ufwState().active).toBe(false);
+      ufwAsInstalled('IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n');
+    });
+
+    it("a before.rules a removed ufw left stops the install once ufw is installed again, before the firewall, and undoes; the file stays", () => {
+      mkdirSync(sys("etc/ufw"));
+      writeFileSync(sys("etc/ufw/before.rules"), "# the owner's\n-A ufw-before-input -p tcp --dport 3306 -j ACCEPT\n");
+      const res = run(accepted());
+      expect(res.out).toContain(
+        `${sys("etc/ufw/before.rules")} is not ufw's own (${sys("usr/share/ufw/iptables/before.rules")}): its rules would be live once the install turns the firewall on.`,
+      );
+      undone(res, 1);
+      expect(res.calls).not.toContain("ufw default");
+      expect(read("etc/ufw/before.rules")).toBe("# the owner's\n-A ufw-before-input -p tcp --dport 3306 -j ACCEPT\n");
+    });
+
+    it("a runner that never has a session stops at step 9 after a minute, and undoes, the firewall too", () => {
+      const res = run(accepted(), { STUB_NO_SESSION: "1", CN_WAIT_SCALE: "30" });
+      expect(res.out).toContain("The runner did not reach the panel within a minute (see above).");
+      expect(res.calls).toContain("journalctl -u aethera-runner -n 20 --no-pager");
+      undone(res, 9);
+      inOrder(res.calls, ["ufw --force enable", "ufw --force disable"]);
+      expect(res.calls).not.toContain("ufw --force reset");
+      expect(ufwState().active).toBe(false);
+      ufwAsInstalled('IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n');
+    });
+
+    it.each([
+      ["cannot be turned off", { STUB_UFW_FAIL: "--force disable" }],
+      ["is off now, but on at the next boot", { STUB_UFW_HALF: "1" }],
+      ["does not say whether it is on", { STUB_UFW_DEAD: "1" }],
+    ])("a ufw that %s keeps the rules that let SSH in, and the undo says so", (_what, env) => {
+      const res = run(accepted(), { STUB_NO_SESSION: "1", CN_WAIT_SCALE: "30", ...env });
+      expect(res.status, res.out).toBe(1);
+      expect(res.out).toContain("The install stopped at step 9 of 9. Undoing what it did...");
+      // The package's files have no rule for SSH: put back under a ufw that is on, they would lock the owner out.
+      expect(read("etc/ufw/user.rules")).toContain("### tuple ### allow 22/tcp");
+      expect(read("etc/default/ufw")).toContain("# ufw default deny incoming");
+      expect(res.out).toContain(
+        "ufw is still on, or does not say that it is off: its rules stay as the install wrote them, SSH (22) and the proxy's port (25565/tcp) open, the rest closed. Turn it off and take them away (ufw reset) before you install again.",
+      );
+      expect(res.out).not.toContain("Undone.");
+      expect(res.out).toContain("The rest is undone. What apt installed stays (Java, ufw and the rest), and Adoptium's apt source.");
+      gone(res.calls);
+    });
+
+    it("a ufw that fails before the install turned it on is off as before: undone", () => {
+      const res = run(accepted(), { STUB_UFW_BROKEN: "1" });
+      undone(res, 8);
+      expect(res.calls).not.toContain("ufw --force enable");
+      ufwAsInstalled('IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n');
+    });
+
+    it.each([
+      ["rules files", "cp*/etc/ufw/"],
+      ["defaults", "cp*/etc/default/ufw"],
+    ])("ufw's %s that cannot be put back are said, not undone", (_what, call) => {
+      const res = run(accepted(), { STUB_NO_SESSION: "1", CN_WAIT_SCALE: "30", STUB_TOOL_FAIL: call });
+      expect(res.status, res.out).toBe(1);
+      expect(ufwState().active).toBe(false);
+      expect(res.out).toContain(
+        `ufw is off, but its files (${sys("etc/ufw")}, ${sys("etc/default/ufw")}) could not all be put back as they were. Put its package's there (ufw reset) before you install again.`,
+      );
+      expect(res.out).not.toContain("Undone.");
+      expect(res.out).toContain("The rest is undone.");
+      gone(res.calls);
+    });
+
+    it("a session-ok of another version is no session", () => {
+      const res = run(accepted(), { STUB_SESSION_VERSION: "1.3.9", CN_WAIT_SCALE: "30" });
+      undone(res, 9);
+    });
+
+    it("a dropped SSH session during the undo (a hangup, a broken pipe): the undo goes on to its end", () => {
+      const res = run(accepted(), { STUB_UFW_FAIL: "--force enable", STUB_HUP_UNDO: "1" });
+      undone(res, 8);
+      ufwAsInstalled('IPV6=yes\nDEFAULT_INPUT_POLICY="DROP"\n');
+    });
+
+    it("a broken pipe during the install (its reader is gone with the session) undoes it", () => {
+      const res = run(accepted(), { STUB_PIPE: "1" });
+      undone(res, 3, 141);
+    });
+
+    it("a second install at once stops at step 1 with nothing to undo: the first's folder is its lock", () => {
+      const res = run(accepted(), { STUB_RACE: "1" });
+      expect(res.out).toContain(`Another CloudNet install runs here, or one was cut short: ${sys("etc/aethera-runner")} is there. Nothing was changed.`);
+      expect(res.status).toBe(1);
+      expect(res.out).not.toContain("Undoing");
+      expect(res.calls).not.toMatch(CHANGES);
+      // The other install's folder stays.
+      expect(existsSync(sys("etc/aethera-runner"))).toBe(true);
+    });
+
+    it("an undo that cannot remove everything says what is left, not that it is undone", () => {
+      const res = run(accepted(), { STUB_ENROLL_REFUSED: "1", STUB_USERDEL_FAIL: "cloudnet" });
+      expect(res.status).toBe(1);
+      expect(res.out).toContain("The install stopped at step 4 of 9. Undoing what it did...");
+      expect(res.out).toContain(
+        "Not everything could be removed: the user or group cloudnet. Remove it, then run this again. What apt installed stays (Java, ufw and the rest), and Adoptium's apt source.",
+      );
+      expect(res.out).not.toContain("Undone.");
+      expect(users()).toEqual(["cloudnet"]);
+    });
+
+    it("a CA certificate openssl cannot read stops at step 3, and undoes", () => {
+      const ca = path.join(dir, "ca.pem");
+      writeFileSync(ca, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
+      const res = run(accepted("--ca-cert", ca));
+      expect(res.out).toContain(`The CA certificate ${ca} is not one openssl can read.`);
+      undone(res, 3);
+      expect(res.calls).not.toContain("enroll");
+    });
+  });
+});

@@ -12,6 +12,7 @@ import { createLocalHost } from "@/host/local";
 import type { Host, ServerRef } from "@/host/types";
 import { TestPanel, runnerRoutes, uploadRoutes } from "./harness/test-panel";
 import { pieceAt } from "./harness/seeded-bytes";
+import { nodeMaker } from "./maker";
 
 // The sign-in of the panel's routes: the throwaway server's owner.
 vi.mock("next/cache", () => ({ revalidatePath: vi.fn() }));
@@ -170,7 +171,7 @@ describe.skipIf(!ENABLED)("files of a node server through a Cloudflare quick tun
     panelUrl = await openTunnel(port);
     process.env.APP_PUBLIC_URL = panelUrl;
 
-    const added = await nodes.addNode("tunnel", OWNER);
+    const added = await nodes.addNode("tunnel", await nodeMaker());
     nodeId = added.nodeId;
     const stateDir = path.join(root, "runner");
     await mkdir(stateDir, { recursive: true });

@@ -10,7 +10,131 @@ permissions:
   contents: read
 
 jobs:
+  # The CloudNet runner of this release: built as in a pull request (ci.yml),
+  # on a machine of each architecture, reporting the tag's version.
+  cloudnet-runner:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            machine: ubuntu-latest
+          - arch: arm64
+            machine: ubuntu-24.04-arm
+    name: cloudnet-runner (linux/${{ matrix.arch }})
+    timeout-minutes: 20
+    runs-on: ${{ matrix.machine }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Before anything is built.
+      - name: The tag is the version in package.json
+        run: node .github/scripts/version.mjs check-tag
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Bundle the CloudNet runner with the tag's version
+        run: npm run build:cloudnet-runner -- --out dist/cloudnet --version "${GITHUB_REF_NAME#v}"
+
+      - name: Make it a single executable with the pinned Node
+        run: |
+          NODE_IMAGE=$(sed -n 's/^FROM \(node:[^ ]*\).*/\1/p' Dockerfile.runner | head -1)
+          docker run --rm -v "$PWD:/w" -w /w "$NODE_IMAGE" node --build-sea dist/cloudnet/sea-config.json
+
+      - name: It runs on Debian 12 and Ubuntu 22.04, reports the tag's version, and refuses to run unenrolled
+        run: |
+          for img in debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75 ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb; do
+            docker run --rm -e "V=${GITHUB_REF_NAME#v}" -v "$PWD/dist/cloudnet:/x:ro" "$img" sh -ec 'apt-get update -qq && apt-get install -y -qq libatomic1 >/dev/null; /x/aethera-runner version | grep -q "\"role\":\"cloudnet\""; /x/aethera-runner version | grep -q "\"version\":\"$V\""; if out=$(/x/aethera-runner run 2>&1); then exit 1; fi; echo "$out" | grep -q "not enrolled"'
+          done
+
+      - name: Keep the executable
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aethera-runner-cloudnet-linux-${{ matrix.arch }}
+          path: dist/cloudnet/aethera-runner
+          if-no-files-found: error
+
+  # The manifest of both executables, signed with the release key, and the
+  # signature checked at once with the key the panel embeds: a panel never
+  # pins a runner its install would refuse.
+  cloudnet-sign:
+    needs: [cloudnet-runner]
+    runs-on: ubuntu-latest
+    # The release key is this environment's secret: its reviewers and its
+    # rule of v* tags decide who can reach it, not write access alone.
+    environment: release
+    outputs:
+      pin: ${{ steps.manifest.outputs.pin }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: The tag is the version in package.json
+        run: node .github/scripts/version.mjs check-tag
+
+      - name: Fetch the amd64 executable
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: aethera-runner-cloudnet-linux-amd64
+          path: dist/built/amd64
+
+      - name: Fetch the arm64 executable
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: aethera-runner-cloudnet-linux-arm64
+          path: dist/built/arm64
+
+      # Four lines: aethera-runner-cloudnet 1, the version, each architecture's
+      # SHA-256 (src/host/protocol/release.ts, manifestText).
+      - name: Write the manifest
+        id: manifest
+        run: |
+          set -eu
+          version=${GITHUB_REF_NAME#v}
+          mkdir -p dist/release
+          for arch in amd64 arm64; do
+            cp "dist/built/$arch/aethera-runner" "dist/release/aethera-runner-cloudnet-linux-$arch"
+          done
+          amd64=$(sha256sum dist/release/aethera-runner-cloudnet-linux-amd64 | cut -d' ' -f1)
+          arm64=$(sha256sum dist/release/aethera-runner-cloudnet-linux-arm64 | cut -d' ' -f1)
+          printf 'aethera-runner-cloudnet 1\nversion %s\nsha256 amd64 %s\nsha256 arm64 %s\n' "$version" "$amd64" "$arm64" > dist/release/aethera-runner-cloudnet.manifest
+          cat dist/release/aethera-runner-cloudnet.manifest
+          echo "pin=$version $amd64 $arm64" >> "$GITHUB_OUTPUT"
+
+      # The only step that sees the release key; it goes to openssl through a
+      # pipe, never into a file.
+      - name: Sign the manifest
+        shell: bash
+        env:
+          RUNNER_RELEASE_KEY: ${{ secrets.RUNNER_RELEASE_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$RUNNER_RELEASE_KEY" || exit 1
+          openssl pkeyutl -sign -inkey <(printf '%s' "$RUNNER_RELEASE_KEY") -rawin -in dist/release/aethera-runner-cloudnet.manifest -out dist/release/aethera-runner-cloudnet.manifest.sig
+          test "$(wc -c < dist/release/aethera-runner-cloudnet.manifest.sig)" -eq 64
+
+      - name: Check the signature with the key the panel embeds
+        run: |
+          set -eu
+          node -e 'const t = require("fs").readFileSync("src/host/protocol/release.ts", "utf8").replace(/\r\n/g, "\n"); const m = t.match(/-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+\/=]+\n-----END PUBLIC KEY-----\n/g); if (!m || m.length !== 1) process.exit(1); process.stdout.write(m[0]);' > release.pub.pem
+          openssl pkeyutl -verify -pubin -inkey release.pub.pem -rawin -in dist/release/aethera-runner-cloudnet.manifest -sigfile dist/release/aethera-runner-cloudnet.manifest.sig
+
+      - name: Keep them for the release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aethera-runner-cloudnet-release
+          path: dist/release/
+          if-no-files-found: error
+
   release:
+    needs: [cloudnet-sign]
     runs-on: ubuntu-latest
     # Pushes the images and creates the GitHub release.
     permissions:
@@ -25,6 +149,15 @@ jobs:
       # is built or published.
       - name: The tag is the version in package.json
         run: node .github/scripts/version.mjs check-tag
+
+      # The executables, the manifest and its signature that cloudnet-sign
+      # checked: the very bytes the panel image is pinned to. Fetched before
+      # any image is pushed, so a missing one fails the release first.
+      - name: Fetch the CloudNet runner and its signed manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: aethera-runner-cloudnet-release
+          path: dist/release
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -87,6 +220,7 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             AETHERA_RUNNER_IMAGE=ghcr.io/jaameypr/aethera-runner:${{ steps.runner-meta.outputs.version }}@${{ steps.runner.outputs.digest }}
+            AETHERA_CLOUDNET_RUNNER=${{ needs.cloudnet-sign.outputs.pin }}
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
@@ -95,7 +229,14 @@ jobs:
           # Tags carrying a prerelease identifier (e.g. v0.1.0-experimental.1)
           # are published as GitHub pre-releases; clean vX.Y.Z stays stable.
           prerelease: ${{ contains(github.ref_name, '-') }}
+          # A release without one of its assets is not published: a panel
+          # image pinned to a CloudNet runner must find it there.
+          fail_on_unmatched_files: true
           files: |
             docker-compose.prod.yml
             .env.example
             install.sh
+            dist/release/aethera-runner-cloudnet-linux-amd64
+            dist/release/aethera-runner-cloudnet-linux-arm64
+            dist/release/aethera-runner-cloudnet.manifest
+            dist/release/aethera-runner-cloudnet.manifest.sig

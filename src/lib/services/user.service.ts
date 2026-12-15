@@ -1,6 +1,5 @@
 import "server-only";
 
-import { badRequest } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { assertNotChanged, COUNTED, stillAs, type RecordVersion } from "@/lib/db/record-version";
 import { UserModel, type IUser } from "@/lib/db/models/user";
@@ -9,6 +8,9 @@ import {
   comparePassword,
   generateTempPassword,
 } from "@/lib/auth/password";
+import { badRequest } from "@/lib/api/errors";
+import { assertOwnsNoNetwork, leaveAllNetworks } from "@/lib/networks/account-removal";
+import { canonicalId } from "@/lib/networks/ids";
 import { sendPasswordResetMail } from "./smtp-module.service";
 import { mayAddPeople } from "./project-access";
 import type { PermissionEntry } from "@/lib/api/types";
@@ -140,10 +142,20 @@ export async function setEnabled(
   if (result.matchedCount === 0) await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
 }
 
-export async function deleteUser(id: string, expected?: RecordVersion): Promise<void> {
+/**
+ * Deletes an account: 409 OWNS_NETWORKS for one that owns networks; a member
+ * leaves its networks. 400 for anything that is no id: an object from a
+ * server action's caller would be a question to the database, not an id.
+ * With `expected`, only while the record is still that one (409 otherwise).
+ */
+export async function deleteUser(userId: string, expected?: RecordVersion): Promise<void> {
+  const id = canonicalId(userId);
+  if (!id) throw badRequest("Not a user id");
   await connectDB();
+  await assertOwnsNoNetwork(id);
   const result = await UserModel.deleteOne(stillAs(id, expected));
   if (result.deletedCount === 0) await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
+  await leaveAllNetworks(id);
 }
 
 export async function resetPassword(

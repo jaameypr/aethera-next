@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { requirePermission } from "@/lib/auth/guards";
+import { OwnsNetworksError } from "@/lib/api/errors";
 import { assertNotInMaintenance } from "@/lib/services/maintenance";
 import * as userService from "@/lib/services/user.service";
 import * as roleService from "@/lib/services/role.service";
@@ -71,12 +72,18 @@ export async function updateUserAction(
   }, "Failed to update user");
 }
 
+/** Answers the networks' names when the user owns any and so stays: Next hides a thrown error's text in production. */
 export async function deleteUserAction(userId: string) {
   const session = await requirePermission("admin.users");
   assertNotInMaintenance();
   return refusing(async () => {
     const checked = await assertMayManageUser(session.userId, userId, "delete");
-    await userService.deleteUser(userId, checked);
+    try {
+      await userService.deleteUser(userId, checked);
+    } catch (err) {
+      if (err instanceof OwnsNetworksError) return { ownedNetworks: err.networks };
+      throw err;
+    }
     revalidatePath("/admin/users");
   }, "Failed to delete user");
 }

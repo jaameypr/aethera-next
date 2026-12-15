@@ -94,6 +94,14 @@ export function crumbTrail({
         });
       }
     }
+  } else if (root === "networks") {
+    out.push({ label: t("nav.networks"), href: "/networks" });
+    if (a === "new") {
+      out.push({ label: t("networks.list.new") });
+    } else if (a) {
+      out.push({ label: labels[a] ?? a, href: `/networks/${a}` });
+      if (b) out.push({ label: t(`networks.tabs.${b}`) });
+    }
   } else if (root === "verzeichnis") {
     out.push({ label: t("nav.verzeichnis"), href: "/verzeichnis" });
     const sub: Record<string, string> = {

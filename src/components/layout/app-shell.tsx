@@ -13,6 +13,7 @@ import {
   HardDrive,
   LayoutDashboard,
   Menu,
+  Network,
   PanelLeft,
   Puzzle,
   ScrollText,
@@ -77,6 +78,8 @@ interface AppShellProps {
   moduleItems?: ModuleSidebarItem[];
   /** The admin pages this user may open: the sidebar links to these only. */
   admin?: AdminAccess;
+  /** Owns or belongs to a network, or may create one (#57): the Networks link. */
+  showNetworks?: boolean;
 }
 
 interface NavItem {
@@ -119,6 +122,7 @@ function Shell({
   projects = NO_PROJECTS,
   moduleItems = NO_MODULES,
   admin = NO_ADMIN,
+  showNetworks,
 }: AppShellProps) {
   const pathname = usePathname();
   const { t } = useLocale();
@@ -168,6 +172,7 @@ function Shell({
         items: [
           { label: t("nav.dashboard"), href: "/dashboard", icon: LayoutDashboard },
           { label: t("nav.projects"), href: "/projects", icon: FolderKanban },
+          ...(showNetworks ? [{ label: t("nav.networks"), href: "/networks", icon: Network }] : []),
         ],
       },
       {
@@ -180,7 +185,7 @@ function Shell({
       },
       ...(adminItems.length > 0 ? [{ title: t("nav.admin"), items: adminItems }] : []),
     ];
-  }, [t, admin]);
+  }, [t, admin, showNetworks]);
 
   const projectLinks = useMemo(
     () => projects.map((p) => ({ ...p, href: `/projects/${p.key}` })),

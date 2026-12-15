@@ -11,6 +11,7 @@ import { signOrder } from "@/host/protocol/messages";
 import type { PortList, PortSpec } from "@/host/protocol/cloudnet";
 import type { HelperCall } from "@/host/cloudnet/helper-client";
 import type { HelperAnswer, HelperRequest } from "@/host/cloudnet/helper/request";
+import { nodeMaker } from "./maker";
 
 // A CloudNet runner against the panel's real gateway, in one process: the
 // runner's fetch is handed to the route handlers, its REST relay reaches a
@@ -243,10 +244,9 @@ const TIMING = {
 
 /** Adds a CloudNet node in a new network and enrolls its runner, as the install does. */
 async function enrolled(name = "lobby") {
-  const { token, nodeId } = await nodes.addNode(name, admin, {
-    role: "cloudnet",
-    network: { name: "Main", key: "main" },
-  });
+  const { createNetwork } = await import("@/lib/networks/network.service");
+  const network = await createNetwork("Main", "main", admin);
+  const { token, nodeId } = await nodes.addNode(name, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
   await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch, role: "cloudnet" });
   // The REST credentials the install created, which only the runner reads.
   const creds = path.join(stateDir, "cloudnet-rest.json");

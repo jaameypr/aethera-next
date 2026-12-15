@@ -1,18 +1,23 @@
 import { fail, object, ProtocolError } from "../../protocol/check";
 import { parsePortList, parsePortSpec, type PortList } from "../../protocol/cloudnet";
+import { isVersion } from "../../protocol/messages";
 
 /**
  * What the CloudNet runner may ask of the root helper, one request per
  * connection, as one line of JSON, and what the helper answers, as one line
- * of JSON. The helper runs as root: it takes exactly these four verbs and
+ * of JSON. The helper runs as root: it takes exactly these five verbs and
  * their fields, and nothing it is sent ever names a path, a program or an
- * argument beyond a port number and tcp or udp.
+ * argument beyond a port number, tcp or udp, and a version.
  *
  *   {"verb":"restart"}                              → {"ok":true,"state":"restarting"}
  *   {"verb":"ports"}                                → {"ok":true,"ports":<PortList>}
  *   {"verb":"openPort","port":<n>,"proto":"tcp"}    → {"ok":true,"ports":<PortList>}
  *   {"verb":"closePort","port":<n>,"proto":"udp"}   → {"ok":true,"ports":<PortList>}
+ *   {"verb":"update","version":"1.5.0"}             → {"ok":true,"state":"updating"}
  *   anything refused or failed                      → {"ok":false,"code":"…","message":"…"}
+ *
+ * `update` replaces the runner with the build the runner put into its
+ * folder `update` (UPDATE_FILES); the helper checks it itself (update.ts).
  *
  * Pure: the helper and the runner both read it.
  */
@@ -21,10 +26,11 @@ export type HelperRequest =
   | { verb: "restart" }
   | { verb: "ports" }
   | { verb: "openPort"; port: number; proto: "tcp" | "udp" }
-  | { verb: "closePort"; port: number; proto: "tcp" | "udp" };
+  | { verb: "closePort"; port: number; proto: "tcp" | "udp" }
+  | { verb: "update"; version: string };
 
 export type HelperAnswer =
-  | { ok: true; ports?: PortList; state?: "restarting" }
+  | { ok: true; ports?: PortList; state?: "restarting" | "updating" }
   | { ok: false; code: string; message: string };
 
 /** A request line, without its line break: at most this many bytes. */
@@ -34,13 +40,45 @@ export const HELPER_ANSWER_MAX = 64 * 1024;
 /** An error message in an answer: at most this many characters. */
 export const ANSWER_MESSAGE_MAX = 1000;
 /**
- * The most one helper instance runs: its unit's RuntimeMaxSec (90, Task 16).
+ * The most a helper runs for any verb but `update`: it ends itself then
+ * (main.ts, limitHelper), since its unit allows as long as an update takes.
  * Reading the request (5 s), waiting for the port book's lock (10 s), `ufw
  * allow` and, when that fails, `ufw delete` (30 s each), and 15 s to spare.
  * The runner holds its next request back until the connection of the one
  * before is closed, and never longer than this.
  */
 export const HELPER_RUNTIME_MAX_MS = 90_000;
+/**
+ * The most an update runs: the helper unit's RuntimeMaxSec (300). Reading
+ * the request, the copy, the runner's restart (30 s), its wait for a
+ * session (120 s) and the restart of the runner before (30 s).
+ */
+export const HELPER_UPDATE_RUNTIME_MAX_MS = 300_000;
+/**
+ * The most an update has from the SIGTERM that stops its helper to its end:
+ * the helper unit's TimeoutStopSec (90). The runner's restart that may be
+ * under way (30 s; systemd ends that too), and, gone back, the restart of
+ * the runner before (30 s).
+ */
+export const HELPER_STOP_MAX_MS = 90_000;
+/**
+ * The age from which an update's lock is one left behind: no helper is at
+ * work that long, also not one its unit stops at the end of its time and
+ * that goes back to the runner before.
+ */
+export const HELPER_UPDATE_LOCK_STALE_MS = HELPER_UPDATE_RUNTIME_MAX_MS + HELPER_STOP_MAX_MS;
+
+/** The most the helper runs for `r`. */
+export function helperRuntimeMaxMs(r: HelperRequest): number {
+  return r.verb === "update" ? HELPER_UPDATE_RUNTIME_MAX_MS : HELPER_RUNTIME_MAX_MS;
+}
+
+/** What the runner puts into its folder `update` before it asks for the update. */
+export const UPDATE_FILES = { manifest: "manifest", signature: "manifest.sig", binary: "aethera-runner" } as const;
+/** A manifest is four lines, under 300 bytes. */
+export const UPDATE_MANIFEST_MAX_BYTES = 1024;
+/** The executable is about 150 MiB. */
+export const UPDATE_BINARY_MAX_BYTES = 256 * 1024 * 1024;
 const CODE = /^[A-Z][A-Z_]{0,63}$/;
 
 function json(line: string, max: number): unknown {
@@ -53,10 +91,10 @@ function json(line: string, max: number): unknown {
   }
 }
 
-/** The request in `line`: exactly one of the four verbs, with exactly its fields. Throws a ProtocolError otherwise. */
+/** The request in `line`: exactly one of the five verbs, with exactly its fields. Throws a ProtocolError otherwise. */
 export function parseHelperRequest(line: string): HelperRequest {
   const value = json(line, HELPER_LINE_MAX);
-  const verb = object(value, ["verb"], ["port", "proto"]).verb;
+  const verb = object(value, ["verb"], ["port", "proto", "version"]).verb;
   switch (verb) {
     case "restart":
     case "ports":
@@ -66,6 +104,11 @@ export function parseHelperRequest(line: string): HelperRequest {
     case "closePort": {
       const o = object(value, ["verb", "port", "proto"]);
       return { verb, ...parsePortSpec({ port: o.port, proto: o.proto }) };
+    }
+    case "update": {
+      const o = object(value, ["verb", "version"]);
+      if (!isVersion(o.version)) fail("Not a version");
+      return { verb, version: o.version };
     }
     default:
       fail("Not a verb the helper takes");
@@ -81,8 +124,8 @@ export function parseHelperAnswer(line: string): HelperAnswer {
     const answer: HelperAnswer = { ok: true };
     if (o.ports !== undefined) answer.ports = parsePortList(o.ports);
     if (o.state !== undefined) {
-      if (o.state !== "restarting") fail("Not a state the helper answers");
-      answer.state = "restarting";
+      if (o.state !== "restarting" && o.state !== "updating") fail("Not a state the helper answers");
+      answer.state = o.state;
     }
     return answer;
   }
