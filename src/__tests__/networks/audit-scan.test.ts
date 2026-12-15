@@ -354,6 +354,19 @@ const LOGGED: Record<string, Row[]> = {
   "networks/[key]/templates/[storage]/[prefix]/[name] DELETE": [
     { title: "a template is deleted", call: { ...template, body: { confirm: TEMPLATE } }, writes: "NETWORK_TEMPLATE_DELETED", details: ofTemplate() },
   ],
+  "networks/[key]/templates/[storage]/[prefix]/[name]/copy POST": [
+    {
+      title: "a template is copied to the other nodes",
+      call: async () => {
+        const other = await activeCloudnetNode(f.id, "vm-b");
+        await models.node.updateOne({ _id: other }, { $set: { cluster: { state: "member", address: "10.99.0.2", cloudnetId: "Node-2" } } });
+        world.services.add(other, "Node-2");
+        return template;
+      },
+      writes: "NETWORK_TEMPLATE_COPIED",
+      details: ofTemplate({ nodes: ["vm-b"] }),
+    },
+  ],
   "networks/[key]/templates/[storage]/[prefix]/[name]/files PUT": [
     {
       title: "a template's file is saved",
