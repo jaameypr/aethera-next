@@ -697,6 +697,8 @@ describe("permissions as a client sends them", () => {
     ["a limit that is a date", [allow("project.create", new Date(2))]],
     ["allow that is no yes or no", [{ name: "project.read", allow: "yes" } as never]],
     ["allow that is missing", [{ name: "project.read" } as never]],
+    ["a name without end", [allow("project" + ".a".repeat(20_000))]],
+    ["a list without end", Array.from({ length: 1001 }, (_, i) => allow(`own.${i}`))],
   ])("refuses %s, on a user and on a role", async (_what, permissions) => {
     await as(SUPER);
     await expectRefused(() => admin.updateUserAction(PLAIN, { permissions }));
@@ -711,6 +713,41 @@ describe("permissions as a client sends them", () => {
         permissions: [allow("admin.users"), allow("project.create", new Uint8Array([2]))],
       }),
     );
+  });
+
+  it("answers a name or a list without end with 400 at once: looking them up would stop the panel for everyone", async () => {
+    await (await import("@/app/api/users/[userId]/route")).PATCH; // loaded before the clock starts
+    for (const permissions of [
+      [allow("server" + ".a".repeat(50_000))],
+      Array.from({ length: 20_000 }, (_, i) => allow(`own.${i}`)),
+    ]) {
+      const started = performance.now();
+      expect((await patch(USER_MANAGER, "users", USER_MANAGER, { permissions })).status).toBe(400);
+      expect(performance.now() - started).toBeLessThan(2000);
+    }
+  });
+
+  it("still changes a user with the grants of 300 things they created", async () => {
+    const grants = Array.from({ length: 300 }, (_, i) => allow(`server.read:65f0c0ffee00000000${String(i).padStart(6, "0")}`));
+    await UserModel.updateOne({ _id: PLAIN }, { $set: { permissions: grants } });
+    await as(ADMINISTRATOR);
+    done(await admin.updateUserAction(PLAIN, { permissions: [...grants, allow("project.read")] }));
+    expect((await doc(PLAIN))?.permissions).toHaveLength(301);
+  });
+
+  it("answers a user's name or mail address that is no text with 400, and changes nothing", async () => {
+    const before = await dbState();
+    expect((await patch(SUPER, "users", PLAIN, { username: null })).status).toBe(400);
+    expect((await patch(SUPER, "users", PLAIN, { email: { $ne: null } })).status).toBe(400);
+    expect(await dbState()).toEqual(before);
+  });
+
+  it("reads a role named in other spelling on a user as the guards do: who holds more stays out of reach", async () => {
+    for (const roles of [["SUPERADMIN"], [" superadmin "]]) {
+      await UserModel.collection.updateOne({ _id: new mongoose.Types.ObjectId(PLAIN) }, { $set: { roles } } as never);
+      await as(USER_MANAGER);
+      await expectRefused(() => admin.resetUserPasswordAction(PLAIN), "HOLDS_MORE");
+    }
   });
 
   it("takes names of one's own, and a limit as a number, as text, or none", async () => {

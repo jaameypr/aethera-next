@@ -156,16 +156,25 @@ export function holdsEverything(held: Held): boolean {
 }
 
 /**
+ * A role's name as the database looks it up (RoleModel trims and lowers the
+ * names it is asked for): "BOSS" among someone's roles, from before names
+ * were checked, gives them the role "boss".
+ */
+export function roleNameOf(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+/**
  * What someone holds with `roleNames` and their own entries, as the guards
- * read it: roles by exact name, their entries in the order of `roles` (by
- * name, see permission-check's rolesInOrder).
+ * read it: roles as the database finds them (see roleNameOf), their entries
+ * in the order of `roles` (by name, see permission-check's rolesInOrder).
  */
 export function heldWith(
   userPermissions: PermissionEntry[],
   roleNames: string[],
   roles: ReadonlyMap<string, PermissionEntry[]>,
 ): Held {
-  const names = new Set(roleNames);
+  const names = new Set(roleNames.map(roleNameOf));
   return {
     userPermissions,
     rolePermissions: [...roles].filter(([name]) => names.has(name)).flatMap(([, perms]) => perms),

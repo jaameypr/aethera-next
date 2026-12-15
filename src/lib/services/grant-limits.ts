@@ -94,10 +94,21 @@ function checked(actor: Actor, record: UserRecord | RoleRecord, own: boolean): C
 const ABSENT: Checked = versionOf({});
 
 /**
- * Permission entries as a client sent them: a list of entries with a name
- * (one's own too, but no control characters), a yes or no, and a limit or
- * none. Nothing else: what is checked must read the same once it is saved,
- * and the database keeps other values (bytes, dates) as something else.
+ * The most entries one list may have, and the longest name of one. Every name
+ * sent is looked up among all the others, in the panel's one thread: without
+ * a limit, one request could stop the panel for everyone, and once stored
+ * each load of the admin pages would again. Who creates servers and projects
+ * gathers two entries for each, and the dialog sends them all back.
+ */
+const MAX_ENTRIES = 1000;
+const MAX_NAME_LENGTH = 256;
+
+/**
+ * Permission entries as a client sent them: a list (of at most MAX_ENTRIES)
+ * of entries with a name (one's own too, but no control characters, and not
+ * endless), a yes or no, and a limit or none. Nothing else: what is checked
+ * must read the same once it is saved, and the database keeps other values
+ * (bytes, dates) as something else.
  */
 function parseEntries(entries: unknown): PermissionEntry[] {
   const valid = (e: unknown) => {
@@ -105,12 +116,14 @@ function parseEntries(entries: unknown): PermissionEntry[] {
     const { name, allow, value } = e as Record<string, unknown>;
     return (
       typeof name === "string" &&
+      name.length <= MAX_NAME_LENGTH &&
       !/\p{Cc}/u.test(name) &&
       typeof allow === "boolean" &&
       (value == null || typeof value === "string" || typeof value === "number")
     );
   };
   if (!Array.isArray(entries) || !entries.every(valid)) throw badRequest("Invalid permissions");
+  if (entries.length > MAX_ENTRIES) throw badRequest(`Too many permissions: at most ${MAX_ENTRIES}`);
   return entries as PermissionEntry[];
 }
 
