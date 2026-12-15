@@ -24,13 +24,32 @@ vi.mock("@/lib/docker/orchestrator", () => ({
 }));
 
 // The copy into the server's folder fails when asked to: a full disk.
-const copy = vi.hoisted(() => ({ fails: false }));
+const copy = vi.hoisted(() => ({
+  fails: false,
+  /** While set, the copy waits for it, after it says it has begun (`begun`). */
+  hold: null as Promise<void> | null,
+  begun: () => {},
+}));
 vi.mock("@/lib/hosts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/hosts")>();
   return {
     ...actual,
     hostFor: (server: Parameters<typeof actual.hostFor>[0]) => {
       const host = actual.hostFor(server);
+      if (copy.hold) {
+        const held = copy.hold;
+        return {
+          ...host,
+          files: {
+            ...host.files,
+            uploadStream: async (...args: Parameters<typeof host.files.uploadStream>) => {
+              copy.begun();
+              await held;
+              return host.files.uploadStream(...args);
+            },
+          },
+        };
+      }
       if (!copy.fails) return host;
       return {
         ...host,
@@ -82,6 +101,7 @@ afterAll(async () => {
 
 beforeEach(async () => {
   copy.fails = false;
+  copy.hold = null;
   await ServerModel.deleteMany({});
   await rm(path.join(dataDir, ".mrpack-uploads"), { recursive: true, force: true });
   vi.restoreAllMocks();
@@ -161,6 +181,41 @@ describe("the modpack file of a new server", () => {
     expect(await ServerModel.countDocuments({ _id: server._id })).toBe(1);
     expect(await exists(path.join(dir, "pack.mrpack"))).toBe(false);
     expect(await exists(waiting)).toBe(false);
+    // It is given back: no server is being made with it, and a discard finds it gone, not in use.
+    const packs = await import("@/lib/services/pack-uploads.service");
+    expect(packs.takenPacks()).toBe(0);
+    await expect(packs.discardKeptPack(ACTOR, UPLOAD_ID)).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it("is not let go of for a new upload of its user while the server is made with it, nor discarded", async () => {
+    const packs = await import("@/lib/services/pack-uploads.service");
+    const waiting = path.join(dataDir, ".mrpack-uploads", `pack-${ACTOR}-${UPLOAD_ID}.mrpack`);
+    await mkdir(path.dirname(waiting), { recursive: true });
+    await writeFile(waiting, "the pack");
+    // Two more uploads of the user's are open: the kept pack takes the third place.
+    const upload = (n: number) => `0f8fad5b-d9cb-469f-a165-00000000000${n}`;
+    for (const n of [1, 2]) await packs.acceptPackPiece(ACTOR, upload(n), 0, 10, new Uint8Array(1));
+    let go!: () => void;
+    copy.hold = new Promise<void>((resolve) => (go = resolve));
+    const begun = new Promise<void>((resolve) => (copy.begun = resolve));
+
+    const creating = create(UPLOAD_ID);
+    await begun;
+    // A fourth upload finds the places taken: the pack the server is made with is not the one to go.
+    await expect(packs.acceptPackPiece(ACTOR, upload(3), 0, 10, new Uint8Array(1))).rejects.toMatchObject({
+      name: "TooManyUploadsError",
+    });
+    await expect(packs.discardKeptPack(ACTOR, UPLOAD_ID)).rejects.toMatchObject({ statusCode: 409 });
+    expect(await exists(waiting)).toBe(true);
+
+    go();
+    const { dir } = await creating;
+    await settled();
+    expect(await readFile(path.join(dir, "pack.mrpack"), "utf-8")).toBe("the pack");
+    expect(await exists(waiting)).toBe(false);
+    expect(packs.takenPacks()).toBe(0);
+    // Its place is free again.
+    expect(await packs.acceptPackPiece(ACTOR, upload(3), 0, 10, new Uint8Array(1))).toBe(1);
   });
 
   it("does not stop the server from being created when it is gone", async () => {

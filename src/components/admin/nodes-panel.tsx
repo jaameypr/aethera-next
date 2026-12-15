@@ -53,6 +53,7 @@ import { useRouterView } from "./use-router-view";
 import { FirewallLine } from "./firewall-state";
 import {
   canUpdateFromHere,
+  needsUpdate,
   RunnerBadge,
   RunnerBanner,
   RunnerNote,
@@ -874,7 +875,9 @@ export function NodesPanel({
                   </StatusBadge>
                   {stateBadge(node, t)}
                   <RunnerBadge node={node} t={t} />
-                  {node.state === "active" && !isCloudnet(node) && <HardeningBadge hardens={node.serverHardening} />}
+                  {node.state === "active" && !isCloudnet(node) && (
+                    <HardeningBadge hardens={node.serverHardening} runnerNeedsUpdate={needsUpdate(node)} />
+                  )}
                   {node.hostname && <span className="font-mono text-xs text-muted-foreground">{node.hostname}</span>}
                 </div>
                 {node.runnerVersion && (

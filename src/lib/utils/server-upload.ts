@@ -1,4 +1,4 @@
-import { followJob, type FollowedJob } from "@/components/backups/follow-job";
+import { FollowError, followJob, type FollowedJob, type FollowEnd } from "@/components/backups/follow-job";
 import {
   TRIES_WITHOUT_PROGRESS,
   UploadError,
@@ -48,14 +48,33 @@ function statusOf(err: unknown): number | undefined {
   return typeof status === "number" ? status : undefined;
 }
 
+/** The codes of a following that ended at once, for the page to say in its words; one given up after its tries has none. */
+const FOLLOW_CODES: Record<FollowEnd, string | undefined> = {
+  signedOut: "FOLLOW_SIGNED_OUT",
+  forbidden: "FOLLOW_FORBIDDEN",
+  notFound: "FOLLOW_NOT_FOUND",
+  lost: undefined,
+};
+
 /** What went wrong, as an UploadError: a request cut off by the signal says so in its own way. */
 function asUploadError(caught: unknown, signal?: AbortSignal): UploadError {
-  return caught instanceof UploadError
-    ? caught
-    : signal?.aborted
-      ? new UploadError("cancelled")
-      : new UploadError("gaveUp", caught instanceof Error ? caught.message : String(caught), statusOf(caught));
+  if (caught instanceof UploadError) return caught;
+  if (signal?.aborted) return new UploadError("cancelled");
+  const message = caught instanceof Error ? caught.message : String(caught);
+  const code = caught instanceof FollowError ? FOLLOW_CODES[caught.reason] : undefined;
+  return new UploadError("gaveUp", message, statusOf(caught), code);
 }
+
+/** The text of the upload that stops when the page it runs in is left (the page drops it, see uploadToServer). */
+const DROPPED_TEXT = "The upload stopped when the page was left";
+
+/**
+ * Refusals the panel keeps the upload for (canRetry) that only the user can
+ * mend: another finish meanwhile is refused the same way. A world that the
+ * server has (what a failed restore of it left) waits until the user clears
+ * the folder.
+ */
+const MENDED_BY_THE_USER: ReadonlySet<string> = new Set(["SERVER_HAS_WORLD"]);
 
 /** Where a finish stands: whether its job runs, and whether the panel removed the staged file. */
 interface FinishState {
@@ -66,7 +85,9 @@ interface FinishState {
 /**
  * Has the panel hand the upload at `base`, all of it there, to its host and
  * follows that job: finished again while its job ends in an error another
- * finish may mend, FINISHES times in all. Resolves with the done job.
+ * finish may mend, FINISHES times in all. One only the user can mend
+ * (MENDED_BY_THE_USER) is said at once, the upload kept. Resolves with the
+ * done job.
  */
 async function finishAndFollow(
   base: string,
@@ -127,7 +148,11 @@ async function finishAndFollow(
       state.removed = true;
       throw new UploadError("refused", message, undefined, code, more);
     }
-    if (attempt === FINISHES - 1) throw new UploadError("refused", message, undefined, code, more);
+    // The panel keeps the upload, whole, for a finish later: at once when
+    // only the user can mend what refused it, else once the finishes ran out.
+    if (attempt === FINISHES - 1 || (code !== undefined && MENDED_BY_THE_USER.has(code))) {
+      throw new UploadError("refused", message, undefined, code, { ...more, kept: true });
+    }
     await wait(waitToFinish(attempt), signal);
   }
 }
@@ -142,7 +167,9 @@ async function finishAndFollow(
  * canRetry) is finished again, FINISHES times in all. An upload that fails
  * lets go of its staged file, unless the panel removed it or a hand-over
  * that takes it may still run: its id is not used again. One that is done is
- * the panel's to let go of (a world's, once its restore has ended).
+ * the panel's to let go of (a world's, once its restore has ended). One the
+ * page dropped as it was left ends as failed (UPLOAD_DROPPED) when the page
+ * is shown again from the back/forward cache.
  */
 export async function uploadToServer(
   serverId: string,
@@ -161,32 +188,66 @@ export async function uploadToServer(
   // failed for good: the panel removed the staged file.
   const state: FinishState = { jobRunning: false, removed: false };
 
-  // The upload's pieces are dropped by the panel when the tab goes away.
+  // The work is cut off by the user's signal, or when the page comes back
+  // from the back/forward cache to an upload it dropped as it was left.
+  const work = new AbortController();
+  const userCancel = () => work.abort();
+  if (signal?.aborted) work.abort();
+  else signal?.addEventListener("abort", userCancel, { once: true });
+  let dropped = false;
+
+  // The upload's pieces are dropped by the panel when the tab goes away; the
+  // panel refuses that while a hand-over of it runs.
+  let droppedAsLeft = false;
   const onPageHide = () => {
-    if (!ended) fetch(base, { method: "DELETE", keepalive: true }).catch(() => {});
+    if (ended) return;
+    droppedAsLeft = !state.jobRunning;
+    fetch(base, { method: "DELETE", keepalive: true }).catch(() => {});
+  };
+  // A page shown again from the back/forward cache goes on where it was. An
+  // upload the panel dropped as it was left is not there any more: it ends as
+  // failed, said as such. One the panel still has (its hand-over had started)
+  // goes on.
+  const onPageShow = (event: Event) => {
+    if (!(event as PageTransitionEvent).persisted || !droppedAsLeft || ended) return;
+    droppedAsLeft = false;
+    void fetch(base).then(
+      (res) => {
+        if (res.status !== 404 || ended) return;
+        dropped = true;
+        work.abort();
+      },
+      () => {},
+    );
   };
   window.addEventListener("pagehide", onPageHide);
+  window.addEventListener("pageshow", onPageShow);
 
   try {
     await sendInPieces(
       file,
       { url: base, method: "PUT", uploadId, headers: { "X-Upload-Purpose": purpose } },
-      { onProgress, signal, waitMs },
+      { onProgress, signal: work.signal, waitMs },
     );
-    const job = await finishAndFollow(base, finishBody, options, state);
+    const job = await finishAndFollow(base, finishBody, { ...options, signal: work.signal }, state);
     ended = true;
     return job;
   } catch (caught) {
-    const err = asUploadError(caught, signal);
+    if (dropped) throw new UploadError("refused", DROPPED_TEXT, undefined, "UPLOAD_DROPPED", { fromPanel: false });
+    const err = asUploadError(caught, work.signal);
     // Once a job runs, the file is handed over whatever the user says. A
     // following that gave up does not know: the panel refuses the DELETE
     // while the hand-over runs.
     const handingOver = state.jobRunning && err.kind === "cancelled";
-    if (!state.removed && !handingOver) fetch(base, { method: "DELETE", keepalive: true }).catch(() => {});
-    throw err;
+    if (state.removed || handingOver) throw err;
+    fetch(base, { method: "DELETE", keepalive: true }).catch(() => {});
+    // What the panel kept goes with that.
+    throw err.kept ? new UploadError(err.kind, err.message, err.status, err.code, { limit: err.limit, fromPanel: err.fromPanel }) : err;
   } finally {
     ended = true;
+    signal?.removeEventListener("abort", userCancel);
     window.removeEventListener("pagehide", onPageHide);
+    window.removeEventListener("pageshow", onPageShow);
   }
 }
 
@@ -210,6 +271,18 @@ export async function finishAgain(
   } catch (caught) {
     throw asUploadError(caught, options.signal);
   }
+}
+
+/**
+ * Has the panel let go of an upload it keeps (a world whose restore failed),
+ * which the user will not try again. What does not get through goes with the
+ * panel's sweep.
+ */
+export function discardUpload(serverId: string, uploadId: string): Promise<void> {
+  return fetch(uploadBase(serverId, uploadId), { method: "DELETE" }).then(
+    () => {},
+    () => {},
+  );
 }
 
 function uploadBase(serverId: string, uploadId: string): string {

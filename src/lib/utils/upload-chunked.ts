@@ -27,13 +27,19 @@ export class UploadError extends Error {
    * own, which the page says in its user's language instead.
    */
   readonly fromPanel: boolean;
+  /**
+   * Whether the panel keeps the upload, whole, for another finish: its
+   * hand-overs ended in errors another finish may mend, as often as one is
+   * tried (see finishAgain).
+   */
+  readonly kept: boolean;
 
   constructor(
     kind: UploadFailure,
     message: string = kind,
     status?: number,
     code?: string,
-    more: { limit?: number; fromPanel?: boolean } = {},
+    more: { limit?: number; fromPanel?: boolean; kept?: boolean } = {},
   ) {
     super(message);
     this.name = "UploadError";
@@ -42,6 +48,7 @@ export class UploadError extends Error {
     this.code = code;
     this.limit = more.limit;
     this.fromPanel = more.fromPanel ?? true;
+    this.kept = more.kept ?? false;
   }
 }
 
@@ -260,6 +267,13 @@ const CODE_TEXTS: ReadonlyMap<string, string> = new Map([
   ["PLUGINS_UNSUPPORTED", "uploads.pluginsUnsupported"],
   ["ADDON_NAME", "uploads.addonName"],
   ["IMPORT_LIMIT", "uploads.importLimit"],
+  ["HAND_OVER_UNKNOWN", "uploads.handOverUnknown"],
+  ["UPLOAD_CANCELLED", "uploads.cancelled"],
+  ["UPLOAD_DROPPED", "uploads.dropped"],
+  // A following of the hand-over that ended before it did (see followJob).
+  ["FOLLOW_SIGNED_OUT", "jobFollow.signedOut"],
+  ["FOLLOW_FORBIDDEN", "jobFollow.forbidden"],
+  ["FOLLOW_NOT_FOUND", "jobFollow.notFound"],
 ]);
 
 /**
@@ -289,6 +303,9 @@ export function uploadErrorText(
 ): string {
   if (err instanceof UploadError) {
     if (err.kind === "gaveUp") {
+      // A following of the hand-over that ended at once (signed out, ...): said by its code.
+      const coded = err.code !== undefined ? CODE_TEXTS.get(err.code) : undefined;
+      if (coded) return t(coded);
       // Given up after a proxy answered 502, 503 or 504 the last time: said by that status.
       const key = err.status !== undefined && err.status > 500 ? STATUS_TEXTS.get(err.status) : undefined;
       return t(key ?? "uploads.gaveUp");

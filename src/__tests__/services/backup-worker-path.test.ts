@@ -741,6 +741,57 @@ describe("after the panel was restarted", () => {
     expect(other?.result).toBeUndefined();
   });
 
+  it("resets every other job when the hand-overs of uploads cannot be reset", async () => {
+    const before = new Date(Date.now() - process.uptime() * 1000 - 1000);
+    const handOver = await AsyncJobModel.create({ type: "upload:finish", status: "running", payload: {} });
+    const restore = await AsyncJobModel.create({ type: "backup:restore", status: "running", payload: {} });
+    const { insertedId: waiting } = await AsyncJobModel.collection.insertOne({
+      type: "backup:create",
+      status: "pending",
+      progress: 0,
+      message: "",
+      payload: {},
+      createdAt: before,
+      updatedAt: before,
+    });
+    // The database refuses whatever is asked of the hand-overs.
+    const ofHandOvers = (filter: unknown) => (filter as { type?: unknown } | null)?.type === "upload:finish";
+    const refused = () => new Error("The database refused");
+    const find = AsyncJobModel.find.bind(AsyncJobModel);
+    const updateMany = AsyncJobModel.updateMany.bind(AsyncJobModel);
+    const finds = vi.spyOn(AsyncJobModel, "find").mockImplementation(((filter: unknown, ...rest: unknown[]) => {
+      if (ofHandOvers(filter)) throw refused();
+      return (find as (...args: unknown[]) => unknown)(filter, ...rest);
+    }) as never);
+    const updates = vi.spyOn(AsyncJobModel, "updateMany").mockImplementation(((filter: unknown, ...rest: unknown[]) => {
+      if (ofHandOvers(filter)) return Promise.reject(refused());
+      return (updateMany as (...args: unknown[]) => unknown)(filter, ...rest);
+    }) as never);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    let errors = 0;
+    try {
+      await runner.resetStuckJobs();
+    } finally {
+      errors = logged.mock.calls.length;
+      finds.mockRestore();
+      updates.mockRestore();
+      logged.mockRestore();
+    }
+
+    expect(errors).toBeGreaterThan(0);
+    expect(await AsyncJobModel.findById(waiting).lean()).toMatchObject({
+      status: "error",
+      error: "The panel restarted before the job started. Nothing was done.",
+    });
+    expect(await AsyncJobModel.findById(restore._id).lean()).toMatchObject({
+      status: "error",
+      error: "Server restarted while job was in progress",
+    });
+    // Left running, the hand-over is ended as any running job is.
+    expect((await AsyncJobModel.findById(handOver._id).lean())?.status).toBe("error");
+  });
+
   it("a backup the worker was making is failed, so the server can be backed up again", async () => {
     const stuck = await seedBackup({ status: "in_progress", strategy: "sync", jobId: "j-1" });
 

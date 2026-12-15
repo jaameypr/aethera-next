@@ -196,3 +196,57 @@ describe("createServer member backfill", () => {
     expect(managerEntry!.permissions).toContain("server.console");
   });
 });
+
+// ---------------------------------------------------------------------------
+// serversOpenTo: what canAccessServer lets a user open, as lists
+// ---------------------------------------------------------------------------
+
+describe("serversOpenTo", () => {
+  const OTHER_KEY = "perm-other";
+  const STRANGER_ID = new mongoose.Types.ObjectId().toString();
+
+  async function serverIn(projectKey: string, identifier: string, access: { userId: string; permissions: string[] }[] = []) {
+    const made = await ServerModel.create({
+      name: identifier,
+      projectKey,
+      identifier,
+      runtime: "minecraft",
+      image: "itzg/minecraft-server",
+      tag: "stable",
+      port: 25565,
+      memory: 2048,
+      status: "stopped",
+      env: {},
+      properties: {},
+      startOnBoot: false,
+      access,
+    });
+    return made.toObject();
+  }
+
+  beforeAll(async () => {
+    await ProjectModel.create({ name: "Other", key: OTHER_KEY, owner: STRANGER_ID, members: [] });
+  });
+
+  it("lists the servers canAccessServer opens to each user, by project or by a grant of its own", async () => {
+    const servers = [
+      await serverIn(PROJECT_KEY, "own-a"),
+      await serverIn(PROJECT_KEY, "own-b", [{ userId: MANAGER_ID, permissions: ["server.start"] }]),
+      await serverIn(OTHER_KEY, "other-granted", [{ userId: OUTSIDER_ID, permissions: [] }]),
+      await serverIn(OTHER_KEY, "other-closed"),
+    ];
+    for (const userId of [OWNER_ID, MANAGER_ID, VIEWER_ID, OUTSIDER_ID, STRANGER_ID]) {
+      const open = await serverAccess.serversOpenTo(userId);
+      for (const server of servers) {
+        const linked = open.projects.includes(server.projectKey) || open.servers.includes(String(server._id));
+        expect({ userId, server: server.identifier, linked }).toEqual({
+          userId,
+          server: server.identifier,
+          linked: await serverAccess.canAccessServer(server, userId),
+        });
+      }
+    }
+    expect(await serverAccess.serversOpenTo(OUTSIDER_ID)).toEqual({ projects: [], servers: [String(servers[2]._id)] });
+    expect((await serverAccess.serversOpenTo(VIEWER_ID)).projects).toEqual([PROJECT_KEY]);
+  });
+});

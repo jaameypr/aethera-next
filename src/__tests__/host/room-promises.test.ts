@@ -4,11 +4,36 @@ import os from "node:os";
 import path from "node:path";
 import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { createPanelStore } from "@/host/local";
-import { uploadMaxBytes } from "@/host/limits";
+import { receiveMargin, uploadMaxBytes } from "@/host/limits";
 import { ROOM_CLAIMS_FOLDER } from "@/host/paths";
-import { claimRoom, diskKeyOf, promisedBy, promisedOn, sameDisk, type DiskKey } from "@/host/local/disk-room";
-import { claimedIn, claimRoomFor, PROCESS_STARTED_AT, roomClaims } from "@/host/local/room-claims";
+import {
+  assertInodesFor,
+  claimRoom,
+  diskKeyOf,
+  inodesPromisedOn,
+  promisedBy,
+  promisedOn,
+  sameDisk,
+  type DiskKey,
+} from "@/host/local/disk-room";
+import { claimedIn, claimRoomFor, clockTicks, clockTicksOf, PROCESS_STARTED_AT, roomClaims } from "@/host/local/room-claims";
 import { openRests } from "@/host/local/upload-rests";
+
+/** A rename held until let go: the next one, once `gate` is set. `held` hears that it waits. */
+const renames = vi.hoisted(() => ({ gate: null as Promise<void> | null, held: null as (() => void) | null }));
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const real = await importOriginal<typeof import("node:fs/promises")>();
+  const rename: typeof real.rename = async (from, to) => {
+    const gate = renames.gate;
+    if (gate) {
+      renames.gate = null;
+      renames.held?.();
+      await gate;
+    }
+    return real.rename(from, to);
+  };
+  return { ...real, rename, default: { ...real, rename } };
+});
 
 // What is promised on a disk and not written yet, as every check of room
 // reads it: the rests of uploads in pieces from their records, and the
@@ -206,6 +231,141 @@ describe("the claims of restores, conversions and downloads", () => {
     });
   });
 
+  it("refuse a user's claim that would take what they have promised past what one upload may hold", async () => {
+    const owner = "65f00000000000000000c0c1";
+    const was = process.env.AETHERA_MAX_UPLOAD_BYTES;
+    process.env.AETHERA_MAX_UPLOAD_BYTES = "1000";
+    const counted = claimRoom(roomClaims(() => dir));
+    const roomy = { claims: dir, dir, what: "for the test", freeBytes: async () => 2 ** 40 };
+    try {
+      const first = await claimRoomFor({ ...roomy, bytes: 700, owner });
+      await expect(claimRoomFor({ ...roomy, bytes: 400, owner })).rejects.toMatchObject({
+        code: "REFUSED",
+        reason: "UPLOADS_PROMISED",
+      });
+      // Refused, it promises nothing; another user's is theirs.
+      expect(await promisedBy(owner)).toBe(700);
+      expect((await readdir(dir)).filter((name) => name.startsWith("claim-"))).toHaveLength(1);
+      const theirs = await claimRoomFor({ ...roomy, bytes: 400, owner: "65f00000000000000000d0d1" });
+      await theirs();
+      // What is not for a user (a restore) is not held to it.
+      const restore = await claimRoomFor({ ...roomy, bytes: 5000 });
+      await restore();
+      await first();
+    } finally {
+      counted();
+      if (was === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+      else process.env.AETHERA_MAX_UPLOAD_BYTES = was;
+    }
+  });
+
+  it("grow as asked once what more they promise fits, shrink without asking, and stay as they were when refused", async () => {
+    const counted = claimRoom(roomClaims(() => dir));
+    // Room for 1000 bytes with the margin a disk keeps.
+    const freeBytes = async () => receiveMargin(1000) + 1000;
+    try {
+      const before = await promisedOn(dir);
+      const claim = await claimRoomFor({ claims: dir, dir, bytes: 500, what: "for the test", freeBytes });
+      expect((await promisedOn(dir)) - before).toBe(500);
+
+      await claim.resize(900);
+      expect((await promisedOn(dir)) - before).toBe(900);
+      await expect(claim.resize(2000)).rejects.toMatchObject({ code: "REFUSED", reason: "NO_DISK_ROOM" });
+      expect((await promisedOn(dir)) - before).toBe(900);
+      await claim.resize(100);
+      expect((await promisedOn(dir)) - before).toBe(100);
+
+      await claim();
+      expect(await promisedOn(dir)).toBe(before);
+      // Taken back, it is not written again.
+      await claim.resize(50);
+      expect(await readdir(dir)).toEqual([]);
+    } finally {
+      counted();
+    }
+  });
+
+  it("taken back while they are written again, are gone once the write is done, and are not written after", async () => {
+    const counted = claimRoom(roomClaims(() => dir));
+    const freeBytes = async () => receiveMargin(1000) + 1000;
+    /** Holds the next rename of a claim; says when it waits, and lets it go. */
+    const holdRename = () => {
+      let goOn!: () => void;
+      renames.gate = new Promise<void>((resolve) => (goOn = resolve));
+      const waits = new Promise<void>((resolve) => (renames.held = resolve));
+      return { waits, goOn: () => goOn() };
+    };
+    try {
+      for (const [to, refused] of [
+        [100, false],
+        // A growth that is refused puts nothing back once taken back.
+        [5000, true],
+      ] as const) {
+        const claim = await claimRoomFor({ claims: dir, dir, bytes: 500, what: "for the test", freeBytes });
+        const rename = holdRename();
+        const resizing = claim.resize(to);
+        await rename.waits;
+        const taking = claim();
+        rename.goOn();
+
+        if (refused) await expect(resizing).rejects.toMatchObject({ reason: "NO_DISK_ROOM" });
+        else await resizing;
+        await taking;
+        expect(await readdir(dir), String(to)).toEqual([]);
+        await claim.resize(50);
+        await claim.resize(5000);
+        expect(await readdir(dir), String(to)).toEqual([]);
+      }
+    } finally {
+      renames.gate = null;
+      counted();
+    }
+  });
+
+  it("grow by what of them is not written yet: the bytes of their file count as there", async () => {
+    const counted = claimRoom(roomClaims(() => dir));
+    const file = path.join(dir, "download");
+    const freeBytes = async () => receiveMargin(1000) + 1000;
+    try {
+      const claim = await claimRoomFor({ claims: dir, dir, bytes: 1000, what: "for the test", freeBytes, file });
+      await writeFile(file, "x".repeat(900));
+      // 1800 promised, 900 of it written: the rest, 900, fits; a rest of 1100 does not.
+      await claim.resize(1800);
+      await expect(claim.resize(2000)).rejects.toMatchObject({ reason: "NO_DISK_ROOM" });
+      expect((await claimedIn(dir)).get(path.join(path.resolve(dir), (await readdir(dir)).find((n) => n.startsWith("claim-"))!))).toMatchObject({
+        bytes: 900,
+      });
+      await claim();
+    } finally {
+      counted();
+    }
+  });
+
+  it("promise the inodes of a restore: counted on the disk, beside the bytes, also where they promise no bytes", async () => {
+    const counted = claimRoom(roomClaims(() => dir));
+    const freeBytes = async () => 2 ** 40;
+    try {
+      const before = await inodesPromisedOn(dir);
+      const restore = await claimRoomFor({ claims: dir, dir, bytes: 0, inodes: 50, what: "for the test", freeBytes });
+      expect((await inodesPromisedOn(dir)) - before).toBe(50);
+      // A restore of 10 more fits in what is free with the margin, less those 50; one more inode does not.
+      const free = (left: number) => async () => left;
+      await assertInodesFor(dir, 10, "for the test", undefined, undefined, free(before + 50 + 10 + 1024));
+      await expect(
+        assertInodesFor(dir, 10, "for the test", undefined, undefined, free(before + 50 + 10 + 1024 - 1)),
+      ).rejects.toMatchObject({ code: "REFUSED", reason: "NO_DISK_ROOM" });
+      // Shrunk as it unpacks.
+      await restore.resize(0, 20);
+      expect((await inodesPromisedOn(dir)) - before).toBe(20);
+      await restore();
+      expect(await inodesPromisedOn(dir)).toBe(before);
+      // A file system that does not count inodes refuses none.
+      await assertInodesFor(dir, 10 ** 9, "for the test", undefined, undefined, async () => Infinity);
+    } finally {
+      counted();
+    }
+  });
+
   it("are counted by every check of the panel's store, from its data directory", async () => {
     const dataDir = path.join(dir, "run");
     createPanelStore({
@@ -219,5 +379,53 @@ describe("the claims of restores, conversions and downloads", () => {
     );
 
     expect(await promisedOn(dir)).toBeGreaterThanOrEqual(4321);
+  });
+});
+
+describe("the clock ticks of /proc", () => {
+  /** An auxiliary vector of these (type, value) pairs and AT_NULL, in words of `word` bytes. */
+  function auxv(pairs: Array<[number, number]>, word: 4 | 8, littleEndian: boolean): Uint8Array {
+    const all = [...pairs, [0, 0]];
+    const view = new DataView(new ArrayBuffer(all.length * 2 * word));
+    all.forEach(([type, value], n) => {
+      for (const [at, v] of [
+        [n * 2 * word, type],
+        [(n * 2 + 1) * word, value],
+      ]) {
+        if (word === 8) view.setBigUint64(at, BigInt(v), littleEndian);
+        else view.setUint32(at, v, littleEndian);
+      }
+    });
+    return new Uint8Array(view.buffer);
+  }
+
+  it("are read from the auxiliary vector (AT_CLKTCK), of either word size and byte order", () => {
+    const pairs: Array<[number, number]> = [
+      [6, 4096],
+      [17, 250],
+      [25, 1234],
+    ];
+    expect(clockTicksOf(auxv(pairs, 8, true), 8, true)).toBe(250);
+    expect(clockTicksOf(auxv(pairs, 4, true), 4, true)).toBe(250);
+    expect(clockTicksOf(auxv(pairs, 8, false), 8, false)).toBe(250);
+    expect(clockTicksOf(auxv(pairs, 4, false), 4, false)).toBe(250);
+  });
+
+  it("are none where the vector says none, or ends first, or says 0", () => {
+    expect(clockTicksOf(auxv([[6, 4096]], 8, true), 8, true)).toBeNull();
+    expect(clockTicksOf(new Uint8Array(0), 8, true)).toBeNull();
+    // AT_NULL ends it: what follows is not read.
+    const ended = new Uint8Array([...auxv([], 8, true), ...auxv([[17, 300]], 8, true)]);
+    expect(clockTicksOf(ended, 8, true)).toBeNull();
+    expect(clockTicksOf(auxv([[17, 0]], 8, true), 8, true)).toBeNull();
+  });
+
+  it.runIf(process.platform === "linux")("are what getconf CLK_TCK says, on this system", async () => {
+    const said = Number(spawnSync("getconf", ["CLK_TCK"], { encoding: "utf-8" }).stdout.trim());
+    expect(await clockTicks()).toBe(said);
+  });
+
+  it.runIf(process.platform !== "linux")("are Linux's usual 100 where there is no /proc", async () => {
+    expect(await clockTicks()).toBe(100);
   });
 });

@@ -26,18 +26,15 @@ export default async function DashboardPage() {
     listAllRoles(),
   ]);
 
-  // Mirror the admin layout: resolve the viewer's effective permissions so the
-  // update banner only renders for admins and only offers the update action to
-  // those who hold `system.update`.
+  // Resolve the viewer's effective permissions: the update banner renders only
+  // for admin.system, which the version status it reads asks for
+  // (/api/admin/version-status), and offers the update action only to those
+  // who hold `system.update`.
   const rolePermissions: PermissionEntry[] = allRoles
     .filter((r) => (user?.roles ?? []).includes(r.name))
     .flatMap((r) => r.permissions);
   const userPermissions: PermissionEntry[] = user?.permissions ?? [];
-  const isAdmin =
-    hasPermission(userPermissions, rolePermissions, "admin.users") ||
-    hasPermission(userPermissions, rolePermissions, "admin.roles") ||
-    hasPermission(userPermissions, rolePermissions, "admin.system") ||
-    hasPermission(userPermissions, rolePermissions, "admin.mail");
+  const isAdmin = hasPermission(userPermissions, rolePermissions, "admin.system");
   const canUpdate = hasPermission(
     userPermissions,
     rolePermissions,

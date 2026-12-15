@@ -2,7 +2,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, cleanup, fireEvent, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { RESTORE_NO_ROOM_TEXT } from "@/host/rules/restore-room";
+import { RESTORE_NO_ROOM_COW_TEXT, RESTORE_NO_ROOM_TEXT } from "@/host/rules/restore-room";
 import { buildT, getTranslations } from "@/lib/i18n";
 
 // A restore the server's disk has not room for: the job says so in English,
@@ -93,5 +93,18 @@ describe("a restore the disk has no room for", () => {
 
   it("is known to the texts of a world upload", () => {
     expect(worldUploadText(i18n.t).noRoom).toBe(GERMAN);
+  });
+
+  it("on a disk that copies on write, is said in German with du, of the file system, and what to delete first", () => {
+    const said = backupReason(RESTORE_NO_ROOM_COW_TEXT, i18n.t);
+    expect(said).toBe(
+      "Auf der Festplatte des Servers ist nicht genug Platz frei, um dieses Backup über die vorhandenen Dateien " +
+        "wiederherzustellen: Das Dateisystem (Copy-on-Write, etwa btrfs oder XFS) kann den Platz, den die Dateien " +
+        "belegen, behalten, während sie überschrieben werden. Es wurde nichts wiederhergestellt. Lösch zuerst die " +
+        "Dateien, die das Backup ersetzt (bei einer Welt ihren Ordner), oder mach Platz frei, und versuch es noch einmal.",
+    );
+    // No formal address anywhere.
+    expect(said).not.toMatch(/\b(Ihr|Ihre|Ihren|Sie)\b/);
+    expect(worldUploadText(i18n.t).noRoomCow).toBe(said);
   });
 });

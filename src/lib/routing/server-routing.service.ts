@@ -313,7 +313,7 @@ export async function assertRouteQuota(
   if (names.has(name)) return;
   const freeing = options.freeing ?? null;
   if (freeing && holdHours === 0 && !held.has(freeing)) names.delete(freeing);
-  if (names.size >= quota) throw new RouteQuotaError(quota, held.size, freeing !== null && holdHours > 0);
+  if (names.size >= quota) throw new RouteQuotaError(quota, held.size, freeing !== null && holdHours > 0, holdHours > 0);
 }
 
 /** Refuses (409, ROUTES_FULL) one more routed server on a host that holds ROUTES_MAX (routesHeld). */

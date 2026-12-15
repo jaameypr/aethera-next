@@ -5,12 +5,16 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { buildContainerConfig, mergePresetConfig, type ContainerConfig } from "@pruefertit/docker-orchestrator";
 
 import { createLocalHost } from "@/host/local";
-import { serverHardening, SERVER_CAPABILITIES } from "@/host/local/hardening";
+import { serverHardening, SERVER_CAPABILITIES, showsHardening } from "@/host/local/hardening";
 import {
   AUTOPAUSE_HARDENED_TEXT,
+  DEFAULT_PIDS_LIMIT,
   enablesAutopause,
   HARDENED_LABEL,
+  pidsLimitStartWarning,
   readHardening,
+  readPidsLimit,
+  serverPidsLimit,
 } from "@/host/rules/hardening";
 import { guardHost } from "@/host/guard";
 import { generateKeyPair } from "@/host/protocol/keys";
@@ -29,6 +33,10 @@ import { StateStore, saveState, type RunnerState } from "@/host/runner/state";
 // container: its knockd needs NET_RAW from a file capability, which
 // no-new-privileges refuses. A hardened host refuses to make such a container,
 // whichever way the key comes: the spec's env, or the image's own.
+//
+// A hardened container also has a limit on its processes and threads
+// (AETHERA_SERVER_PIDS_LIMIT, 4096 unless set), so a fork bomb in a plugin
+// cannot use up the host's: high enough for a large modpack.
 
 const SERVER = { id: "65f000000000000000000001", projectKey: "proj", identifier: "mc" };
 const CID = "c".repeat(64);
@@ -86,6 +94,7 @@ const HARDENED = {
   CapDrop: ["ALL"],
   CapAdd: ["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"],
   SecurityOpt: ["no-new-privileges"],
+  PidsLimit: 4096,
 };
 
 /** Every value the image takes as true (its isTrue), in the cases a user may write. */
@@ -121,6 +130,8 @@ function localHost(
     getContainer: vi.fn(),
     listContainers: vi.fn(),
     ping: vi.fn(),
+    // Docker's own info: a daemon with the pids controller, unless a test says otherwise.
+    info: vi.fn(async (): Promise<Record<string, unknown>> => ({ PidsLimit: true })),
     getImage: vi.fn((ref: string) => ({
       inspect: async () => {
         if (!images[ref]) throw Object.assign(new Error(`No such image: ${ref}`), { statusCode: 404 });
@@ -152,21 +163,26 @@ function localHost(
     storage,
     portProbe: { image: async () => null },
   });
-  return { host, orchestrator, created, handed, storage, pulled };
+  return { host, docker, orchestrator, created, handed, storage, pulled };
 }
 
 let stateDir: string;
 let savedSetting: string | undefined;
+let savedPids: string | undefined;
 
 beforeEach(async () => {
   savedSetting = process.env.AETHERA_SERVER_HARDENING;
+  savedPids = process.env.AETHERA_SERVER_PIDS_LIMIT;
   delete process.env.AETHERA_SERVER_HARDENING;
+  delete process.env.AETHERA_SERVER_PIDS_LIMIT;
   stateDir = await mkdtemp(path.join(os.tmpdir(), "aethera-hardening-"));
 });
 
 afterEach(async () => {
   if (savedSetting === undefined) delete process.env.AETHERA_SERVER_HARDENING;
   else process.env.AETHERA_SERVER_HARDENING = savedSetting;
+  if (savedPids === undefined) delete process.env.AETHERA_SERVER_PIDS_LIMIT;
+  else process.env.AETHERA_SERVER_PIDS_LIMIT = savedPids;
   await rm(stateDir, { recursive: true, force: true });
 });
 
@@ -212,6 +228,75 @@ describe("the setting", () => {
 
   it("keeps the capabilities the itzg image needs, and no others", () => {
     expect([...SERVER_CAPABILITIES]).toEqual(["CHOWN", "DAC_OVERRIDE", "FOWNER", "SETUID", "SETGID", "KILL"]);
+  });
+});
+
+describe("the pids limit of a hardened container", () => {
+  it.each([
+    [undefined, 4096, true],
+    ["", 4096, true],
+    ["  ", 4096, true],
+    ["8192", 8192, true],
+    [" 2048 ", 2048, true],
+    ["256", 256, true],
+    ["4194304", 4194304, true],
+    // Not a whole number it takes: the default, never no limit.
+    ["255", 4096, false],
+    ["0", 4096, false],
+    ["-1", 4096, false],
+    ["4194305", 4096, false],
+    ["1e4", 4096, false],
+    ["4096.5", 4096, false],
+    ["0x1000", 4096, false],
+    ["unlimited", 4096, false],
+  ])("AETHERA_SERVER_PIDS_LIMIT=%j is %d", (value, limit, known) => {
+    expect(readPidsLimit(value)).toEqual({ limit, known });
+    expect(serverPidsLimit(value === undefined ? {} : { AETHERA_SERVER_PIDS_LIMIT: value })).toBe(limit);
+  });
+
+  it("is 4096 unless set: room for a large modpack's threads", () => {
+    expect(DEFAULT_PIDS_LIMIT).toBe(4096);
+  });
+
+  it("is warned of at start when it is set to something it does not take", () => {
+    expect(pidsLimitStartWarning(undefined)).toBeNull();
+    expect(pidsLimitStartWarning("8192")).toBeNull();
+    expect(pidsLimitStartWarning("lots")).toMatch(/AETHERA_SERVER_PIDS_LIMIT=lots .*4096/);
+  });
+
+  it("is the host's own setting", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    process.env.AETHERA_SERVER_PIDS_LIMIT = "8192";
+    const { host, created } = localHost("/data/run");
+    await host.containers.deploy(SERVER, SPEC);
+    expect(created[0].HostConfig).toEqual({ ...hostConfigBefore("/data/run"), ...HARDENED, PidsLimit: 8192 });
+  });
+
+  it("is the default for a setting it does not take", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    process.env.AETHERA_SERVER_PIDS_LIMIT = "unlimited";
+    const { host, created } = localHost("/data/run");
+    await host.containers.deploy(SERVER, SPEC);
+    expect(created[0].HostConfig?.PidsLimit).toBe(4096);
+  });
+
+  it("is not set while hardening is off: the container is made as before", async () => {
+    process.env.AETHERA_SERVER_PIDS_LIMIT = "8192";
+    const { host, created } = localHost("/data/run");
+    await host.containers.deploy(SERVER, SPEC);
+    expect(created[0].HostConfig).toEqual(hostConfigBefore("/data/run"));
+  });
+
+  it("is the host's alone: a spec's own is replaced, or dropped while hardening is off", async () => {
+    const spec = { ...SPEC, resources: { ...SPEC.resources, pids: { limit: 1_000_000 } } };
+    const off = localHost("/data/run");
+    await off.host.containers.deploy(SERVER, spec);
+    expect(off.created[0].HostConfig).not.toHaveProperty("PidsLimit");
+
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const on = localHost("/data/run");
+    await on.host.containers.deploy(SERVER, spec);
+    expect(on.created[0].HostConfig?.PidsLimit).toBe(4096);
   });
 });
 
@@ -266,17 +351,19 @@ describe("a server's container on the panel's machine", () => {
     expect(created[0].HostConfig).not.toHaveProperty("Privileged");
   });
 
-  it("changes nothing else of the container but its label: name, mount, environment", async () => {
+  it("changes nothing else of the container but its label and its pids limit: name, mount, environment, memory", async () => {
     const off = localHost("/data/run");
     await off.host.containers.deploy(SERVER, SPEC);
     process.env.AETHERA_SERVER_HARDENING = "true";
     const on = localHost("/data/run");
     await on.host.containers.deploy(SERVER, SPEC);
 
-    const { security, labels: labelsOn, ...rest } = on.handed[0];
-    const { labels: labelsOff, ...restOff } = off.handed[0];
+    const { security, labels: labelsOn, resources: resourcesOn, ...rest } = on.handed[0];
+    const { labels: labelsOff, resources: resourcesOff, ...restOff } = off.handed[0];
     expect(security).toBeDefined();
     expect(rest).toEqual(restOff);
+    expect(resourcesOff).toEqual(SPEC.resources);
+    expect(resourcesOn).toEqual({ ...SPEC.resources, pids: { limit: 4096 } });
     expect(labelsOn).toEqual({ ...(labelsOff as Record<string, string>), [HARDENED_LABEL]: "true" });
     const { HostConfig: hostOn, Labels: createdLabelsOn, ...createdOn } = on.created[0];
     const { HostConfig: hostOff, Labels: createdLabelsOff, ...createdOff } = off.created[0];
@@ -364,6 +451,175 @@ describe("a server's container on the panel's machine", () => {
   });
 });
 
+/**
+ * What Docker's inspect gives for a container Docker made from `made` (its
+ * create options), with the image's own labels merged in as Docker merges
+ * them: the container's own win.
+ */
+function inspectOf(made: { Labels?: Record<string, string>; HostConfig?: Record<string, unknown> }, imageLabels: Record<string, string> = {}) {
+  return {
+    State: { Running: true, ExitCode: 0, OOMKilled: false, Status: "running", StartedAt: "2026-12-14T10:00:00Z" },
+    Config: { Labels: { ...imageLabels, ...(made.Labels ?? {}) } },
+    HostConfig: made.HostConfig ?? {},
+  };
+}
+
+/** The create options of SPEC's container on a host whose setting is `hardening`. */
+async function madeWith(hardening: string | undefined) {
+  if (hardening === undefined) delete process.env.AETHERA_SERVER_HARDENING;
+  else process.env.AETHERA_SERVER_HARDENING = hardening;
+  const { host, created } = localHost("/data/run");
+  await host.containers.deploy(SERVER, SPEC);
+  delete process.env.AETHERA_SERVER_HARDENING;
+  return created[0];
+}
+
+// Docker merges an image's labels into its container's, so an image can carry
+// aethera.hardened as well. A host says a container is hardened only where its
+// own settings show it: those hardening gives it (#118 review I1).
+describe("the hardened label a host reports", () => {
+  async function reported(inspection: ReturnType<typeof inspectOf>, dockerLimitsPids = true) {
+    const { host, docker } = localHost("/data/run");
+    docker.getContainer.mockReturnValue({ inspect: async () => inspection });
+    docker.info.mockResolvedValue({ PidsLimit: dockerLimitsPids });
+    return (await host.containers.inspect(CID))!.labels;
+  }
+
+  /** A container made hardened on a Docker without the pids controller: Docker discarded its limit. */
+  async function madeWithoutPidsController() {
+    const made = await madeWith("true");
+    return { ...made, HostConfig: { ...made.HostConfig, PidsLimit: null } };
+  }
+
+  it("is there for a container made hardened, its other labels as they are", async () => {
+    const made = await madeWith("true");
+    const labels = await reported(inspectOf(made, { maintainer: "itzg" }));
+    expect(labels[HARDENED_LABEL]).toBe("true");
+    expect(labels).toEqual({ ...made.Labels, maintainer: "itzg" });
+  });
+
+  it("is not there when an image of a container made without hardening carries it", async () => {
+    const made = await madeWith(undefined);
+    expect(made.Labels).not.toHaveProperty(HARDENED_LABEL);
+    const labels = await reported(inspectOf(made, { [HARDENED_LABEL]: "true", maintainer: "itzg" }));
+    expect(labels).not.toHaveProperty(HARDENED_LABEL);
+    expect(labels).toEqual({ ...made.Labels, maintainer: "itzg" });
+  });
+
+  it.each([
+    ["without a pids limit (made before it had one)", { PidsLimit: undefined }],
+    ["with a pids limit of 0 (none)", { PidsLimit: 0 }],
+    ["with a pids limit of -1 (none)", { PidsLimit: -1 }],
+    ["with its capabilities not dropped", { CapDrop: undefined }],
+    ["with only some capabilities dropped", { CapDrop: ["NET_RAW"] }],
+    ["with a capability more than the server's", { CapAdd: [...SERVER_CAPABILITIES, "SYS_ADMIN"] }],
+    ["without no-new-privileges", { SecurityOpt: undefined }],
+    ["with no-new-privileges turned off", { SecurityOpt: ["no-new-privileges:false"] }],
+    ["privileged", { Privileged: true }],
+  ])("is not there for a container labeled hardened %s", async (_how, change) => {
+    const made = await madeWith("true");
+    const labels = await reported(inspectOf({ ...made, HostConfig: { ...made.HostConfig, ...change } }));
+    expect(labels).not.toHaveProperty(HARDENED_LABEL);
+  });
+
+  it("is there however Docker spells the settings back", async () => {
+    const made = await madeWith("true");
+    const spelled = {
+      ...made.HostConfig,
+      CapDrop: ["CAP_ALL"],
+      CapAdd: SERVER_CAPABILITIES.map((cap) => `CAP_${cap}`),
+      SecurityOpt: ["label=disable", "no-new-privileges:true"],
+      PidsLimit: 256,
+    };
+    expect((await reported(inspectOf({ ...made, HostConfig: spelled })))[HARDENED_LABEL]).toBe("true");
+  });
+
+  it("is told by the very settings a hardened container is made with", async () => {
+    const made = await madeWith("true");
+    for (const dockerLimitsPids of [true, false]) {
+      expect(showsHardening(made.HostConfig, dockerLimitsPids)).toBe(true);
+      expect(showsHardening((await madeWith(undefined)).HostConfig, dockerLimitsPids)).toBe(false);
+      expect(showsHardening(undefined, dockerLimitsPids)).toBe(false);
+    }
+  });
+
+  // A Docker without the pids controller discards the limit when it makes the
+  // container, and says only "PIDs limit discarded" (#118 review round 2, M1).
+  it.each([
+    [false, "there, as made hardened", "true"],
+    [true, "not there: made before it had a limit", undefined],
+  ])("is, for a container without a pids limit on a Docker whose info says PidsLimit: %s, %s", async (pids, _how, label) => {
+    const labels = await reported(inspectOf(await madeWithoutPidsController()), pids);
+    expect(labels[HARDENED_LABEL]).toBe(label);
+  });
+
+  it("is not there on a Docker without the pids controller for a container its other settings do not show hardened", async () => {
+    const made = await madeWithoutPidsController();
+    for (const change of [{ SecurityOpt: undefined }, { CapDrop: undefined }, { Privileged: true }]) {
+      expect(await reported(inspectOf({ ...made, HostConfig: { ...made.HostConfig, ...change } }), false)).not.toHaveProperty(
+        HARDENED_LABEL,
+      );
+    }
+    const unhardened = await madeWith(undefined);
+    expect(await reported(inspectOf(unhardened, { [HARDENED_LABEL]: "true" }), false)).not.toHaveProperty(HARDENED_LABEL);
+  });
+
+  it("asks Docker's info once per host, again after an ask that failed, and reads a failed one strictly", async () => {
+    const made = await madeWithoutPidsController();
+    const { host, docker } = localHost("/data/run");
+    docker.getContainer.mockReturnValue({ inspect: async () => inspectOf(made) });
+    docker.info.mockRejectedValueOnce(new Error("Docker does not answer"));
+    expect((await host.containers.inspect(CID))!.labels).not.toHaveProperty(HARDENED_LABEL);
+    docker.info.mockResolvedValue({ PidsLimit: false });
+    expect((await host.containers.inspect(CID))!.labels[HARDENED_LABEL]).toBe("true");
+    expect((await host.containers.inspect(CID))!.labels[HARDENED_LABEL]).toBe("true");
+    expect(docker.info).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not ask Docker's info for a container without the label", async () => {
+    const { host, docker } = localHost("/data/run");
+    docker.getContainer.mockReturnValue({ inspect: async () => inspectOf(SPEC_MADE_PLAIN) });
+    await host.containers.inspect(CID);
+    expect(docker.info).not.toHaveBeenCalled();
+  });
+});
+
+/** A container's create options without any label of hardening. */
+const SPEC_MADE_PLAIN = { Labels: { "aethera.type": "minecraft" }, HostConfig: {} };
+
+describe("a hardened container made on a Docker without the pids controller", () => {
+  let warn: { mock: { calls: unknown[][] }; mockRestore: () => void };
+  beforeEach(() => {
+    warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  });
+  afterEach(() => warn.mockRestore());
+
+  const discarded = () => warn.mock.calls.filter((call) => /PIDs limit discarded/.test(String(call[0])));
+
+  it("is made, and the limit Docker discarded is said in the log", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const { host, docker, orchestrator } = localHost("/data/run");
+    docker.info.mockResolvedValue({ PidsLimit: false });
+    await host.containers.deploy(SERVER, SPEC);
+    expect(orchestrator.deploy).toHaveBeenCalledTimes(1);
+    expect(discarded()).toHaveLength(1);
+    expect(String(discarded()[0][0])).toContain(`${SERVER.projectKey}/${SERVER.identifier}`);
+    expect(String(discarded()[0][0])).toContain("AETHERA_SERVER_PIDS_LIMIT");
+  });
+
+  it("is not said on a Docker with it, nor while hardening is off", async () => {
+    process.env.AETHERA_SERVER_HARDENING = "true";
+    const able = localHost("/data/run");
+    await able.host.containers.deploy(SERVER, SPEC);
+    delete process.env.AETHERA_SERVER_HARDENING;
+    const off = localHost("/data/run");
+    off.docker.info.mockResolvedValue({ PidsLimit: false });
+    await off.host.containers.deploy(SERVER, SPEC);
+    expect(discarded()).toEqual([]);
+    expect(off.docker.info).not.toHaveBeenCalled();
+  });
+});
+
 describe("a server's container on a node", () => {
   function setup(images?: Record<string, string[]>) {
     const local = localHost("/srv/aethera/data", images);
@@ -423,6 +679,32 @@ describe("a server's container on a node", () => {
     expect(created[0].Labels?.[HARDENED_LABEL]).toBe("true");
   });
 
+  it("is reported hardened without a pids limit when the runner's Docker cannot set one", async () => {
+    const made = await madeWith("true");
+    const { host, docker } = setup();
+    docker.info.mockResolvedValue({ PidsLimit: false });
+    docker.getContainer.mockReturnValue({
+      inspect: async () => inspectOf({ ...made, HostConfig: { ...made.HostConfig, PidsLimit: null } }),
+    });
+    const answer = (await (await handler(host)).handle(order("containers.inspect", { containerId: CID }))) as {
+      result: { labels: Record<string, string> };
+    };
+    expect(answer.result.labels[HARDENED_LABEL]).toBe("true");
+  });
+
+  it("is reported hardened to the panel only when it is, not by its image's label", async () => {
+    const made = await madeWith(undefined);
+    const { host, docker } = setup();
+    docker.getContainer.mockReturnValue({ inspect: async () => inspectOf(made, { [HARDENED_LABEL]: "true" }) });
+    const answer = (await (await handler(host)).handle(order("containers.inspect", { containerId: CID }))) as {
+      ok: boolean;
+      result: { labels: Record<string, string> };
+    };
+    expect(answer.ok).toBe(true);
+    expect(answer.result.labels["aethera.type"]).toBe("minecraft");
+    expect(answer.result.labels).not.toHaveProperty(HARDENED_LABEL);
+  });
+
   it("is refused hardened with ENABLE_AUTOPAUSE, with the text the panel knows it by", async () => {
     process.env.AETHERA_SERVER_HARDENING = "true";
     const { host, orchestrator } = setup();
@@ -448,6 +730,7 @@ describe("a server's container on a node", () => {
   it.each([
     ["settings of its own", { security: { capAdd: ["SYS_ADMIN"] } }],
     ["a profile of its own", { securityProfile: "permissive" }],
+    ["a pids limit of its own", { resources: { ...SPEC.resources, pids: { limit: 1_000_000 } } }],
   ])("cannot ask for %s, with the setting on or off", async (_what, extra) => {
     for (const value of [undefined, "true"]) {
       if (value === undefined) delete process.env.AETHERA_SERVER_HARDENING;

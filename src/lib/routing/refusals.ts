@@ -15,10 +15,17 @@ export const CREATE_ROUTING_CODES: ReadonlySet<string> = new Set([
   "ROUTING_NEEDS_UPDATE",
 ]);
 
-/** A create's refusal as the server action passes it on: its code, and the limit or the time its words name. */
+/**
+ * A create's refusal as the server action passes it on: its code, and the
+ * limit or the time its words name; with the quota, how many of the project's
+ * names are held for it (none: its words offer no way out through one), and
+ * whether a name given up is held at all (not: giving one up frees a place).
+ */
 export interface CreateRefusal {
   refusal: string;
   limit?: number;
+  held?: number;
+  holds?: boolean;
   until?: string;
 }
 
@@ -28,7 +35,7 @@ export function createRefusalOf(err: unknown): CreateRefusal | null {
   if (typeof code !== "string" || !CREATE_ROUTING_CODES.has(code)) return null;
   return {
     refusal: code,
-    ...(err instanceof RouteQuotaError ? { limit: err.limit } : {}),
+    ...(err instanceof RouteQuotaError ? { limit: err.limit, held: err.held, holds: err.holds } : {}),
     ...(err instanceof RouteNameHeldError ? { until: err.until.toISOString() } : {}),
   };
 }

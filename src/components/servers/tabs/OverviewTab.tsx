@@ -213,6 +213,9 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
   const [cancellingPlan, setCancellingPlan] = useState(false);
 
   const isTransitional = liveStatus === "starting" || liveStatus === "stopping";
+  // Its host hardens and its env turns autopause on: the panel refuses every
+  // start and restart (409), so none is offered until the key is removed.
+  const startRefused = !!live.autopauseRefused;
 
   /**
    * Asks the panel to do something with the server. `versionAction` answers
@@ -220,6 +223,11 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
    * version, or keep the one the server runs.
    */
   async function request(action: ActionPath, versionAction?: VersionAction) {
+    // A start the panel refuses is not shown as one (a dialog may have been open when the refusal came).
+    if (startRefused && action !== "soft-stop" && action !== "stop") {
+      toast.error(t("servers.overview.autopauseHardened"));
+      return;
+    }
     // Show the new state at once; the page's status poller confirms it once
     // the panel has answered this request (never before).
     const answered = live.begin(ACTIONS[action].transitional);
@@ -382,7 +390,9 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
       ? t(`servers.status.${liveStatus}`)
       : !isStopped
         ? t("servers.overview.alreadyRunning")
-        : null;
+        : startRefused
+          ? t("servers.overview.autopauseHeldBack")
+          : null;
   const runningReason = unreachable
     ? t("servers.hosts.noAction")
     : isTransitional
@@ -390,6 +400,8 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
       : !isRunning
         ? t("servers.overview.mustBeRunning")
         : null;
+  // A restart starts the server again: held back as a start is.
+  const restartReason = runningReason ?? (startRefused ? t("servers.overview.autopauseHeldBack") : null);
 
   // Wrap a disabled button so the reason is explained on hover/focus.
   const withReason = (node: React.ReactNode, reason: string | null) =>
@@ -422,7 +434,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
                 size="sm"
                 variant="brand"
                 onClick={() => void request("start")}
-                disabled={unreachable || isTransitional || !isStopped}
+                disabled={unreachable || isTransitional || !isStopped || startRefused}
               >
                 {spinnerOrIcon(Play, "start")}
                 {t("servers.overview.start")}
@@ -450,7 +462,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
                   variant="outline"
                   className="rounded-r-none"
                   onClick={() => setAsking("restart")}
-                  disabled={unreachable || isTransitional || !isRunning}
+                  disabled={unreachable || isTransitional || !isRunning || startRefused}
                 >
                   {spinnerOrIcon(RotateCcw, "restart", "recreate")}
                   {t("servers.overview.restart")}
@@ -462,7 +474,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
                       variant="outline"
                       className="-ml-px rounded-l-none px-2"
                       aria-label={t("servers.schedule.more")}
-                      disabled={unreachable || isTransitional || !isRunning}
+                      disabled={unreachable || isTransitional || !isRunning || startRefused}
                     >
                       <ChevronDown className="h-4 w-4" aria-hidden />
                     </Button>
@@ -484,7 +496,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
                   </DropdownMenuContent>
                 </DropdownMenu>
               </span>,
-              runningReason,
+              restartReason,
             )}
           </div>
         </div>
@@ -570,7 +582,8 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
         >
           <TriangleAlert className="h-4 w-4 shrink-0 text-warning" />
           <p className="min-w-0 flex-1 text-warning">{t("servers.overview.envOutdated")}</p>
-          {isRunning && (
+          {/* None that would be refused: autopause on a host that hardens. */}
+          {isRunning && !startRefused && (
             <Button size="sm" variant="outline" onClick={() => setAsking("restart")} disabled={busy}>
               {t("servers.overview.restartNow")}
             </Button>
@@ -587,7 +600,7 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
           <ShieldAlert className="h-4 w-4 shrink-0 text-warning" />
           <p className="min-w-0 flex-1 text-warning">{t("servers.overview.hardeningPending")}</p>
           {/* One restart offered (the banner above has it); none that would be refused. */}
-          {isRunning && !live.envOutdated && !live.autopauseRefused && (
+          {isRunning && !live.envOutdated && !startRefused && (
             <Button size="sm" variant="outline" onClick={() => setAsking("restart")} disabled={busy}>
               {t("servers.overview.restartNow")}
             </Button>
@@ -603,8 +616,8 @@ export function OverviewTab({ server, live, canUseConsole = false }: OverviewTab
         >
           <RotateCcw className="h-4 w-4 shrink-0 text-warning" />
           <p className="min-w-0 flex-1 text-warning">{t("servers.overview.restartPending")}</p>
-          {/* The same restart is offered once: by the banner above, when it shows one. */}
-          {!((live.envOutdated || (live.hardeningPending && !live.autopauseRefused)) && isRunning) && (
+          {/* The same restart is offered once: by the banner above, when it shows one; none that would be refused. */}
+          {!startRefused && !((live.envOutdated || live.hardeningPending) && isRunning) && (
             <Button
               size="sm"
               variant="outline"

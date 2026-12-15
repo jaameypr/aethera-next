@@ -331,6 +331,7 @@ export const de = {
         thisMachine: "Diese Maschine",
         deletedProject: "Ein gelöschtes Projekt",
         release: "Freigeben",
+        releaseName: "{name} freigeben",
         released: "{name} freigegeben",
         releaseFailed: "Der Name konnte nicht freigegeben werden.",
       },
@@ -405,6 +406,8 @@ export const de = {
         onTitle: "Die Container seiner Server bekommen no-new-privileges und nur die Capabilities, die das Image braucht (AETHERA_SERVER_HARDENING).",
         offTitle: "Die Container seiner Server werden gemacht, wie Docker es standardmäßig tut (AETHERA_SERVER_HARDENING aus oder nicht gesetzt).",
         unknownTitle: "Sein Runner sagt nicht, ob er die Container seiner Server härtet: Aktualisiere ihn.",
+        notYet: "Härtung noch nicht bekannt",
+        notYetTitle: "Sein Runner hat noch nicht gesagt, ob er die Container seiner Server härtet. Er sagt es, sobald er dem Panel antwortet.",
       },
       memory: "Arbeitsspeicher",
       disk: "Speicher",
@@ -1123,6 +1126,12 @@ export const de = {
           "Ein Projekt darf auf diesem Host höchstens {limit} Namen haben, und dieses Projekt hat die Grenze erreicht. Namen, die es kürzlich freigegeben hat, bleiben ihm reserviert und zählen mit: Nimm einen davon zurück, warte, bis eine Reservierung endet, oder bitte einen Admin, eine freizugeben.",
         ROUTE_QUOTA_RENAME:
           "Dieses Projekt hat auf diesem Host schon {limit} Namen, mehr darf ein Projekt nicht haben. Nach dem Umbenennen bleibt der alte Name eine Weile für das Projekt reserviert, und reservierte Namen zählen mit, also hätte es einen mehr. Nimm einen seiner reservierten Namen zurück, warte, bis eine Reservierung endet, oder bitte einen Admin, eine freizugeben.",
+        ROUTE_QUOTA_NONE_HELD:
+          "Ein Projekt darf auf diesem Host höchstens {limit} Namen haben, und dieses Projekt hat die Grenze erreicht. Bitte einen Admin, die Grenze zu erhöhen oder, sobald das Projekt einen Namen aufgegeben hat, dessen Reservierung aufzuheben: Ein aufgegebener Name bleibt für das Projekt reserviert und zählt mit, bis seine Reservierung endet.",
+        ROUTE_QUOTA_NO_HOLDS:
+          "Ein Projekt darf auf diesem Host höchstens {limit} Namen haben, und dieses Projekt hat die Grenze erreicht. Bitte einen Admin, die Grenze zu erhöhen, oder gib einen seiner Namen auf (stelle einen Server auf einen eigenen Port um oder lösche ihn): Sein Platz ist sofort frei.",
+        ROUTE_QUOTA_RENAME_NONE_HELD:
+          "Dieses Projekt hat auf diesem Host schon {limit} Namen, mehr darf ein Projekt nicht haben. Nach dem Umbenennen bleibt der alte Name eine Weile für das Projekt reserviert, und reservierte Namen zählen mit, also hätte es einen mehr. Bitte einen Admin, die Grenze zu erhöhen oder, sobald das Projekt einen anderen Namen aufgegeben hat, dessen Reservierung aufzuheben: Ein aufgegebener Name bleibt für das Projekt reserviert und zählt mit, bis seine Reservierung endet.",
         ROUTE_NAME_HELD: "Ein anderes Projekt hat diesen Namen kürzlich freigegeben. Er bleibt bis {until} für das andere Projekt reserviert.",
         ROUTE_CONTAINER_NAME: "Der Projektschlüssel und der Bezeichner dieses Servers sind zu lang, um über einen Namen erreicht zu werden.",
         SERVER_RUNNING: "Stoppe den Server zuerst: Er lässt sich nur umstellen, solange er gestoppt ist.",
@@ -1424,6 +1433,7 @@ export const de = {
       fieldImage: "Image",
       alreadyRunning: "Server läuft bereits",
       mustBeRunning: "Server muss laufen",
+      autopauseHeldBack: "Entferne zuerst ENABLE_AUTOPAUSE: Auf seinem Host ist die Server-Härtung an.",
       streaming: "Streaming…",
       reconnecting: "Verbindung wird wiederhergestellt…",
       ramUsed: "{mb} MB verwendet",
@@ -1730,6 +1740,8 @@ export const de = {
       notCompleted: "Das Backup wurde nicht abgeschlossen, sein Archiv kann unvollständig sein: Es wird nicht wiederhergestellt",
       restoreNoRoom:
         "Auf der Festplatte des Servers ist nicht genug Platz frei, um dieses Backup wiederherzustellen. Es wurde nichts wiederhergestellt. Mach etwas Platz frei und versuch es noch einmal.",
+      restoreNoRoomCow:
+        "Auf der Festplatte des Servers ist nicht genug Platz frei, um dieses Backup über die vorhandenen Dateien wiederherzustellen: Das Dateisystem (Copy-on-Write, etwa btrfs oder XFS) kann den Platz, den die Dateien belegen, behalten, während sie überschrieben werden. Es wurde nichts wiederhergestellt. Lösch zuerst die Dateien, die das Backup ersetzt (bei einer Welt ihren Ordner), oder mach Platz frei, und versuch es noch einmal.",
     },
     files: {
       loading: "Lade Dateien…",
@@ -2041,6 +2053,7 @@ export const de = {
       worldUploadRestoreFailed: "Die Welt konnte nicht eingesetzt werden",
       worldRestoreClearHint: "Der Welt-Ordner des Servers muss vor einem neuen Upload eventuell geleert werden.",
       worldTryAgain: "Noch einmal versuchen",
+      worldDiscard: "Verwerfen",
       createFailed: "Fehler beim Erstellen",
       autoStartLabel: "Server sofort starten",
       next: "Weiter",
@@ -2499,5 +2512,14 @@ export const de = {
     proxyTimeout: "Das Panel hat nicht rechtzeitig geantwortet (504). Versuche es später erneut.",
     importLimit:
       "Dieser Import würde dein Import-Limit überschreiten. Lösche importierte Backups, die du nicht mehr brauchst, oder bitte einen Admin um ein höheres Limit.",
+    handOverUnknown:
+      "Das Panel wurde neu gestartet, gerade als die Datei abgelegt wurde, und der Upload ist weg. Schau in den Dateien des Servers nach, ob sie da ist; lade sie sonst noch einmal hoch.",
+    dropped: "Der Upload hat aufgehört, als du die Seite verlassen hast. Starte ihn noch einmal.",
+  },
+  jobFollow: {
+    signedOut: "Du wurdest abgemeldet, daher konnte der Fortschritt nicht weiter verfolgt werden. Melde dich wieder an, um zu sehen, wie es ausging.",
+    forbidden: "Du darfst diesen Fortschritt nicht mehr sehen.",
+    notFound: "Den Fortschritt gibt es nicht mehr.",
+    lost: "Der Fortschritt konnte nicht verfolgt werden.",
   },
 } satisfies TranslationDict;

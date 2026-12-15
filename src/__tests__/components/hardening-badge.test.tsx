@@ -7,7 +7,8 @@ import { AdminDashboardClient } from "@/components/admin/admin-dashboard";
 // Whether a host makes its servers' containers hardened
 // (AETHERA_SERVER_HARDENING), as the admin sees it: each node on Admin →
 // Nodes by what its runner said last (unknown when its runner is too old to
-// say), and the panel's own machine there and on Admin → System.
+// say, or has not answered yet), and the panel's own machine there and on
+// Admin → System.
 
 vi.mock("@/context/locale-context", async () => {
   const i18n = await vi.importActual<typeof import("@/lib/i18n/index")>("@/lib/i18n/index");
@@ -29,7 +30,8 @@ const LOCAL = {
   capacity: null,
   serverCount: 0,
 };
-function node(id: string, name: string, serverHardening: boolean | null) {
+type Support = "current" | "update" | "too-old" | "too-new" | null;
+function node(id: string, name: string, serverHardening: boolean | null, runnerSupport: Support = "current") {
   return {
     id,
     name,
@@ -44,6 +46,7 @@ function node(id: string, name: string, serverHardening: boolean | null) {
     enrolledAt: new Date().toISOString(),
     createdAt: new Date().toISOString(),
     serverHardening,
+    runnerSupport,
   };
 }
 
@@ -57,7 +60,7 @@ describe("Admin → Nodes", () => {
         initialNodes={[
           node("65f0000000000000000000a1", "aachen", true),
           node("65f0000000000000000000a2", "bonn", false),
-          node("65f0000000000000000000a3", "celle", null),
+          node("65f0000000000000000000a3", "celle", null, "update"),
         ]}
         setup={{ ready: true }}
       />,
@@ -67,6 +70,26 @@ describe("Admin → Nodes", () => {
     expect(within(rows[1]).getByText("Hardened")).toBeTruthy();
     expect(within(rows[2]).getByText("Not hardened")).toBeTruthy();
     expect(within(rows[3]).getByText("Hardening unknown (runner needs an update)")).toBeTruthy();
+  });
+
+  it.each([
+    ["update", "Hardening unknown (runner needs an update)"],
+    ["too-old", "Hardening unknown (runner needs an update)"],
+    // A runner that can say it, but has not answered yet; or one the panel has not heard since it started.
+    ["current", "Hardening not known yet"],
+    [null, "Hardening not known yet"],
+    ["too-new", "Hardening not known yet"],
+  ] as [Support, string][])("says of a node whose runner did not say, with its runner %s: %s", (support, text) => {
+    render(
+      <NodesPanel
+        initialLocal={{ ...LOCAL, serverHardening: true }}
+        initialNodes={[node("65f0000000000000000000a3", "celle", null, support)]}
+        setup={{ ready: true }}
+      />,
+    );
+    const row = screen.getAllByTestId("node-row")[1];
+    expect(within(row).getByText(text)).toBeTruthy();
+    if (text === "Hardening not known yet") expect(within(row).queryByText(/needs an update/)).toBeNull();
   });
 
   it("says the panel's own machine does not harden when it does not", () => {

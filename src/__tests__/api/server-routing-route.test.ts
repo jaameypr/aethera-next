@@ -103,7 +103,14 @@ describe("PUT /api/servers/[id]/routing", () => {
     mockSetServerRouting.mockRejectedValueOnce(new RouteQuotaError(20));
     const quota = await put(serverId, owner, { mode: "routed", name: "x" });
     expect(quota.status).toBe(409);
-    expect(await quota.json()).toMatchObject({ code: "ROUTE_QUOTA", limit: 20 });
+    expect(await quota.json()).toMatchObject({ code: "ROUTE_QUOTA", limit: 20, held: 0, holds: true });
+    // With a hold time of 0 no name is held at all (#116 review round 2, M2).
+    mockSetServerRouting.mockRejectedValueOnce(new RouteQuotaError(20, 0, false, false));
+    expect(await (await put(serverId, owner, { mode: "routed", name: "x" })).json()).toMatchObject({
+      code: "ROUTE_QUOTA",
+      held: 0,
+      holds: false,
+    });
     // A rename at the quota says so, with how many held names count (#94 B-M1).
     mockSetServerRouting.mockRejectedValueOnce(new RouteQuotaError(20, 3, true));
     expect(await (await put(serverId, owner, { mode: "routed", name: "x" })).json()).toMatchObject({

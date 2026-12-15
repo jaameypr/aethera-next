@@ -328,6 +328,7 @@ export const en = {
         thisMachine: "This machine",
         deletedProject: "A deleted project",
         release: "Release",
+        releaseName: "Release {name}",
         released: "{name} released",
         releaseFailed: "Could not release the name.",
       },
@@ -402,6 +403,8 @@ export const en = {
         onTitle: "Its servers' containers are made with no-new-privileges and only the capabilities the image needs (AETHERA_SERVER_HARDENING).",
         offTitle: "Its servers' containers are made as Docker does by default (AETHERA_SERVER_HARDENING off or unset).",
         unknownTitle: "Its runner does not say whether it hardens its servers' containers: update it.",
+        notYet: "Hardening not known yet",
+        notYetTitle: "Its runner has not said yet whether it hardens its servers' containers. It says so once it answers the panel.",
       },
       memory: "Memory",
       disk: "Disk",
@@ -1114,6 +1117,12 @@ export const en = {
           "A project may have at most {limit} names on this host, and this project has reached that. Names it gave up lately stay held for it and count too: take one of them back, wait until a hold ends, or ask an admin to release one.",
         ROUTE_QUOTA_RENAME:
           "This project already has {limit} names on this host, the most one project may have. A rename keeps the old name held for the project for a while, and held names count too, so it would have one more. Take back one of its held names, wait until a hold ends, or ask an admin to release one.",
+        ROUTE_QUOTA_NONE_HELD:
+          "A project may have at most {limit} names on this host, and this project has reached that. Ask an admin to raise the limit, or, once the project has given up a name, to release its hold: a name given up stays held for the project and counts until its hold ends.",
+        ROUTE_QUOTA_NO_HOLDS:
+          "A project may have at most {limit} names on this host, and this project has reached that. Ask an admin to raise the limit, or give up one of its names (switch a server to its own port, or delete it): its place is free at once.",
+        ROUTE_QUOTA_RENAME_NONE_HELD:
+          "This project already has {limit} names on this host, the most one project may have. A rename keeps the old name held for the project for a while, and held names count too, so it would have one more. Ask an admin to raise the limit, or, once the project has given up another name, to release its hold: a name given up stays held for the project and counts until its hold ends.",
         ROUTE_NAME_HELD: "Another project gave this name up lately. It is held for that project until {until}.",
         ROUTE_CONTAINER_NAME: "This server's project key and identifier are too long to be reached by name.",
         SERVER_RUNNING: "Stop the server first: it can only be switched while it is stopped.",
@@ -1415,6 +1424,7 @@ export const en = {
       fieldImage: "Image",
       alreadyRunning: "Server is already running",
       mustBeRunning: "Server must be running",
+      autopauseHeldBack: "Remove ENABLE_AUTOPAUSE first: server hardening is on for its host.",
       streaming: "Streaming…",
       reconnecting: "Reconnecting…",
       ramUsed: "{mb} MB used",
@@ -1720,6 +1730,8 @@ export const en = {
       notCompleted: "The backup was not completed, so its archive may be partial: it is not restored",
       restoreNoRoom:
         "There is not enough free space on the server's disk to restore this backup. Nothing was restored. Free up some space and try again.",
+      restoreNoRoomCow:
+        "There is not enough free space on the server's disk to restore this backup over the files that are there: its file system (copy-on-write, such as btrfs or XFS) may keep what they take while they are written over. Nothing was restored. Delete the files the backup replaces first (for a world, its folder), or free up some space, and try again.",
     },
     files: {
       loading: "Loading files…",
@@ -2031,6 +2043,7 @@ export const en = {
       worldUploadRestoreFailed: "The world could not be put in place",
       worldRestoreClearHint: "The server's world folder may need clearing before another upload.",
       worldTryAgain: "Try again",
+      worldDiscard: "Discard",
       createFailed: "Failed to create server",
       autoStartLabel: "Start server immediately",
       next: "Next",
@@ -2485,6 +2498,15 @@ export const en = {
     proxyTimeout: "The panel did not answer in time (504). Try again later.",
     importLimit:
       "This import would take you past your import limit. Delete imported backups you no longer need, or ask an admin for a higher limit.",
+    handOverUnknown:
+      "The panel restarted just as the file was put in place, and the upload is gone. Look in the server's files whether it is there; upload it again if it is not.",
+    dropped: "The upload stopped when you left the page. Start it again.",
+  },
+  jobFollow: {
+    signedOut: "You were signed out, so the progress could not be followed. Sign in again to see how it went.",
+    forbidden: "You may no longer see this progress.",
+    notFound: "The progress is no longer there.",
+    lost: "The progress could not be followed.",
   },
 } as const;
 

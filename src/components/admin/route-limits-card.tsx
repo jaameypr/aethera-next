@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useLocale } from "@/context/locale-context";
+import { untilText } from "@/components/servers/routing-errors";
 
 /** The limits as /api/admin/routing/limits gives them. */
 interface RouteLimitsView {
@@ -24,12 +25,6 @@ interface RouteHoldView {
   name: string;
   projectKey: string | null;
   until: string;
-}
-
-/** A time in the user's time zone, to the minute. */
-function timeText(iso: string): string {
-  const at = new Date(iso);
-  return Number.isNaN(at.getTime()) ? iso : new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(at);
 }
 
 /**
@@ -103,7 +98,7 @@ function HeldNames() {
                   <td className="py-1 font-mono">{hold.name}</td>
                   <td className="py-1">{hold.host === "local" ? t("admin.routing.limits.thisMachine") : (hold.hostName ?? hold.host)}</td>
                   <td className="py-1">{hold.projectKey ?? t("admin.routing.limits.deletedProject")}</td>
-                  <td className="py-1">{timeText(hold.until)}</td>
+                  <td className="py-1">{untilText(hold.until)}</td>
                   <td className="py-1 text-right">
                     <Button
                       type="button"
@@ -111,7 +106,7 @@ function HeldNames() {
                       variant="outline"
                       disabled={busy !== null}
                       onClick={() => void release(hold)}
-                      aria-label={`${t("admin.routing.limits.release")} ${hold.name}`}
+                      aria-label={t("admin.routing.limits.releaseName", { name: hold.name })}
                     >
                       {busy === key && <Loader2 className="mr-1 h-3 w-3 animate-spin" />}
                       {t("admin.routing.limits.release")}

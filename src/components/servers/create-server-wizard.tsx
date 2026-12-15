@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { AnimatePresence, motion } from "framer-motion";
 import { z } from "zod";
 import { toast } from "sonner";
-import { restoreInToast } from "@/components/backups/follow-job";
+import { followEndTexts, restoreInToast } from "@/components/backups/follow-job";
 import { uploadWorldInToast, worldUploadText } from "@/components/servers/world-upload";
 import {
   ChevronLeft,
@@ -1426,6 +1426,8 @@ export function CreateServerWizard({
             archiveChanged: t("servers.backups.archiveChanged"),
             notCompleted: t("servers.backups.notCompleted"),
             noRoom: t("servers.backups.restoreNoRoom"),
+            noRoomCow: t("servers.backups.restoreNoRoomCow"),
+            followEnded: followEndTexts(t),
           });
         }
 
@@ -1444,6 +1446,8 @@ export function CreateServerWizard({
             archiveChanged: t("servers.backups.archiveChanged"),
             notCompleted: t("servers.backups.notCompleted"),
             noRoom: t("servers.backups.restoreNoRoom"),
+            noRoomCow: t("servers.backups.restoreNoRoomCow"),
+            followEnded: followEndTexts(t),
           });
         }
 
