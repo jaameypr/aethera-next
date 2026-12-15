@@ -161,6 +161,14 @@ describe("a network is deleted", () => {
     expect((await callRoute(networkRoute.GET, { method: "GET", user: f.users.admin, params: { key: f.key } })).status).toBe(404);
   });
 
+  it("with its revoked nodes that were in its cluster", async () => {
+    const ids = [await revokedNode("n1"), await revokedNode("n2")];
+    await NodeModel.updateOne({ _id: ids[0] }, { $set: { cluster: { state: "member", address: "10.71.5.1", outdated: false } } });
+    await NodeModel.updateOne({ _id: ids[1] }, { $set: { cluster: { state: "leaving", address: "10.71.5.2", outdated: true } } });
+    expect((await del(f.users.owner, { confirm: NAME })).status).toBe(200);
+    for (const id of ids) expect(await stateOf(id)).toBe("removed");
+  });
+
   it("not when it was renamed, or given away, in the same moment", async () => {
     const owned = await access.resolveNetworkAccess(f.key, f.users.owner);
     const real = NetworkModel.deleteOne.bind(NetworkModel);

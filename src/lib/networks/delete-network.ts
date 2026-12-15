@@ -109,10 +109,14 @@ export async function deleteNetwork(access: NetworkAccess, actorId: string, conf
   await removeRecordsOfGoneNetworks().catch((err) => console.warn("[networks] The records of a deleted network are left:", err));
 }
 
-/** Takes what nodes the network still had off the list. One somebody was adding in the same moment loses its key with its network. */
+/**
+ * Takes what nodes the network still had off the list, also those that were
+ * in its cluster: no node is left that has them as a peer. One somebody was
+ * adding in the same moment loses its key with its network.
+ */
 async function removeNodesOf(networkId: string, actorId: string): Promise<void> {
   for (const node of await nodesOf(networkId, ["active", "pending", "revoked"])) {
-    await removeNode(node._id.toString(), actorId, { leaveData: true }).catch((err) =>
+    await removeNode(node._id.toString(), actorId, { leaveData: true, leftCluster: true }).catch((err) =>
       console.warn(`[networks] Node "${node.name}" of a deleted network could not be taken off the list:`, err),
     );
   }

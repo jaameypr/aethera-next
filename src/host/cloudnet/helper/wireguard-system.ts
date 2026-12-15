@@ -24,10 +24,10 @@ const CLOUDNET_UNIT = "cloudnet.service";
 /** WireGuard's own, over a path of 1500. */
 const MTU = "1420";
 /** The route that catches the range while the interface is gone: the last choice there is. */
-const FALLBACK_METRIC = "4294967294";
+export const FALLBACK_METRIC = "4294967294";
 /** Marks the rules of a peer's endpoint, and of its address in the cluster (`ufw status` shows it). */
-const ENDPOINT_COMMENT = "aethera-wireguard";
-const PEER_COMMENT = "aethera-cluster";
+export const ENDPOINT_COMMENT = "aethera-wireguard";
+export const PEER_COMMENT = "aethera-cluster";
 /** Ports in one rule: the kernel's multiport match takes 15, and counts a range as two. */
 export const RULE_PORTS_MAX = 15;
 

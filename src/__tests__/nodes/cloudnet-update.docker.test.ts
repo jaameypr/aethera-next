@@ -74,6 +74,7 @@ const PUT_THERE = [
   "/etc/systemd/system/aethera-cloudnet-helper.socket",
   "/etc/systemd/system/aethera-cloudnet-helper@.service",
   "/etc/systemd/system/aethera-cloudnet-update.service",
+  "/etc/systemd/system/aethera-wireguard.service",
   "/etc/systemd/system/cloudnet.service.d",
   "/usr/local/bin/aethera-runner",
   "/usr/local/bin/aethera-runner.old",
@@ -221,6 +222,8 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
       expect(exec(m.name, "getent passwd aethera-runner cloudnet; getent group aethera-runner cloudnet").out.trim()).toBe("");
       expect(exec(m.name, "systemctl list-units --all --no-legend 'aethera-*' 'cloudnet*'; systemctl list-unit-files --no-legend 'aethera-*' 'cloudnet*'").out.trim()).toBe("");
       expect(exec(m.name, "pgrep -fa 'aethera-runner|cloudnet' | grep -v pgrep").out.trim()).toBe("");
+      expect(exec(m.name, "ip link show dev aethera0").status).not.toBe(0);
+      expect(ok(exec(m.name, "ip -4 route show"), "the routes")).not.toMatch(/^unreachable /m);
       expect(ok(exec(m.name, "ufw status"), "ufw status")).toContain("Status: inactive");
       expect(ok(exec(m.name, "LC_ALL=C ufw show added"), "ufw show added")).not.toMatch(/aethera-/);
       // SSH answers, whatever ufw does.
@@ -358,6 +361,11 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
 
     it("7: the uninstall without the panel leaves nothing but the data, root's alone", async () => {
       await cloudnet.openNodePort(nodeId, { port: 25570, proto: "tcp" }, admin);
+      // As in a cluster, with a peer that is nowhere: its interface, route, key and rules are there.
+      const peer = { publicKey: Buffer.alloc(32, 7).toString("base64"), host: "198.51.100.7", port: 51820, address: "10.71.5.2" };
+      await cloudnet.setNodeWireguard(nodeId, { address: "10.71.5.1", range: "10.71.5.0/24", peers: [peer] });
+      ok(exec(m.name, "ip link show dev aethera0"), "the interface");
+      expect(ok(exec(m.name, "ip -4 route show"), "the routes")).toMatch(/^unreachable 10\.71\.5\.0\/24 .*metric 4294967294/m);
       await nodes.revokeNode(nodeId, admin);
       ok(exec(m.name, "useradd -m somebody"), "another user");
       // With its own copy of the script: the panel is not asked, and CloudNet is dead.

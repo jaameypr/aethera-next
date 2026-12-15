@@ -19,6 +19,7 @@ import os from "node:os";
 import path from "node:path";
 import { crc32 } from "node:zlib";
 import { parseCloudnetConfig } from "@/host/cloudnet/config";
+import { ENDPOINT_COMMENT, FALLBACK_METRIC, PEER_COMMENT, WIREGUARD_INTERFACE } from "@/host/cloudnet/helper/wireguard-system";
 import { MANIFEST_NAME, SIGNATURE_NAME, cloudnetAsset, manifestText } from "@/host/protocol/release";
 import { ADOPTIUM_FINGERPRINT, ADOPTIUM_KEY, CLOUDNET_FILES } from "@/lib/nodes/cloudnet-pins";
 import { installScript, type CloudnetInstall } from "@/lib/nodes/install-script";
@@ -555,6 +556,21 @@ const STUBS: Record<string, string[]> = {
     'case "$2" in cloudnet) home=$STUB_DIR/root/opt/cloudnet ;; *) home=$STUB_DIR/root/var/lib/aethera-runner ;; esac',
     'echo "$2:x:${STUB_USER_UID:-998}:${STUB_USER_UID:-998}::$home:/usr/sbin/nologin"',
   ],
+  // ip: the interface of $STUB_DIR/ip/link and the routes of $STUB_DIR/ip/routes,
+  // none when a test made none. STUB_IP_FAIL: it deletes nothing.
+  ip: [
+    'r="$STUB_DIR/ip/routes"; l="$STUB_DIR/ip/link"',
+    'case "$*" in *delete*) [ -z "${STUB_IP_FAIL:-}" ] || { echo "RTNETLINK answers: Operation not permitted" >&2; exit 2; } ;; esac',
+    'case "$*" in',
+    '  "link show dev "*) [ "$(cat "$l" 2>/dev/null)" = "$4" ] || { echo "Device \\"$4\\" does not exist." >&2; exit 1; } ;;',
+    '  "link delete dev "*) [ "$(cat "$l" 2>/dev/null)" = "$4" ] || exit 1; rm "$l" ;;',
+    '  "-4 route show") cat "$r" 2>/dev/null || true ;;',
+    '  "route delete unreachable "*)',
+    '    grep -qx "unreachable $4 $5 $6 *" "$r" || exit 2',
+    '    { grep -vx "unreachable $4 $5 $6 *" "$r" || true; } > "$r.new"; mv "$r.new" "$r" ;;',
+    "  *) exit 1 ;;",
+    "esac",
+  ],
   groupdel: ["true"],
   // The user is the last argument. STUB_PIPE: the pipe the install writes
   // to breaks then, as when what reads it is gone with the session.
@@ -710,6 +726,13 @@ describe("the CloudNet part's values", () => {
   it("keeps the script on the node where the panel says it is", () => {
     expect(CLOUDNET_FUNCTIONS).toContain("\nCN_SCRIPT=$LIB_DIR/cloudnet-node.sh\n");
     expect(CLOUDNET_UNINSTALL_ON_NODE).toBe("sudo sh /usr/local/lib/aethera/cloudnet-node.sh --role cloudnet --uninstall");
+  });
+
+  it("takes away the cluster's interface and route by the names the helper gives them", () => {
+    expect(CLOUDNET_FUNCTIONS).toContain(`\nCN_INTERFACE=${WIREGUARD_INTERFACE}\nCN_ROUTE_METRIC=${FALLBACK_METRIC}\n`);
+    // Next to the panel, where only the node's own rules go: those of its cluster are named too.
+    expect([ENDPOINT_COMMENT, PEER_COMMENT]).toEqual(["aethera-wireguard", "aethera-cluster"]);
+    expect(CLOUDNET_FUNCTIONS).toContain("comment 'aethera-\\(cloudnet\\|wireguard\\|cluster\\)'");
   });
 
   it("names each of its system paths once, in its constant, and no other but the units' and the ones no run touches", () => {
@@ -2175,7 +2198,27 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       "aethera-cloudnet-files@.service",
       "aethera-cloudnet-update.service",
       "cloudnet.service",
+      "aethera-wireguard.service",
     ];
+    /** The node is in a cluster: its key and peers, its interface, the route for the range, and the rules for two peers. */
+    const RANGE = "10.71.5.0/24";
+    const PEER_RULES =
+      "ufw allow from 203.0.113.7 to any port 51820 proto udp comment 'aethera-wireguard'\n" +
+      "ufw allow in on aethera0 from 10.71.5.2 to 10.71.5.1 port 1410,44950:45049 proto tcp comment 'aethera-cluster'\n";
+    const OWN_ROUTES = "default via 192.0.2.1 dev eth0 \nunreachable 10.9.0.0/24 metric 50 \nunreachable 192.168.7.0/24 metric 4294967294 \n";
+    const routes = () => readFileSync(path.join(dir, "ip", "routes"), "utf-8");
+    const linkThere = () => existsSync(path.join(dir, "ip", "link"));
+    function clustered() {
+      installed();
+      mkdirSync(sys("var/lib/aethera/cloudnet-helper/wireguard"), { mode: 0o700 });
+      writeFileSync(sys("var/lib/aethera/cloudnet-helper/wireguard/private.key"), "a key\n", { mode: 0o600 });
+      writeFileSync(sys("var/lib/aethera/cloudnet-helper/wireguard/state.json"), "{}\n", { mode: 0o600 });
+      writeFileSync(sys("var/lib/aethera/cloudnet-helper/cluster/cluster.json"), "{}\n", { mode: 0o640 });
+      mkdirSync(path.join(dir, "ip"), { recursive: true });
+      writeFileSync(path.join(dir, "ip", "link"), "aethera0");
+      writeFileSync(path.join(dir, "ip", "routes"), `${OWN_ROUTES}unreachable ${RANGE} metric 4294967294 \n`);
+      writeFileSync(path.join(dir, "ufw-stub", "rules"), `${rules()}${PEER_RULES}`);
+    }
     /** Nothing of the node is left but, maybe, its data. */
     function nodeGone() {
       for (const at of [
@@ -2462,6 +2505,43 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       refused([...UNINSTALL, "--purge", "--yes"], {}, `On this machine: ${sys("etc/systemd/system/cloudnet.service")}. Nothing says that a CloudNet install made it`);
       const none = run([...UNINSTALL], { STUB_UID: "1000" });
       expect(none.out).toContain("Run this as root (sudo).");
+    });
+
+    it("a node of a cluster: its interface, the route for the range, its key and its peers' rules go, no other route", () => {
+      clustered();
+      const res = run([...UNINSTALL, "--yes"], {}, UFW);
+      expect(res.status, res.out).toBe(0);
+      nodeGone();
+      expect(linkThere()).toBe(false);
+      expect(routes()).toBe(OWN_ROUTES);
+      expect(rules()).toBe("");
+      // CloudNet listens on the interface until it has stopped.
+      const lines = res.calls.split("\n");
+      expect(lines.indexOf("ip link delete dev aethera0")).toBeGreaterThan(lines.indexOf("systemctl disable --now cloudnet.service"));
+      expect(lines.indexOf("systemctl disable --now aethera-wireguard.service")).toBeGreaterThan(lines.indexOf("systemctl disable --now cloudnet.service"));
+    });
+
+    it("next to the panel the rules of its cluster go too", () => {
+      clustered();
+      writeFileSync(sys("etc/aethera-runner/role"), "cloudnet\nlocal\n");
+      const res = run([...UNINSTALL, "--yes"], {}, UFW);
+      expect(res.status, res.out).toBe(0);
+      expect(rules()).not.toMatch(/aethera-(wireguard|cluster)/);
+      expect(rules()).toContain("ufw allow 22/tcp comment 'aethera-ssh'");
+      expect(linkThere()).toBe(false);
+    });
+
+    it("an interface that does not go is named, and the uninstall run again finds it without the helper's files", () => {
+      clustered();
+      const res = run([...UNINSTALL, "--yes"], { STUB_IP_FAIL: "1" }, UFW);
+      expect(res.status).not.toBe(0);
+      expect(res.out).toContain(`Not everything could be removed: the network interface aethera0, the route unreachable ${RANGE}.`);
+      expect(existsSync(sys("var/lib/aethera/cloudnet-helper"))).toBe(false);
+      const again = run([...UNINSTALL, "--yes"], {}, UFW);
+      expect(again.status, again.out).toBe(0);
+      nodeGone();
+      expect(linkThere()).toBe(false);
+      expect(routes()).toBe(OWN_ROUTES);
     });
 
     it("a user of the name that the install did not make is left alone", () => {
