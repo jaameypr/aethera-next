@@ -176,6 +176,7 @@ export const en = {
       userDisabled: 'User "{name}" disabled',
       passwordReset: "Password reset",
       userDeleted: 'User "{name}" deleted',
+      ownsNetworks: 'User "{name}" owns networks ({networks}) and cannot be deleted. Disable the account instead.',
       createFailed: "Failed to create user",
       updateFailed: "Failed to update user",
       failed: "Failed",
@@ -2161,6 +2162,8 @@ export const en = {
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "size not known",
+    /** After the label of a change to a network whose outcome is not known. */
+    outcomeUnknown: "(outcome unknown: the database did not say whether it was done)",
     feed: {
       title: "Activity",
       empty: "No activity yet",

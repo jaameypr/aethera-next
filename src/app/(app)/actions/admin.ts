@@ -2,6 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { requirePermission } from "@/lib/auth/guards";
+import { OwnsNetworksError } from "@/lib/api/errors";
 import { assertNotInMaintenance } from "@/lib/services/maintenance";
 import * as userService from "@/lib/services/user.service";
 import * as roleService from "@/lib/services/role.service";
@@ -44,10 +45,16 @@ export async function updateUserAction(
   return JSON.parse(JSON.stringify(user));
 }
 
-export async function deleteUserAction(userId: string) {
+/** Answers the networks' names when the user owns any and so stays: Next hides a thrown error's text in production. */
+export async function deleteUserAction(userId: string): Promise<{ ownedNetworks: string[] } | undefined> {
   await requirePermission("admin.users");
   assertNotInMaintenance();
-  await userService.deleteUser(userId);
+  try {
+    await userService.deleteUser(userId);
+  } catch (err) {
+    if (err instanceof OwnsNetworksError) return { ownedNetworks: err.networks };
+    throw err;
+  }
   revalidatePath("/admin/users");
 }
 

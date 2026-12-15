@@ -82,6 +82,14 @@ describe("a network page", () => {
     expect(page.session.userId).toBe(f.users.admin);
   });
 
+  it("sends a session whose user was disabled to the login page", async () => {
+    const f = await networkFixture();
+    const { UserModel } = await import("@/lib/db/models/user");
+    await UserModel.updateOne({ _id: f.users.admin }, { $set: { enabled: false } });
+    session.userId = f.users.admin;
+    expect(await outcome(guard.requireNetworkPage(f.key, "network.view"))).toBe("redirect /login");
+  });
+
   it("sends a session whose user is gone to the login page", async () => {
     const f = await networkFixture();
     const { UserModel } = await import("@/lib/db/models/user");

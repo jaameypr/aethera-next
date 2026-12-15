@@ -179,6 +179,8 @@ export const de = {
       userDisabled: 'Benutzer "{name}" deaktiviert',
       passwordReset: "Passwort zurückgesetzt",
       userDeleted: 'Benutzer "{name}" gelöscht',
+      ownsNetworks:
+        'Benutzer "{name}" besitzt Netzwerke ({networks}) und kann nicht gelöscht werden. Deaktiviere das Konto stattdessen.',
       createFailed: "Benutzer konnte nicht erstellt werden",
       updateFailed: "Benutzer konnte nicht aktualisiert werden",
       failed: "Fehlgeschlagen",
@@ -2175,6 +2177,8 @@ export const de = {
     },
     /** {size} of an entry whose size was not known. */
     sizeUnknown: "Größe unbekannt",
+    /** After the label of a change to a network whose outcome is not known. */
+    outcomeUnknown: "(Ergebnis unbekannt: Die Datenbank hat nicht gesagt, ob es geschehen ist)",
     feed: {
       title: "Aktivität",
       empty: "Noch keine Aktivität",

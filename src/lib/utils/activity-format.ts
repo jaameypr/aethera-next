@@ -19,6 +19,15 @@ const MOVE_RESULTS: Record<string, string> = {
 const CLOUDNET_CHANGES = new Set(["NODE_PORT_OPENED", "NODE_PORT_CLOSED", "CLOUDNET_RESTARTED"]);
 const CHANGE_RESULTS: Record<string, string> = { requested: "REQUESTED", refused: "REFUSED", unknown: "UNKNOWN" };
 
+/** A change to a network's record, marked `result: "unknown"` when its write failed and may have been made or not. */
+const NETWORK_CHANGES = new Set([
+  "NETWORK_CREATED",
+  "NETWORK_UPDATED",
+  "NETWORK_MEMBER_ADDED",
+  "NETWORK_MEMBER_ROLE_CHANGED",
+  "NETWORK_MEMBER_REMOVED",
+]);
+
 /** A node console command that got a hint, or was refused, instead of being sent: its own label. */
 const CONSOLE_OUTCOMES: Record<string, string> = { hint: "NETWORK_CONSOLE_COMMAND_HINT", refused: "NETWORK_CONSOLE_COMMAND_REFUSED" };
 
@@ -88,5 +97,6 @@ export function formatActivityLabel(
     if (details.change === "renamed") key = "SERVER_ROUTING_CHANGED_RENAMED";
     else if (details.change === "port") key = "SERVER_ROUTING_CHANGED_PORT";
   }
-  return t(`activity.actions.${key}`, vars);
+  const label = t(`activity.actions.${key}`, vars);
+  return NETWORK_CHANGES.has(action) && details.result === "unknown" ? `${label} ${t("activity.outcomeUnknown")}` : label;
 }

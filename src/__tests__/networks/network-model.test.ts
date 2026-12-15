@@ -28,6 +28,9 @@ beforeAll(async () => {
   NetworkModel = (await import("@/lib/db/models/network")).NetworkModel;
   ProjectLogModel = (await import("@/lib/db/models/project-log")).ProjectLogModel;
   await NetworkModel.syncIndexes();
+  // The owner's account: a lost race asks for the owner's access again.
+  const { UserModel } = await import("@/lib/db/models/user");
+  await UserModel.create({ _id: owner, username: "owner", email: "owner@test.com", passwordHash: "x", roles: [], permissions: [] });
 });
 
 afterAll(async () => {
@@ -193,6 +196,13 @@ describe("the network's log", () => {
     expect(page.entries).toHaveLength(2);
     for (const entry of page.entries) expect(entry.projectName).toBe("New");
   });
+
+  it("is shown under the name the entry was written with when the network is gone", async () => {
+    const row = await networks.createNetwork("Lobby net", "lobby", owner);
+    await NetworkModel.deleteOne({ _id: row.id });
+    const page = await audit.getAuditLog({ page: 1, size: 10, projectKey: "_network:" + row.id });
+    expect(page.entries.map((e) => e.projectName)).toEqual(["Lobby net"]);
+  });
 });
 
 describe("no change without its entry", () => {
@@ -247,6 +257,49 @@ describe("no change without its entry", () => {
     const row = await networks.createNetwork("Lobby net", "lobby", owner);
     vi.spyOn(NetworkModel, "updateOne").mockRejectedValueOnce(new Error("connection reset"));
     await expect(networks.updateNetwork(row.id, owner, { name: "New" })).rejects.toThrow("connection reset");
+    const kept = await ProjectLogModel.find({ action: "NETWORK_UPDATED" }).lean();
+    expect(kept).toHaveLength(1);
+    // Marked, so the log does not say it happened.
+    expect(kept[0].details).toMatchObject({ from: "Lobby net", to: "New", result: "unknown" });
+  });
+
+  it("marks the entry of a network that may not have been made", async () => {
+    vi.spyOn(NetworkModel, "create").mockRejectedValueOnce(new Error("connection reset"));
+    await expect(networks.createNetwork("Lobby net", "lobby", owner)).rejects.toThrow("connection reset");
+    expect((await ProjectLogModel.findOne({ action: "NETWORK_CREATED" }).lean())?.details).toMatchObject({
+      networkName: "Lobby net",
+      result: "unknown",
+    });
+  });
+
+  it("does not mark an entry whose change was made", async () => {
+    const row = await networks.createNetwork("Lobby net", "lobby", owner);
+    await networks.updateNetwork(row.id, owner, { name: "New" });
+    for (const entry of await ProjectLogModel.find().lean()) expect("result" in entry.details!).toBe(false);
+  });
+
+  it("says what failed when the mark cannot be written either", async () => {
+    const row = await networks.createNetwork("Lobby net", "lobby", owner);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.spyOn(NetworkModel, "updateOne").mockRejectedValueOnce(new Error("connection reset"));
+    vi.spyOn(ProjectLogModel, "updateOne").mockRejectedValueOnce(new Error("still down"));
+    await expect(networks.updateNetwork(row.id, owner, { name: "New" })).rejects.toThrow("connection reset");
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["renames it while someone else describes it", { name: "Mine" }, { description: "Theirs" }],
+    ["describes it while someone else renames it", { description: "Mine" }, { name: "Theirs" }],
+  ])("%s: both changes stay, and both are in the answer", async (_what, mine, theirs) => {
+    const row = await networks.createNetwork("Lobby net", "lobby", owner, "Hub");
+    const real = NetworkModel.updateOne.bind(NetworkModel);
+    vi.spyOn(NetworkModel, "updateOne").mockImplementationOnce(((filter: any, update: any, options: any) =>
+      (async () => {
+        await mongoose.connection.db!.collection("networks").updateOne({ _id: new mongoose.Types.ObjectId(row.id) }, { $set: theirs });
+        return real(filter, update, options);
+      })()) as any);
+    expect(await networks.updateNetwork(row.id, owner, mine)).toMatchObject({ ...mine, ...theirs });
+    expect(await NetworkModel.findById(row.id).lean()).toMatchObject({ ...mine, ...theirs });
     expect(await ProjectLogModel.countDocuments({ action: "NETWORK_UPDATED" })).toBe(1);
   });
 
@@ -281,5 +334,44 @@ describe("ids in upper-case hex", () => {
   it("are refused as an owner when they are not 24 hex digits", async () => {
     expect(await refusal(networks.createNetwork("Lobby net", "lobby", "abcdefghijkl"))).toEqual({ status: 400, code: undefined });
     expect(await NetworkModel.countDocuments({})).toBe(0);
+  });
+});
+
+describe("characters that cannot be seen", () => {
+  // They could make one network look like another, or turn the text around.
+  const HIDDEN = {
+    "a NUL": "a\u0000b",
+    "an escape": "a\u001b[31mb",
+    "a tab": "a\tb",
+    "a zero-width space": "a\u200bb",
+    "a right-to-left override": "a\u202eb",
+    "a bidi isolate": "a\u2066b",
+    "a line separator": "a\u2028b",
+    "a paragraph separator": "a\u2029b",
+  };
+
+  it.each(Object.entries(HIDDEN))("are refused in a name and in a description: %s", async (_what, text) => {
+    expect(await refusal(networks.createNetwork(text, "lobby", owner))).toEqual({ status: 400, code: "BAD_NAME" });
+    expect(await refusal(networks.createNetwork("Lobby", "lobby", owner, text))).toEqual({ status: 400, code: "BAD_DESCRIPTION" });
+    expect(await NetworkModel.countDocuments({})).toBe(0);
+    const row = await networks.createNetwork("Lobby", "lobby", owner);
+    expect(await refusal(networks.updateNetwork(row.id, owner, { name: text }))).toEqual({ status: 400, code: "BAD_NAME" });
+    expect(await refusal(networks.updateNetwork(row.id, owner, { description: text }))).toEqual({
+      status: 400,
+      code: "BAD_DESCRIPTION",
+    });
+  });
+
+  it("are line breaks in a description only, kept as \\n", async () => {
+    for (const name of ["a\nb", "a\r\nb"]) {
+      expect(await refusal(networks.createNetwork(name, "lobby", owner))).toEqual({ status: 400, code: "BAD_NAME" });
+    }
+    const row = await networks.createNetwork("Lobby", "lobby", owner, "one\r\ntwo\nthree");
+    expect(row.description).toBe("one\ntwo\nthree");
+  });
+
+  it("are not letters, accents or plain emoji of any script", async () => {
+    const row = await networks.createNetwork("Späti 東京 🎮", "lobby", owner, "مرحبا, Grüße");
+    expect(row).toMatchObject({ name: "Späti 東京 🎮", description: "مرحبا, Grüße" });
   });
 });

@@ -135,6 +135,16 @@ beforeAll(async () => {
   enrollment = await import("@/host/runner/enroll");
   cloudnetMain = await import("@/host/cloudnet/main");
   await NodeModel.syncIndexes();
+  // Who adds the node: its token is good only while they may add nodes there.
+  const { UserModel } = await import("@/lib/db/models/user");
+  await UserModel.create({
+    _id: admin,
+    username: "admin",
+    email: "admin@test.com",
+    passwordHash: "x",
+    roles: [],
+    permissions: [{ name: "nodes.manage", allow: true }],
+  });
 
   for (const [route, file] of [
     ["/api/runner/enroll", "enroll"],

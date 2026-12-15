@@ -373,6 +373,8 @@ describe("no member change without its entry", () => {
     const { f, a } = await setUp();
     vi.spyOn(NetworkModel, "updateOne").mockRejectedValueOnce(new Error("connection reset"));
     await expect(members.removeNetworkMember(a, f.users.admin, f.users.viewer)).rejects.toThrow("connection reset");
-    expect(await entries(f, "NETWORK_MEMBER_REMOVED")).toHaveLength(1);
+    const kept = await entries(f, "NETWORK_MEMBER_REMOVED");
+    expect(kept).toHaveLength(1);
+    expect(kept[0].details).toMatchObject({ memberId: f.users.viewer, result: "unknown" });
   });
 });

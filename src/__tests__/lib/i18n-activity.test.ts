@@ -81,6 +81,20 @@ describe("the network actions (#57)", () => {
     }
   });
 
+  it("says when it is not known whether a change was made, for every change to a network", () => {
+    const details = { networkName: "{actor} Hub", member: "bob", role: "viewer", from: "viewer", to: "manager" };
+    for (const dict of [en, de]) {
+      const t = buildT(dict);
+      for (const action of ["NETWORK_CREATED", ...NEW_ACTIONS.filter((a) => a !== "NETWORK_CONSOLE_COMMAND")]) {
+        const done = formatActivityLabel(t, action, "ada", details);
+        const unknown = formatActivityLabel(t, action, "ada", { ...details, result: "unknown" });
+        expect(unknown.startsWith(done)).toBe(true);
+        expect(unknown).toContain(dict.activity.outcomeUnknown);
+        expect(done).not.toContain(dict.activity.outcomeUnknown);
+      }
+    }
+  });
+
   it("has a label and an audit label for every new action, in en and de, and the network group", () => {
     for (const dict of [en, de]) {
       for (const action of NEW_ACTIONS) {

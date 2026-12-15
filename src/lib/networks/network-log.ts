@@ -27,8 +27,9 @@ export async function logNetworkAction(
  * false when its conditional write found the record no longer as it was read
  * (nothing changed), and only then is the entry taken back. When the entry
  * cannot be written, nothing changes (it throws). When `apply` throws, the
- * change may or may not have happened, so the entry stays: an entry too many
- * is the safe side, a change without one is not.
+ * change may or may not have happened, so the entry stays, marked
+ * `result: "unknown"`: an entry too many is the safe side, a change without
+ * one is not.
  */
 export async function changeWithEntry(
   networkId: string,
@@ -38,7 +39,15 @@ export async function changeWithEntry(
   apply: () => Promise<boolean>,
 ): Promise<boolean> {
   const entryId = await logNetworkAction(networkId, action, actorId, details);
-  const applied = await apply();
+  let applied: boolean;
+  try {
+    applied = await apply();
+  } catch (err) {
+    await ProjectLogModel.updateOne({ _id: entryId }, { $set: { "details.result": "unknown" } }).catch((e: unknown) =>
+      console.warn(`[networks] An entry (${action}) for a change with an unknown outcome could not be marked:`, e),
+    );
+    throw err;
+  }
   if (!applied) {
     await ProjectLogModel.deleteOne({ _id: entryId }).catch((err: unknown) =>
       console.warn(`[networks] An entry (${action}) for a change that did not happen could not be taken back:`, err),

@@ -103,6 +103,15 @@ describe("the networks open to a user", () => {
     ]);
   });
 
+  it("are sorted by name whatever its case", async () => {
+    const { createNetwork } = await import("@/lib/networks/network.service");
+    const f = await networkFixture();
+    for (const [name, key] of [["Zeta", "zeta"], ["alpha", "alpha"], ["Beta", "beta"]]) {
+      await createNetwork(name, key, f.users.outsider);
+    }
+    expect((await access.networksOpenTo(f.users.outsider)).map((n) => n.name)).toEqual(["alpha", "Beta", "Zeta"]);
+  });
+
   it("are none for an id that is not a user's", async () => {
     await networkFixture();
     expect(await access.networksOpenTo("nope")).toEqual([]);

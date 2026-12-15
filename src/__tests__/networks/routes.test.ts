@@ -160,6 +160,9 @@ describe("creating a network", () => {
     expect((await post({ name: "A", key: "A B" })).status).toBe(400);
     expect((await post({ name: "A", key: "a1", description: "x".repeat(501) })).status).toBe(400);
     expect((await post({ name: "A", key: "a1", description: 5 })).status).toBe(400);
+    const withNull = await post({ name: "A", key: "a1", description: null });
+    expect(withNull.status).toBe(400);
+    expect(await withNull.json()).toMatchObject({ code: "BAD_DESCRIPTION" });
     expect((await post(null)).status).toBe(400);
     expect((await post({ name: "A", key: "a1" })).status).toBe(201);
     const again = await post({ name: "B", key: "a1" });

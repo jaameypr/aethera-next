@@ -132,9 +132,10 @@ describe("adding a node to a network", () => {
   it("puts another proxy port into the command, and refuses one the panel would refuse", async () => {
     const f = await networkFixture();
     await grantNodesManage(f.users.admin);
-    for (const proxyPort of [80, 2812, 70000, "25570", 25565.5]) {
-      expect((await add(f, f.users.admin, { name: "cn1", proxyPort })).status).toBe(400);
+    for (const proxyPort of [80, 1023, 1410, 2812, 51820, 65536, 70000, "25570", 25565.5]) {
+      expect({ proxyPort, status: (await add(f, f.users.admin, { name: "cn1", proxyPort })).status }).toEqual({ proxyPort, status: 400 });
     }
+    expect(await NodeModel.countDocuments()).toBe(0);
     const res = await add(f, f.users.admin, { name: "cn1", proxyPort: 25570 });
     expect((await res.json()).command).toMatch(/--role cloudnet --proxy-port 25570$/);
   });
@@ -177,15 +178,18 @@ describe("adding a node to a network", () => {
     expect(await res.json()).toMatchObject({ code: "WAITING_OTHER_NETWORK" });
   });
 
-  it("says why nodes cannot be added while the panel is not set up, with 409", async () => {
-    const f = await networkFixture();
-    await grantNodesManage(f.users.admin);
-    vi.mocked(setup.cloudnetSetup).mockReturnValueOnce({ ready: false, reason: "no-cloudnet-runner" });
-    const res = await add(f, f.users.admin, { name: "cn1" });
-    expect(res.status).toBe(409);
-    expect(await res.json()).toMatchObject({ reason: "no-cloudnet-runner" });
-    expect(await NodeModel.countDocuments()).toBe(0);
-  });
+  it.each(["no-cloudnet-runner", "not-https"] as const)(
+    "says why nodes cannot be added while the panel is not set up (%s), with 409",
+    async (reason) => {
+      const f = await networkFixture();
+      await grantNodesManage(f.users.admin);
+      vi.mocked(setup.cloudnetSetup).mockReturnValueOnce({ ready: false, reason });
+      const res = await add(f, f.users.admin, { name: "cn1" });
+      expect(res.status).toBe(409);
+      expect(await res.json()).toMatchObject({ reason });
+      expect(await NodeModel.countDocuments()).toBe(0);
+    },
+  );
 });
 
 describe("the nodes of a network", () => {

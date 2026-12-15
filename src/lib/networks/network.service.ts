@@ -3,21 +3,15 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
-import {
-  NETWORK_DESCRIPTION_MAX,
-  NETWORK_KEY,
-  NETWORK_KEY_MAX,
-  NETWORK_KEY_MIN,
-  NETWORK_NAME_MAX,
-  NetworkModel,
-  type INetwork,
-} from "@/lib/db/models/network";
+import { NETWORK_KEY, NetworkModel, type INetwork } from "@/lib/db/models/network";
 import { CLOUDNET_VERSION } from "@/lib/nodes/cloudnet-pins";
 import { badRequest, HttpError } from "@/lib/api/errors";
 import { canonicalId, objectIdOf } from "./ids";
+import { DESCRIPTION_RULE, KEY_RULE, NAME_RULE, isNetworkKey, networkDescription, networkName } from "./names";
+import { assertStillHolding, whileHolding } from "./network-access";
 import { changeWithEntry } from "./network-log";
 
-export { NETWORK_KEY };
+export { NETWORK_KEY, isNetworkKey, networkDescription, networkName };
 
 /**
  * CloudNet networks (#56, #57): made with a name, a key and maybe a
@@ -34,31 +28,6 @@ export interface NetworkRow {
   description: string;
   /** The CloudNet version pinned when it was made; null on a record from before #57. */
   cloudnetVersion: string | null;
-}
-
-const NAME_RULE = `A network's name has 1 to ${NETWORK_NAME_MAX} characters`;
-const KEY_RULE = `A network's key has ${NETWORK_KEY_MIN} to ${NETWORK_KEY_MAX} lower-case letters and digits, in groups joined by single dashes`;
-const DESCRIPTION_RULE = `A network's description is a text of at most ${NETWORK_DESCRIPTION_MAX} characters`;
-
-/** Whether `key` may name a network: the project key's rule, 2 to 32 characters. */
-export function isNetworkKey(key: unknown): key is string {
-  return (
-    typeof key === "string" && key.length >= NETWORK_KEY_MIN && key.length <= NETWORK_KEY_MAX && NETWORK_KEY.test(key)
-  );
-}
-
-/** A network's name as it is kept: trimmed, 1 to 40 characters; null for anything else. */
-export function networkName(name: unknown): string | null {
-  if (typeof name !== "string") return null;
-  const trimmed = name.trim();
-  return trimmed.length >= 1 && trimmed.length <= NETWORK_NAME_MAX ? trimmed : null;
-}
-
-/** A network's description as it is kept: trimmed, at most 500 characters, "" allowed; null for anything else. */
-export function networkDescription(v: unknown): string | null {
-  if (typeof v !== "string") return null;
-  const trimmed = v.trim();
-  return trimmed.length <= NETWORK_DESCRIPTION_MAX ? trimmed : null;
 }
 
 function toRow(doc: Pick<INetwork, "_id" | "name" | "key"> & Partial<Pick<INetwork, "description" | "cloudnetVersion">>): NetworkRow {
@@ -134,13 +103,17 @@ export async function createNetwork(
 }
 
 /**
- * Renames a network or describes it again (its settings). Both are checked
- * before anything is written; an empty change is refused. What changed is
- * logged as NETWORK_UPDATED: the name with `from` and `to`, the description
- * only as `description: true` (its text can be long). A value that stayed
- * the same is not logged, and nothing at all is written when nothing differs.
- * The write is conditional on the values the entry names as before: a change
- * that lost a race to another one is 409 NETWORK_CHANGED, without an entry.
+ * Renames a network or describes it again (its settings), for who holds
+ * `network.settings` there. Both values are checked before anything is
+ * written; an empty change is refused. What changed is logged as
+ * NETWORK_UPDATED: the name with `from` and `to`, the description only as
+ * `description: true` (its text can be long). A value that stayed the same
+ * is not logged, and nothing at all is written when nothing differs.
+ *
+ * The write asks again for the user's right, and for the values it changes
+ * as they were read: a change that lost a race to another one of the same
+ * value is 409 NETWORK_CHANGED, without an entry. Two changes of different
+ * values both stay.
  */
 export async function updateNetwork(
   networkId: string,
@@ -155,34 +128,44 @@ export async function updateNetwork(
   const description = hasDescription ? networkDescription(patch.description) : null;
   if (hasDescription && description === null) throw new HttpError(400, DESCRIPTION_RULE, "BAD_DESCRIPTION");
   const id = canonicalId(networkId);
-  if (!id) throw new HttpError(404, "Network not found", "NETWORK_NOT_FOUND");
+  const actor = objectIdOf(actorId);
+  if (!id || !actor) throw new HttpError(404, "Network not found", "NETWORK_NOT_FOUND");
   await connectDB();
 
-  const before = await NetworkModel.findById(id).select("name key description cloudnetVersion").lean<INetwork>();
+  await assertStillHolding(id, actorId, "network.settings");
+  const read = () => NetworkModel.findById(id).select("name key description cloudnetVersion").lean<INetwork>();
+  const before = await read();
   if (!before) throw new HttpError(404, "Network not found", "NETWORK_NOT_FOUND");
-  const beforeDescription = before.description ?? "";
   const set: Record<string, string> = {};
-  if (name !== null && name !== before.name) set.name = name;
-  if (description !== null && description !== beforeDescription) set.description = description;
+  const asRead: Record<string, unknown> = {};
+  const details: Record<string, unknown> = { networkId: id, networkKey: before.key, networkName: before.name };
+  if (name !== null && name !== before.name) {
+    set.name = name;
+    asRead.name = before.name;
+    details.networkName = name;
+    details.from = before.name;
+    details.to = name;
+  }
+  if (description !== null && description !== (before.description ?? "")) {
+    set.description = description;
+    // A record from before #57 has no description field: "" stands for it.
+    asRead.description = before.description === undefined ? { $in: [null, ""] } : before.description;
+    details.description = true;
+  }
   if (!Object.keys(set).length) return toRow(before);
 
-  const after = { ...before, ...set } as INetwork;
-  const details: Record<string, unknown> = { networkId: id, networkKey: before.key, networkName: after.name };
-  if (set.name !== undefined) {
-    details.from = before.name;
-    details.to = set.name;
-  }
-  if (set.description !== undefined) details.description = true;
-  // A record from before #57 has no description field: "" stands for it.
-  const sameDescription = before.description === undefined ? { $in: [null, ""] } : before.description;
   const changed = await changeWithEntry(id, "NETWORK_UPDATED", actorId, details, async () => {
     const res = await NetworkModel.updateOne(
-      { _id: id, name: before.name, description: sameDescription },
+      { _id: id, ...asRead, ...whileHolding(actor, "network.settings") },
       { $set: set },
       { runValidators: true },
     );
     return res.modifiedCount === 1;
   });
-  if (!changed) throw new HttpError(409, "The network was changed meanwhile: load it again", "NETWORK_CHANGED");
-  return toRow(after);
+  if (!changed) {
+    await assertStillHolding(id, actorId, "network.settings");
+    throw new HttpError(409, "The network was changed meanwhile: load it again", "NETWORK_CHANGED");
+  }
+  // The other value may have been changed by someone else meanwhile.
+  return toRow((await read()) ?? ({ ...before, ...set } as INetwork));
 }

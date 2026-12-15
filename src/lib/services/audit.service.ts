@@ -131,7 +131,12 @@ export async function getAuditLog(opts: AuditQuery): Promise<AuditPage> {
       return {
         _id: l._id.toString(),
         projectKey: l.projectKey,
-        projectName: projectMap.get(l.projectKey) ?? l.projectKey,
+        // A network that is gone keeps the name its entry was written with.
+        projectName:
+          projectMap.get(l.projectKey) ??
+          (l.projectKey.startsWith(NETWORK_LOG_PREFIX) && typeof l.details?.networkName === "string"
+            ? l.details.networkName
+            : l.projectKey),
         action: l.action,
         actor: l.actor.toString(),
         actorUsername: userMap.get(l.actor.toString()) ?? l.actor.toString(),

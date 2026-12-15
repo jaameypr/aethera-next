@@ -7,6 +7,7 @@ import {
   comparePassword,
   generateTempPassword,
 } from "@/lib/auth/password";
+import { assertOwnsNoNetwork, leaveAllNetworks } from "@/lib/networks/account-removal";
 import { sendPasswordResetMail } from "./smtp-module.service";
 import type { PermissionEntry } from "@/lib/api/types";
 
@@ -107,9 +108,12 @@ export async function setEnabled(
   await UserModel.findByIdAndUpdate(id, { enabled });
 }
 
+/** Deletes an account: 409 OWNS_NETWORKS for one that owns networks; a member leaves its networks. */
 export async function deleteUser(id: string): Promise<void> {
   await connectDB();
+  await assertOwnsNoNetwork(id);
   await UserModel.findByIdAndDelete(id);
+  await leaveAllNetworks(id);
 }
 
 export async function resetPassword(

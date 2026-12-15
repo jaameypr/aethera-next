@@ -2,24 +2,29 @@ import "server-only";
 
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
+import { InstallTokenModel } from "@/lib/db/models/install-token";
 import { NetworkModel, type INetwork, type INetworkMember } from "@/lib/db/models/network";
 import { UserModel } from "@/lib/db/models/user";
 import { HttpError } from "@/lib/api/errors";
-import { canonicalId } from "./ids";
-import type { NetworkAccess } from "./network-access";
+import { canonicalId, objectIdOf } from "./ids";
+import { assertStillHolding, whileHolding, type NetworkAccess } from "./network-access";
 import { changeWithEntry } from "./network-log";
 import { isNetworkMemberRole, type NetworkMemberRole } from "./permissions";
 
 /**
  * A network's members (#57): added, given another role and removed by who
- * holds `network.members` there (the routes check it). The owner is not a
- * member and cannot be made one (Ruling 6). An admin may change other admins,
- * and may remove itself.
+ * holds `network.members` there. The owner is not a member and cannot be
+ * made one (Ruling 6). An admin may change other admins, and may remove
+ * itself.
  *
  * Each change is made with changeWithEntry: its entry in the network's log is
  * written first, and the change is a conditional write on the member as it
  * was read, so no change is ever without its entry. A change that lost a race
  * to another one is 409 MEMBER_CHANGED, and its entry is taken back.
+ *
+ * The right of who asks is part of each write as well (whileHolding). The
+ * access a route hands in was true when the request came; someone removed or
+ * demoted since then is told so (404, 403) and changes nothing.
  *
  * A user id from a request is made canonical once (canonicalId), and ids are
  * compared as ObjectIds: an id in upper-case hex is the same user.
@@ -48,6 +53,13 @@ function networkGone(): HttpError {
 
 function changedMeanwhile(): HttpError {
   return new HttpError(409, "The member was changed meanwhile: load the members again", "MEMBER_CHANGED");
+}
+
+/** Who asks, as an id. Anything else has no access. */
+function actorOf(actorId: string): mongoose.Types.ObjectId {
+  const actor = objectIdOf(actorId);
+  if (!actor) throw networkGone();
+  return actor;
 }
 
 /** Usernames by canonical id; a user that is gone keeps its id as its name. */
@@ -109,7 +121,8 @@ export async function listNetworkMembers(
 /**
  * Adds a user to the network with a role. The write adds it only if the user
  * is neither the owner nor a member yet, so two adds at the same time make
- * one member (and one entry).
+ * one member (and one entry), and only while who asks may add members, so
+ * nobody who was removed puts themselves back.
  */
 export async function addNetworkMember(
   access: NetworkAccess,
@@ -120,7 +133,9 @@ export async function addNetworkMember(
   const id = canonicalId(userId);
   if (!id) throw new HttpError(400, "Not a user", "BAD_USER");
   if (!isNetworkMemberRole(role)) throw badRole();
+  const actor = actorOf(actorId);
   await connectDB();
+  await assertStillHolding(access.id, actorId, "network.members");
   const user = await UserModel.findById(id).select("_id username").lean<{ _id: mongoose.Types.ObjectId; username: string }>();
   if (!user) throw new HttpError(404, "User not found", "USER_NOT_FOUND");
   const uid = user._id;
@@ -140,12 +155,18 @@ export async function addNetworkMember(
     async () =>
       (
         await NetworkModel.updateOne(
-          { _id: access.id, owner: { $ne: uid }, "members.userId": { $ne: uid } },
+          {
+            _id: access.id,
+            owner: { $ne: uid },
+            "members.userId": { $ne: uid },
+            ...whileHolding(actor, "network.members"),
+          },
           { $push: { members: member } },
         )
       ).modifiedCount === 1,
   );
   if (!added) {
+    await assertStillHolding(access.id, actorId, "network.members");
     // Another add of this user came first (the owner does not change).
     const after = await readMembers(access.id);
     throw uid.equals(after.owner) ? isOwner() : isMember();
@@ -163,7 +184,9 @@ export async function setNetworkMemberRole(
   if (!isNetworkMemberRole(role)) throw badRole();
   const id = canonicalId(userId);
   if (!id) throw notMember();
+  const actor = actorOf(actorId);
   await connectDB();
+  await assertStillHolding(access.id, actorId, "network.members");
   const uid = new mongoose.Types.ObjectId(id);
   const was = await memberOf(access.id, uid);
   const names = await usernames([id]);
@@ -177,20 +200,48 @@ export async function setNetworkMemberRole(
     async () =>
       (
         await NetworkModel.updateOne(
-          { _id: access.id, members: { $elemMatch: { userId: uid, role: was.role } } },
-          { $set: { "members.$.role": role } },
+          {
+            _id: access.id,
+            members: { $elemMatch: { userId: uid, role: was.role } },
+            ...whileHolding(actor, "network.members"),
+          },
+          // The row has a filter of its own: `$` could be the row of who asks, which the query matches too.
+          { $set: { "members.$[m].role": role } },
+          { arrayFilters: [{ "m.userId": uid, "m.role": was.role }] },
         )
       ).modifiedCount === 1,
   );
-  if (!changed) throw changedMeanwhile();
+  if (!changed) {
+    await assertStillHolding(access.id, actorId, "network.members");
+    throw changedMeanwhile();
+  }
   return memberRow({ ...was, role }, names);
 }
 
-/** Takes a member out of the network. */
+/**
+ * Ends the install tokens the user made for the network's nodes that are not
+ * used yet. Only a warning when it fails: a token is refused anyway once its
+ * maker has no access (enrollRunner).
+ */
+async function endTokensOf(uid: mongoose.Types.ObjectId, networkId: string): Promise<void> {
+  const now = new Date();
+  try {
+    await InstallTokenModel.updateMany(
+      { network: networkId, createdBy: uid, usedAt: { $exists: false }, expiresAt: { $gt: now } },
+      { $set: { expiresAt: now } },
+    );
+  } catch (err) {
+    console.warn("[networks] The install tokens of a removed member could not be ended:", err);
+  }
+}
+
+/** Takes a member out of the network, and ends the install tokens they made for it. */
 export async function removeNetworkMember(access: NetworkAccess, actorId: string, userId: unknown): Promise<void> {
   const id = canonicalId(userId);
   if (!id) throw notMember();
+  const actor = actorOf(actorId);
   await connectDB();
+  await assertStillHolding(access.id, actorId, "network.members");
   const uid = new mongoose.Types.ObjectId(id);
   const was = await memberOf(access.id, uid);
   const names = await usernames([id]);
@@ -203,10 +254,18 @@ export async function removeNetworkMember(access: NetworkAccess, actorId: string
     async () =>
       (
         await NetworkModel.updateOne(
-          { _id: access.id, members: { $elemMatch: { userId: uid, role: was.role } } },
+          {
+            _id: access.id,
+            members: { $elemMatch: { userId: uid, role: was.role } },
+            ...whileHolding(actor, "network.members"),
+          },
           { $pull: { members: { userId: uid } } },
         )
       ).modifiedCount === 1,
   );
-  if (!removed) throw changedMeanwhile();
+  if (!removed) {
+    await assertStillHolding(access.id, actorId, "network.members");
+    throw changedMeanwhile();
+  }
+  await endTokensOf(uid, access.id);
 }

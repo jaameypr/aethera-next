@@ -2,10 +2,9 @@ import "server-only";
 
 import type { NextRequest } from "next/server";
 import { withAuth, type RouteOptions, type Session } from "@/lib/auth/guards";
-import { connectDB } from "@/lib/db/connection";
-import { UserModel } from "@/lib/db/models/user";
 import { checkPermission } from "@/lib/services/permission-check";
 import { maintenanceResponse } from "@/lib/services/maintenance";
+import { accountIsOpen } from "./account";
 import { resolveNetworkAccess, type NetworkAccess } from "./network-access";
 import type { NetworkPermission } from "./permissions";
 
@@ -19,10 +18,23 @@ export type NetworkRouteOptions = RouteOptions & {
 const READS = new Set(["GET", "HEAD", "OPTIONS"]);
 const NO_STORE = { "Cache-Control": "no-store" };
 
+/** What a route made by withNetwork asks for. */
+export interface NetworkRoute {
+  permission: NetworkPermission;
+  global?: string;
+  duringMaintenance?: true;
+}
+const ROUTES = new WeakMap<object, NetworkRoute>();
+
+/** What a route handler asks for, if withNetwork made it; else null. The scan of the routes (a test) reads it. */
+export function networkRouteOf(handler: unknown): NetworkRoute | null {
+  return typeof handler === "function" ? (ROUTES.get(handler) ?? null) : null;
+}
+
 /**
  * Wraps every route under /api/networks/[key] (#57). In this order:
  *
- * 1. a session of a user who still exists (else 401);
+ * 1. a session of a user who still exists and is not disabled (else 401);
  * 2. the user's access to the network, from its owner and members only
  *    (none: 404, the same as for a network that is not there);
  * 3. the network permission (else 403);
@@ -38,10 +50,9 @@ export function withNetwork<P extends Record<string, string> & { key: string }>(
   handler: (req: NextRequest, ctx: { session: Session; params: P; access: NetworkAccess }) => Promise<Response>,
   options: NetworkRouteOptions = {},
 ) {
-  return withAuth<P>(
+  const route = withAuth<P>(
     async (req, { session, params }) => {
-      await connectDB();
-      if (!(await UserModel.exists({ _id: session.userId }))) {
+      if (!(await accountIsOpen(session.userId))) {
         return Response.json({ error: "Unauthorized" }, { status: 401, headers: NO_STORE });
       }
       const access = await resolveNetworkAccess(params.key, session.userId);
@@ -62,6 +73,12 @@ export function withNetwork<P extends Record<string, string> & { key: string }>(
     },
     { duringMaintenance: true },
   );
+  ROUTES.set(route, {
+    permission,
+    ...(options.global !== undefined ? { global: options.global } : {}),
+    ...(options.duringMaintenance ? { duringMaintenance: true as const } : {}),
+  });
+  return route;
 }
 
 /** A request body that is a JSON object; null for anything else (no JSON, an array, a value). */

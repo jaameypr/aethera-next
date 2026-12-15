@@ -199,7 +199,14 @@ export function AdminUsersPanel({ initialUsers, roles }: AdminUsersPanelProps) {
   const handleDelete = async () => {
     if (!deleteConfirm) return;
     try {
-      await deleteUserAction(deleteConfirm._id);
+      const kept = await deleteUserAction(deleteConfirm._id);
+      if (kept) {
+        toast.error(
+          t("admin.users.ownsNetworks", { name: deleteConfirm.username, networks: kept.ownedNetworks.join(", ") }),
+        );
+        setDeleteConfirm(null);
+        return;
+      }
       setUsers((prev) => prev.filter((u) => u._id !== deleteConfirm._id));
       toast.success(t("admin.users.userDeleted", { name: deleteConfirm.username }));
       setDeleteConfirm(null);

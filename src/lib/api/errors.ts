@@ -60,6 +60,18 @@ export class RoutedServersError extends HttpError {
   }
 }
 
+/** An account cannot be deleted while it owns CloudNet networks: their names. */
+export class OwnsNetworksError extends HttpError {
+  constructor(public readonly networks: string[]) {
+    super(
+      409,
+      `This user owns networks (${networks.join(", ")}): disable the account instead of deleting it`,
+      "OWNS_NETWORKS",
+    );
+    this.name = "OwnsNetworksError";
+  }
+}
+
 /** How the panel says that a node's runner is too old to route by name, wherever it says it. */
 export const ROUTING_NEEDS_UPDATE_TEXT = "The runner on this node is too old for routing: update it (Admin → Nodes)";
 
@@ -162,6 +174,7 @@ export function errorResponse(error: unknown) {
     body.latest = error.latest;
   }
   if (error instanceof RoutedServersError) body.count = error.count;
+  if (error instanceof OwnsNetworksError) body.networks = error.networks;
   return Response.json(body, { status });
 }
 

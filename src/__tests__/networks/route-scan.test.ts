@@ -1,108 +1,159 @@
-import { describe, it, expect } from "vitest";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { describe, it, expect, beforeAll } from "vitest";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
+import { pathToFileURL } from "node:url";
+import { isNetworkPermission } from "@/lib/networks/permissions";
 
-// Every network route checks its permission (#57). Each handler under
-// src/app/api/networks is wrapped, and this table pins which wrapper, which
-// network permission and which global permission each one has. A route that
-// is not in the table, or a handler that is not wrapped, fails here.
+// Every network route checks its permission (#57). The modules Next would
+// serve under src/app/api/networks are loaded, and each handler they export
+// must be one that withNetwork made, with the permissions this table pins.
+// And nothing else of the app reaches into @/lib/networks without being
+// listed here: another way to a network is a decision, not an accident.
 
-type Row = { wrap: "withNetwork" | "withPermission" | "withAuth"; perm?: string; global?: string };
+type Row = { permission: string; global?: string; duringMaintenance?: true };
+
+const VIEW_AND_NODES: Row = { permission: "network.view", global: "nodes.manage" };
 
 const EXPECTED: Record<string, Record<string, Row>> = {
-  "route.ts": {
-    GET: { wrap: "withAuth" },
-    POST: { wrap: "withPermission", perm: "networks.create" },
-  },
   "[key]/route.ts": {
-    GET: { wrap: "withNetwork", perm: "network.view" },
-    PATCH: { wrap: "withNetwork", perm: "network.settings" },
+    GET: { permission: "network.view" },
+    PATCH: { permission: "network.settings" },
   },
   "[key]/members/route.ts": {
-    GET: { wrap: "withNetwork", perm: "network.view" },
-    POST: { wrap: "withNetwork", perm: "network.members" },
+    GET: { permission: "network.view" },
+    POST: { permission: "network.members" },
   },
   "[key]/members/[userId]/route.ts": {
-    PATCH: { wrap: "withNetwork", perm: "network.members" },
-    DELETE: { wrap: "withNetwork", perm: "network.members" },
+    PATCH: { permission: "network.members" },
+    DELETE: { permission: "network.members" },
   },
   "[key]/nodes/route.ts": {
-    GET: { wrap: "withNetwork", perm: "network.view" },
-    POST: { wrap: "withNetwork", perm: "network.view", global: "nodes.manage" },
+    GET: { permission: "network.view" },
+    POST: VIEW_AND_NODES,
   },
   "[key]/nodes/[nodeId]/revoke/route.ts": {
-    POST: { wrap: "withNetwork", perm: "network.view", global: "nodes.manage" },
+    POST: VIEW_AND_NODES,
   },
   "[key]/nodes/[nodeId]/ports/route.ts": {
-    GET: { wrap: "withNetwork", perm: "network.view", global: "nodes.manage" },
-    POST: { wrap: "withNetwork", perm: "network.view", global: "nodes.manage" },
-    DELETE: { wrap: "withNetwork", perm: "network.view", global: "nodes.manage" },
+    GET: VIEW_AND_NODES,
+    POST: VIEW_AND_NODES,
+    DELETE: VIEW_AND_NODES,
   },
 };
 
-const ROOT = join(process.cwd(), "src", "app", "api", "networks");
+/** The one route without a network in its path: a user's own networks, and a new one. Its handlers, as written. */
+const COLLECTION = "route.ts";
+const COLLECTION_HANDLERS = ["export const GET = withAuth(", 'export const POST = withPermission("networks.create",'];
 
-function routeFiles(dir: string): string[] {
-  return readdirSync(dir).flatMap((name) => {
-    const path = join(dir, name);
-    if (statSync(path).isDirectory()) return routeFiles(path);
-    return name === "route.ts" ? [path] : [];
+/** What a route file may export besides its handlers. */
+const SETTINGS = ["dynamic"];
+
+/**
+ * Who else uses a network's code or its records, by file: the modules of
+ * src/lib/networks, and "model" for the record. A page or an action under
+ * here must ask requireNetworkPage or resolveNetworkAccess first.
+ */
+const IMPORTERS: Record<string, string[]> = {
+  // The role names of the record.
+  "src/lib/db/models/network.ts": ["permissions"],
+  // A CloudNet node joins a network by its id; its token's maker must still have access.
+  "src/lib/nodes/node.service.ts": ["ids", "model", "network-access"],
+  // Names for the audit log, which only admin.system reads.
+  "src/lib/services/audit.service.ts": ["model"],
+  // Deleting an account: refused for an owner, and a member leaves.
+  "src/lib/services/user.service.ts": ["account-removal"],
+};
+
+const SRC = join(process.cwd(), "src");
+const ROOT = join(SRC, "app", "api", "networks");
+const posix = (path: string) => path.split(sep).join("/");
+
+function filesUnder(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    const path = join(dir, entry.name);
+    return entry.isDirectory() ? filesUnder(path) : [path];
   });
 }
 
-const HANDLER =
-  /^export const (GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) = (withNetwork|withPermission|withAuth)(?:<[^>]*>)?\(\s*(?:"([^"]+)")?/;
-
-/** What each handler of a route file is wrapped in, and every export that is not a wrapped handler. */
-function scan(text: string): { found: Record<string, Row>; stray: string[] } {
-  const found: Record<string, Row> = {};
-  const stray: string[] = [];
-  // Each export runs to the next one.
-  const parts = text.split(/^(?=export\b)/m).filter((p) => p.startsWith("export"));
-  for (const part of parts) {
-    const firstLine = part.split("\n")[0];
-    if (/^export const (dynamic|runtime) = /.test(firstLine)) continue;
-    const m = HANDLER.exec(part);
-    if (!m) {
-      stray.push(firstLine.trim());
-      continue;
-    }
-    const [, method, wrap, perm] = m;
-    const row: Row = { wrap: wrap as Row["wrap"] };
-    if (wrap !== "withAuth") row.perm = perm;
-    const global = /\bglobal:\s*"([^"]+)"/.exec(part);
-    if (global) row.global = global[1];
-    found[method] = row;
-  }
-  return { found, stray };
-}
+const apiFiles = filesUnder(ROOT).map((f) => posix(relative(ROOT, f)));
+const text = (path: string) => readFileSync(join(ROOT, path), "utf-8").replace(/\r\n/g, "\n");
 
 describe("the network routes", () => {
-  const files = routeFiles(ROOT);
-  const byPath = Object.fromEntries(files.map((f) => [relative(ROOT, f).split(sep).join("/"), readFileSync(f, "utf-8")]));
+  const modules: Record<string, Record<string, unknown>> = {};
+  let networkRouteOf: typeof import("@/lib/networks/route").networkRouteOf;
 
-  it("are exactly the routes of the table, each handler wrapped with its permission", () => {
-    const found: Record<string, Record<string, Row>> = {};
-    for (const [path, text] of Object.entries(byPath)) found[path] = scan(text).found;
-    expect(Object.keys(found).sort()).toEqual(Object.keys(EXPECTED).sort());
-    expect(found).toEqual(EXPECTED);
-  });
-
-  it("export nothing else: no plain function, no async arrow, no re-export", () => {
-    for (const [path, text] of Object.entries(byPath)) {
-      expect({ path, stray: scan(text).stray }).toEqual({ path, stray: [] });
-      expect(text).not.toMatch(/export\s+async\s+function/);
-      expect(text).not.toMatch(/export\s+(const|let|var)\s+\w+\s*=\s*async/);
-      expect(text).not.toMatch(/export\s+default/);
-      expect(text).not.toMatch(/export\s*\{/);
+  beforeAll(async () => {
+    ({ networkRouteOf } = await import("@/lib/networks/route"));
+    for (const path of apiFiles) {
+      modules[path] = (await import(/* @vite-ignore */ pathToFileURL(join(ROOT, path)).href)) as Record<string, unknown>;
     }
   });
 
-  it("check a network permission, never a wildcard, in every withNetwork", () => {
-    for (const rows of Object.values(EXPECTED)) {
-      for (const row of Object.values(rows)) {
-        if (row.wrap === "withNetwork") expect(row.perm).toMatch(/^network\.[a-z-]+$/);
+  it("are exactly the files of the table, all named route.ts", () => {
+    // Next also serves route.tsx, .js and .jsx: none is here, and no helper either.
+    expect([...apiFiles].sort()).toEqual([COLLECTION, ...Object.keys(EXPECTED)].sort());
+  });
+
+  it("export only handlers withNetwork made, each with its permissions and none during maintenance", () => {
+    const found: Record<string, Record<string, unknown>> = {};
+    for (const path of Object.keys(EXPECTED)) {
+      found[path] = {};
+      for (const [name, value] of Object.entries(modules[path])) {
+        if (SETTINGS.includes(name)) continue;
+        // A handler that is not withNetwork's is null here, and fails.
+        found[path][name] = networkRouteOf(value);
       }
     }
+    expect(found).toEqual(EXPECTED);
+    for (const handlers of Object.values(found)) {
+      for (const row of Object.values(handlers)) expect(isNetworkPermission((row as Row).permission)).toBe(true);
+    }
+  });
+
+  it("have one list without a network in its path, with the wrappers and no others", () => {
+    const source = text(COLLECTION);
+    for (const handler of COLLECTION_HANDLERS) expect(source).toContain(`\n${handler}`);
+    expect(Object.keys(modules[COLLECTION]).filter((n) => !SETTINGS.includes(n)).sort()).toEqual(["GET", "POST"]);
+    expect(source).not.toContain("duringMaintenance");
+  });
+
+  it("take a node only through nodeOfNetwork, which binds it to the network in the path", () => {
+    const withNode = apiFiles.filter((path) => path.includes("[nodeId]"));
+    expect(withNode.length).toBeGreaterThan(0);
+    for (const path of withNode) {
+      const handlers = text(path)
+        .split(/^(?=export const )/m)
+        .filter((part) => /^export const [A-Z]+ = /.test(part));
+      expect(handlers).toHaveLength(Object.keys(EXPECTED[path]).length);
+      for (const handler of handlers) {
+        const bound = handler.split("nodeOfNetwork(access, params.nodeId)").length - 1;
+        expect({ path, bound }).toEqual({ path, bound: 1 });
+        // The id of the path is used for nothing else.
+        const code = handler.replace("{ key: string; nodeId: string }", "").replace(/\/\*\*[\s\S]*?\*\//g, "");
+        expect({ path, uses: code.match(/\bnodeId\b/g) }).toEqual({ path, uses: ["nodeId"] });
+      }
+    }
+  });
+
+  it("do not read the record past the access", () => {
+    for (const path of apiFiles) expect({ path, model: /db\/models\/network["']/.test(text(path)) }).toEqual({ path, model: false });
+  });
+});
+
+describe("the networks' code", () => {
+  it("is used by the listed files only", () => {
+    const modules = readdirSync(join(SRC, "lib", "networks")).map((name) => name.replace(/\.ts$/, ""));
+    const used = new RegExp(`["'\`][^"'\`\\n]*\\bnetworks/(${modules.join("|")})["'\`]`, "g");
+    const found: Record<string, string[]> = {};
+    for (const file of filesUnder(SRC)) {
+      const path = posix(relative(process.cwd(), file));
+      if (!/\.[cm]?[jt]sx?$/.test(path)) continue;
+      if (/^src\/(__tests__|lib\/networks|app\/api\/networks)\//.test(path)) continue;
+      const source = readFileSync(file, "utf-8");
+      const names = new Set([...source.matchAll(used)].map((m) => m[1]));
+      if (/["'`][^"'`\n]*(?:\bmodels|\.)\/network["'`]/.test(source)) names.add("model");
+      if (names.size) found[path] = [...names].sort();
+    }
+    expect(found).toEqual(IMPORTERS);
   });
 });

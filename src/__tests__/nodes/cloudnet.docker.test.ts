@@ -157,6 +157,16 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
     identity = await import("@/lib/nodes/identity");
     InstallTokenModel = (await import("@/lib/db/models/install-token")).InstallTokenModel;
     ProjectLogModel = (await import("@/lib/db/models/project-log")).ProjectLogModel;
+    // Who adds the nodes: a token is good only while they may add nodes to its network (#57).
+    const { UserModel } = await import("@/lib/db/models/user");
+    await UserModel.create({
+      _id: admin,
+      username: "admin",
+      email: "admin@test.com",
+      passwordHash: "x",
+      roles: [],
+      permissions: [{ name: "nodes.manage", allow: true }],
+    });
     panel = new TestPanel({
       host: harness.listenHost,
       port: PANEL_PORT,

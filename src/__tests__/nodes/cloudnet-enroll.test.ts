@@ -20,6 +20,7 @@ let NodeModel: typeof import("@/lib/db/models/node").NodeModel;
 let NetworkModel: typeof import("@/lib/db/models/network").NetworkModel;
 let InstallTokenModel: typeof import("@/lib/db/models/install-token").InstallTokenModel;
 let ProjectLogModel: typeof import("@/lib/db/models/project-log").ProjectLogModel;
+let UserModel: typeof import("@/lib/db/models/user").UserModel;
 type Handler = (req: NextRequest, ctx: { params: Promise<Record<string, string>> }) => Promise<Response>;
 let enrollRoute: Handler;
 
@@ -42,6 +43,7 @@ beforeAll(async () => {
   NetworkModel = (await import("@/lib/db/models/network")).NetworkModel;
   InstallTokenModel = (await import("@/lib/db/models/install-token")).InstallTokenModel;
   ProjectLogModel = (await import("@/lib/db/models/project-log")).ProjectLogModel;
+  UserModel = (await import("@/lib/db/models/user")).UserModel;
   await NodeModel.syncIndexes();
   await NetworkModel.syncIndexes();
   await InstallTokenModel.syncIndexes();
@@ -60,12 +62,26 @@ beforeEach(async () => {
   await NetworkModel.deleteMany({});
   await InstallTokenModel.deleteMany({});
   await ProjectLogModel.deleteMany({});
+  // Who adds the nodes: owns the networks, and holds nodes.manage. A token is good while that stays so.
+  await UserModel.deleteMany({});
+  await makeAccount(admin, "admin");
   limits.resetRateLimits();
 });
 
 afterEach(() => {
   delete process.env.AETHERA_CLOUDNET_RUNNER;
 });
+
+function makeAccount(id: string, username: string) {
+  return UserModel.create({
+    _id: id,
+    username,
+    email: `${username}@test.com`,
+    passwordHash: "x",
+    roles: [],
+    permissions: [{ name: "nodes.manage", allow: true }],
+  });
+}
 
 let ip = 0;
 function enrollBody(token: string, key: KeyPair, role?: "servers" | "cloudnet") {
@@ -313,6 +329,53 @@ describe("enrolling with a token bound to a role", () => {
     expect((await enroll(late.token)).status).toBe(403);
 
     expect((await refusals()).map((d) => d.reason)).toEqual(["used", "used", "expired", "expired"]);
+  });
+});
+
+describe("a CloudNet token whose maker may no longer add nodes there", () => {
+  const maker = new mongoose.Types.ObjectId().toString();
+
+  /** A node added by a member of the network who holds nodes.manage, with its token. */
+  async function addedByMember() {
+    const kind = await net("Main", "main");
+    await makeAccount(maker, "maker");
+    await NetworkModel.updateOne(
+      { _id: kind.network.id },
+      { $set: { members: [{ userId: maker, role: "viewer", addedAt: new Date() }] } },
+    );
+    return { network: kind.network.id, added: await nodes.addNode("lobby-1", maker, kind) };
+  }
+
+  it("is good while the maker is a member with nodes.manage", async () => {
+    const { added } = await addedByMember();
+    expect((await enroll(added.token, "cloudnet")).status).toBe(200);
+  });
+
+  it.each([
+    ["left the network", (network: string) => NetworkModel.updateOne({ _id: network }, { $set: { members: [] } })],
+    ["lost nodes.manage", () => UserModel.updateOne({ _id: maker }, { $set: { permissions: [] } })],
+    ["was disabled", () => UserModel.updateOne({ _id: maker }, { $set: { enabled: false } })],
+    ["was deleted", () => UserModel.deleteOne({ _id: maker })],
+  ])("is refused when the maker %s, and the node stays pending", async (_what, lose) => {
+    const { network, added } = await addedByMember();
+    await lose(network);
+    const refused = await enroll(added.token, "cloudnet");
+    // The runner is told no more than for any other refusal.
+    expect(refused).toEqual({ status: 403, body: { error: "Enrollment refused" } });
+    expect(await refusals()).toEqual([expect.objectContaining({ nodeId: added.nodeId, reason: "maker", by: "runner" })]);
+    expect(await NodeModel.findById(added.nodeId).lean()).toMatchObject({ state: "pending" });
+    expect(await ProjectLogModel.countDocuments({ action: "NODE_ADDED" })).toBe(0);
+    // It does not come back with the right: the token is used up.
+    expect((await InstallTokenModel.findOne({ tokenHash: sha256Hex(added.token) }).lean())?.usedAt).toBeInstanceOf(Date);
+    // Someone who may gets a new command for the same node.
+    const again = await nodes.addNode("lobby-1", admin, cloudnet({ id: network }));
+    expect(again.nodeId).toBe(added.nodeId);
+    expect((await enroll(again.token, "cloudnet")).status).toBe(200);
+  });
+
+  it("is not asked about for a servers node", async () => {
+    const added = await nodes.addNode("berlin", new mongoose.Types.ObjectId().toString());
+    expect((await enroll(added.token, "servers")).status).toBe(200);
   });
 });
 

@@ -24,6 +24,8 @@ import { fingerprint, signBytes, verifyBytes } from "@/host/protocol/keys";
 import { parseEnrollRequest, statement, type NodeRole } from "@/host/protocol/messages";
 import { NetworkModel } from "@/lib/db/models/network";
 import { canonicalId } from "@/lib/networks/ids";
+import { resolveNetworkAccessById } from "@/lib/networks/network-access";
+import { checkPermission } from "@/lib/services/permission-check";
 import { forgetActiveNodeIds } from "./gateway";
 import { roleFilter, roleOf } from "./roles";
 import { getPanelIdentity } from "./identity";
@@ -228,10 +230,10 @@ export interface Enrollment {
 /**
  * Why an enrollment was refused: the token was used or ran out, the runner
  * could not prove it holds its key, the key is another node's, the node is
- * no longer waiting (revoked, or enrolled already), or the token is for a
- * node of the other role.
+ * no longer waiting (revoked, or enrolled already), the token is for a node
+ * of the other role, or its maker may no longer add nodes to its network.
  */
-type Refusal = "used" | "expired" | "proof" | "key" | "node" | "role";
+type Refusal = "used" | "expired" | "proof" | "key" | "node" | "role" | "maker";
 
 /**
  * Notes a refused enrollment: in the audit log when the token is one the
@@ -257,6 +259,23 @@ async function refuseEnrollment(tokenHash: string, fallback: Refusal, runnerRole
   });
   if (reason === "role") throw new GatewayError(403, `This token is for a ${roleOf(token)} node`);
   throw new GatewayError(403, "Enrollment refused");
+}
+
+/**
+ * Whether the maker of a CloudNet token may still add nodes to its network,
+ * as when they made it: an open account with access to the network, and
+ * nodes.manage (#57). Else who was removed could still bring a machine of
+ * their own into the network, for as long as the token is good.
+ */
+async function makerStillMay(token: {
+  network?: mongoose.Types.ObjectId;
+  createdBy: mongoose.Types.ObjectId;
+}): Promise<boolean> {
+  if (!token.network) return false;
+  const maker = token.createdBy.toString();
+  return (
+    !!(await resolveNetworkAccessById(token.network.toString(), maker)) && (await checkPermission(maker, "nodes.manage"))
+  );
 }
 
 /**
@@ -286,6 +305,8 @@ export async function enrollRunner(body: unknown): Promise<Enrollment> {
     const otherRole = await InstallTokenModel.exists(good);
     return refuseEnrollment(tokenHash, otherRole ? "role" : "used", request.role);
   }
+
+  if (request.role === "cloudnet" && !(await makerStillMay(taken))) return refuseEnrollment(tokenHash, "maker");
 
   const panel = await getPanelIdentity();
   const keyFingerprint = fingerprint(request.publicKey);
