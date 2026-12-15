@@ -817,6 +817,25 @@ export interface HostMetrics {
   uptimeSeconds: number;
   /** Only on the panel's own machine (#64): the memory CloudNet has, and the most it may have. */
   ceiling?: { maxBytes: number; usedBytes: number };
+  /** Only there too: the rules that keep CloudNet away from the panel. */
+  walls?: WallsState;
+}
+
+/**
+ * The rules around CloudNet on the panel's machine, which are loaded again
+ * every half minute. kept: so it was a moment ago. failed: they could not be
+ * loaded. unknown: nothing looked after them lately.
+ */
+export interface WallsState {
+  state: "kept" | "failed" | "unknown";
+  /** When they were last found gone or changed, in Unix seconds; null for never. */
+  lostAt: number | null;
+}
+
+function parseWalls(value: unknown): { walls: WallsState } {
+  const { state, lostAt } = object(value, ["state", "lostAt"]);
+  if (state !== "kept" && state !== "failed" && state !== "unknown") fail("Not a state of the rules around CloudNet");
+  return { walls: { state, lostAt: lostAt === null ? null : amount(lostAt, "a time") } };
 }
 
 function parseCeiling(value: unknown): { ceiling: NonNullable<HostMetrics["ceiling"]> } {
@@ -825,7 +844,7 @@ function parseCeiling(value: unknown): { ceiling: NonNullable<HostMetrics["ceili
 }
 
 export function parseHostMetrics(value: unknown): HostMetrics {
-  const o = object(value, ["cores", "load", "memory", "disk", "uptimeSeconds"], ["ceiling"]);
+  const o = object(value, ["cores", "load", "memory", "disk", "uptimeSeconds"], ["ceiling", "walls"]);
   const cores = whole(o.cores, 1, 4096, "a number of cores");
   const loads = list(o.load, 3, "load averages");
   if (loads.length !== 3) fail("Not three load averages");
@@ -843,6 +862,7 @@ export function parseHostMetrics(value: unknown): HostMetrics {
     disk,
     uptimeSeconds: amount(o.uptimeSeconds, "an uptime"),
     ...(o.ceiling !== undefined ? parseCeiling(o.ceiling) : {}),
+    ...(o.walls !== undefined ? parseWalls(o.walls) : {}),
   };
 }
 

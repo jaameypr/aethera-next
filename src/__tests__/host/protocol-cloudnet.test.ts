@@ -567,6 +567,9 @@ describe("the host's metrics", () => {
     expect(parseHostMetrics(metrics)).toEqual(metrics);
     const capped = { ...metrics, ceiling: { maxBytes: 4e9, usedBytes: 1e9 } };
     expect(parseHostMetrics(capped)).toEqual(capped);
+    for (const walls of [{ state: "kept", lostAt: null }, { state: "failed", lostAt: 1 }, { state: "unknown", lostAt: null }]) {
+      expect(parseHostMetrics({ ...metrics, walls })).toEqual({ ...metrics, walls });
+    }
     for (const bad of [
       { ...metrics, cores: 0 },
       { ...metrics, cores: 1.5 },
@@ -577,6 +580,11 @@ describe("the host's metrics", () => {
       { ...metrics, memory: { total: 1 } },
       { ...metrics, disk: { total: 1, free: 2 } },
       { ...metrics, uptimeSeconds: -1 },
+      { ...metrics, walls: null },
+      { ...metrics, walls: { state: "fine", lostAt: null } },
+      { ...metrics, walls: { state: "kept" } },
+      { ...metrics, walls: { state: "kept", lostAt: "now" } },
+      { ...metrics, walls: { state: "kept", lostAt: null, extra: 1 } },
       { ...metrics, ceiling: null },
       { ...metrics, ceiling: { maxBytes: 4e9 } },
       { ...metrics, ceiling: { maxBytes: "max", usedBytes: 1 } },

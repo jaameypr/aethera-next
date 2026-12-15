@@ -760,14 +760,19 @@ describe("the machine's links, on the panel's own machine (#64)", () => {
       ...(await original<object>()),
       runUpdate: async (o: Parameters<typeof runUpdate>[0]) => ({ answer: { ok: true, state: String(await o.machine!()) }, finish: async () => {} }),
     }));
+    vi.doMock("@/host/cloudnet/helper/cloudnet-work", async (original) => ({ ...(await original<object>()), stageCloudnetUpdate: async () => "staged" }));
     try {
       const { helperOptions: fresh } = await import("@/host/cloudnet/main");
-      const { update } = fresh("1-2-3", { input: new PassThrough(), output: new PassThrough(), signal: new AbortController().signal });
+      const { update, updateCloudnet } = fresh("1-2-3", { input: new PassThrough(), output: new PassThrough(), signal: new AbortController().signal });
+      const order = {} as Parameters<NonNullable<typeof updateCloudnet>>[0];
       expect((await update!("99.0.0")).answer.state).toBe("br-lan");
+      // CloudNet's own update ends with a start of CloudNet, which these rules go with.
+      await expect(updateCloudnet!(order)).rejects.toThrow("br-lan");
       local = undefined;
       expect((await update!("99.0.0")).answer.state).toBe("null");
+      expect(await updateCloudnet!(order)).toBe("staged");
     } finally {
-      for (const name of ["config", "helper/links", "helper/update"]) vi.doUnmock(`@/host/cloudnet/${name}`);
+      for (const name of ["config", "helper/links", "helper/update", "helper/cloudnet-work"]) vi.doUnmock(`@/host/cloudnet/${name}`);
       vi.resetModules();
     }
   });

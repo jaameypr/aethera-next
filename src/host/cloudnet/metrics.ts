@@ -1,9 +1,11 @@
 import os from "node:os";
 import { readFile, stat, statfs } from "node:fs/promises";
-import { OUTSIDE_PORTS_MAX, type HostMetrics, type LocalPortUse } from "../protocol/cloudnet";
+import path from "node:path";
+import { OUTSIDE_PORTS_MAX, type HostMetrics, type LocalPortUse, type WallsState } from "../protocol/cloudnet";
 import type { parseCapacity } from "../protocol/messages";
 import { isCloudnetLocalPort } from "../rules/local-node";
-import type { CloudnetConfig, LocalConfig } from "./config";
+import { readSmall, type CloudnetConfig, type LocalConfig } from "./config";
+import { HELPER_STATE_DIR } from "./helper/ports";
 
 /**
  * What a CloudNet node says of its machine: `cloudnet.hostMetrics`, and
@@ -126,9 +128,24 @@ export async function localPortUse(c: CloudnetConfig, local: LocalConfig, proc?:
   };
 }
 
-/** The memory CloudNet's unit has and may have at most, or null where the system does not say (or sets no limit). */
+/** Root's word on the rules around CloudNet: written each time they are loaded again (walls.sh of the install). */
+export const WALLS_FILE = path.join(HELPER_STATE_DIR, "walls.json");
+/** Several of the half minutes after which they are loaded again. */
+const WALLS_STALE_S = 180;
+
+/** Whether the rules around CloudNet were there a moment ago. */
+export async function wallsState(file = WALLS_FILE, now = Date.now()): Promise<WallsState> {
+  const text = await readSmall(file, 1024).then((read) => read.text, () => "");
+  const said = /^\{"ok":(true|false),"at":(\d{1,12}),"lostAt":(null|\d{1,12})\}\s*$/.exec(text);
+  if (!said) return { state: "unknown", lostAt: null };
+  const [, ok, at, lost] = said;
+  const stale = Math.abs(now / 1000 - Number(at)) > WALLS_STALE_S;
+  return { state: stale ? "unknown" : ok === "true" ? "kept" : "failed", lostAt: lost === "null" ? null : Number(lost) };
+}
+
+/** The memory all of CloudNet's work has and may have at most (its slice), or null where the system does not say (or sets no limit). */
 export async function unitMemory(
-  cgroup = "/sys/fs/cgroup/system.slice/cloudnet.service",
+  cgroup = "/sys/fs/cgroup/system.slice/system-aethera.slice",
 ): Promise<{ maxBytes: number; usedBytes: number } | null> {
   const bytes = async (file: string) => {
     const text = await readFile(`${cgroup}/${file}`, "utf-8").catch(() => "");

@@ -290,6 +290,14 @@ describe("the CloudNet runner's orders", () => {
     expect(answerError(err)).toEqual({ code: "FIREWALL_NOT_OURS", message: "no" });
   });
 
+  it("name the rules around CloudNet with the machine's metrics, on the panel's own machine alone", async () => {
+    config = { ...config, cloudnetDir: os.tmpdir() };
+    const asked = async () => ORDER_RESULTS["cloudnet.hostMetrics"](await (await handlers({})).h["cloudnet.hostMetrics"]!({}));
+    expect(await asked()).not.toHaveProperty("walls");
+    config = { ...config, proxyPort: 44950, local: { servicePorts: [44955, 45954], memoryMaxMb: 4096, proxyAddress: null } };
+    expect(await asked()).toMatchObject({ walls: { state: "unknown", lostAt: null } });
+  });
+
   it("restart CloudNet through the helper", async () => {
     const { helper, asked } = fakeHelper({ ok: true, state: "restarting" });
     const { h } = await handlers({ helper });

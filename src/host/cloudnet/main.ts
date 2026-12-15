@@ -28,6 +28,7 @@ import { runCloudnetUpdate } from "./helper/cloudnet-update";
 import { readWork, stageCloudnetUpdate } from "./helper/cloudnet-work";
 import { ClusterKeeper } from "./helper/cluster";
 import { linkProblem } from "./helper/links";
+import { withLocalFirewall } from "./helper/local-firewall";
 import { runHelper } from "./helper/main";
 import { peerProblem } from "./helper/peer";
 import { HELPER_STATE_DIR, PORTS_FILE } from "./helper/ports";
@@ -129,14 +130,18 @@ export function helperOptions(
         signal: io.signal,
         log,
       }),
-    updateCloudnet: (r) =>
-      stageCloudnetUpdate({
+    updateCloudnet: async (r) => {
+      // CloudNet starts again at its end, with the rules of the panel's machine around it.
+      const problem = (await loadCloudnetConfig(CLOUDNET_CONFIG_PATH)).local ? await linkProblem() : null;
+      if (problem) throw new Error(problem);
+      return stageCloudnetUpdate({
         ...r,
         helperDir: HELPER_STATE_DIR,
         installed: installedCloudnet,
         source: () => updateFolder(path.join(DEFAULT_STATE_DIR, CLOUDNET_FOLDER)),
         startUnit: startCloudnetUpdateUnit,
-      }),
+      });
+    },
     cloudnetUpdating: async () => (await readWork(HELPER_STATE_DIR)) !== null,
     cluster: clusterKeeper(),
     log,
@@ -199,11 +204,11 @@ async function updateCloudnetByHand(version: string, anyway: boolean): Promise<C
   });
 }
 
-/** A cluster's part of the helper, at its fixed place. */
+/** A cluster's part of the helper, at its fixed place. On the panel's own machine the rules of its peers are not ufw's. */
 function clusterKeeper(): ClusterKeeper {
   return new ClusterKeeper({
     dir: HELPER_STATE_DIR,
-    system: realWireguardSystem(),
+    system: withLocalFirewall(realWireguardSystem(), HELPER_STATE_DIR, async () => !!(await loadCloudnetConfig(CLOUDNET_CONFIG_PATH)).local),
     restartCloudnet: () => realSystem().restartCloudnet(),
   });
 }

@@ -128,8 +128,14 @@ describe("the CloudNet config", () => {
 
   it("says on the panel's machine what CloudNet may use there, and only there has it no SSH port", () => {
     const local = { servicePorts: [44955, 45954], memoryMaxMb: 4096, proxyAddress: "172.17.0.1" };
-    const here = { ...CONFIG, proxyPort: 44950, local };
+    const here = { ...CONFIG, proxyPort: 44950, servicePorts: [44955, 45954], local };
     expect(parseCloudnetConfig(here)).toEqual(here);
+    // What the other nodes of its network may reach is the same range: an install before that named it once.
+    const { servicePorts: _both, ...once } = here;
+    expect(parseCloudnetConfig(once)).toEqual(here);
+    for (const servicePorts of [[44955, 65535], [44955, 45953], [30000, 31000]]) {
+      expect(() => parseCloudnetConfig({ ...here, servicePorts }), String(servicePorts)).toThrow(/named twice, and differ/);
+    }
     expect(parseCloudnetConfig({ ...here, sshPorts: [] }).sshPorts).toEqual([]);
     expect(parseCloudnetConfig({ ...here, local: { ...local, proxyAddress: null } }).local?.proxyAddress).toBeNull();
     expect("local" in parseCloudnetConfig(CONFIG)).toBe(false);

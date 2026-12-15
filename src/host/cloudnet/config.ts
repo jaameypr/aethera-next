@@ -138,6 +138,11 @@ export function parseCloudnetConfig(v: unknown): CloudnetConfig {
     if (from === undefined || to === undefined || more !== undefined || from > to) fail("Not the first and last port of services");
     servicePorts = [from, to];
   }
+  // What a peer of a cluster may reach goes by the first, the panel's own rules by the second: one range.
+  if (local) {
+    servicePorts ??= local.servicePorts;
+    if (servicePorts.some((one, i) => one !== local.servicePorts[i])) fail("The services' ports are named twice, and differ");
+  }
   return {
     cloudnetDir: o.cloudnetDir,
     restUrl: o.restUrl,

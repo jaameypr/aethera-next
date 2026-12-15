@@ -27,7 +27,7 @@ import type { CloudnetConfig } from "./config";
 import { askLimits, type HelperCall } from "./helper-client";
 import { HELPER_UPDATE_RUNTIME_MAX_MS, helperRuntimeMaxMs, type HelperAnswer, type HelperRequest } from "./helper/request";
 import type { LastUpdate } from "./helper/update";
-import { capacity, hostMetrics, localPortUse, unitMemory } from "./metrics";
+import { capacity, hostMetrics, localPortUse, unitMemory, wallsState } from "./metrics";
 import { firewallNotOurs, isFixed, isReserved, problemMessage } from "./port-rules";
 import type { RestRelay } from "./rest";
 
@@ -285,8 +285,10 @@ export function createCloudnetHandlers(d: {
     "cloudnet.restDownload": async (a) => d.bulk.download(restCall(parseBulkDownload, a)),
     "cloudnet.hostMetrics": async (a) => {
       args(a);
-      const [machine, ceiling] = await Promise.all([hostMetrics(config.cloudnetDir), config.local ? unitMemory() : null]);
-      return ceiling ? { ...machine, ceiling } : machine;
+      const machine = await hostMetrics(config.cloudnetDir);
+      if (!config.local) return machine;
+      const [ceiling, walls] = await Promise.all([unitMemory(), wallsState()]);
+      return { ...machine, ...(ceiling ? { ceiling } : {}), walls };
     },
     "cloudnet.restart": async (a) => {
       args(a);

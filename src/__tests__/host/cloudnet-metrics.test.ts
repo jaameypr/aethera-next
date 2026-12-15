@@ -18,7 +18,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   };
 });
 
-const { capacity, hostMetrics, listenersOf, localPortUse, memAvailable, unitMemory, HOST_METRICS_MAX_MS } = await import("@/host/cloudnet/metrics");
+const { capacity, hostMetrics, listenersOf, localPortUse, memAvailable, unitMemory, wallsState, HOST_METRICS_MAX_MS, WALLS_FILE } = await import("@/host/cloudnet/metrics");
 
 afterEach(() => {
   fsState.hang = false;
@@ -132,6 +132,25 @@ describe("on the panel's own machine", () => {
     const rows = Array.from({ length: 100 }, (_, i) => TCP.split("\n")[1].replace(":0582", `:${(30000 + i).toString(16).toUpperCase()}`));
     await table(["head", ...rows].join("\n").replaceAll("   850 ", `   ${uid} `), "");
     expect((await localPortUse(config, local, dir)).outside).toHaveLength(uid === 0 ? 0 : OUTSIDE_PORTS_MAX);
+  });
+
+  it("tells whether the rules around CloudNet were there a moment ago, by root's word alone", async () => {
+    expect(WALLS_FILE).toBe(path.join("/var/lib/aethera/cloudnet-helper", "walls.json"));
+    const file = path.join(dir, "walls.json");
+    const now = 2_000_000_000_000;
+    const said = async (text: string) => {
+      await writeFile(file, text);
+      return wallsState(file, now);
+    };
+    expect(await wallsState(file, now)).toEqual({ state: "unknown", lostAt: null });
+    expect(await said('{"ok":true,"at":1999999990,"lostAt":null}\n')).toEqual({ state: "kept", lostAt: null });
+    expect(await said('{"ok":true,"at":1999999990,"lostAt":1999990000}\n')).toEqual({ state: "kept", lostAt: 1999990000 });
+    expect(await said('{"ok":false,"at":1999999990,"lostAt":null}\n')).toEqual({ state: "failed", lostAt: null });
+    // Nothing looked after them for minutes: the timer is off, or hangs.
+    expect(await said('{"ok":true,"at":1999999000,"lostAt":1999990000}\n')).toEqual({ state: "unknown", lostAt: 1999990000 });
+    for (const text of ["", "{}", '{"ok":true,"at":1999999990}', '{"ok":"true","at":1999999990,"lostAt":null}', " ".repeat(2000)]) {
+      expect(await said(text), text.slice(0, 60)).toEqual({ state: "unknown", lostAt: null });
+    }
   });
 
   it("reads the unit's memory and its limit, and names none where either is not said", async () => {
