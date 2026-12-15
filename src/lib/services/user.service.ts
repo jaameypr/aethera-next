@@ -167,19 +167,21 @@ export async function setEnabled(
 
 /**
  * Deletes an account: 409 OWNS_NETWORKS for one that owns networks; a member
- * leaves its networks. 400 for anything that is no id: an object from a
- * server action's caller would be a question to the database, not an id.
- * With `expected`, only while the record is still that one (409 otherwise).
+ * leaves its networks, and their logs name `actorId` for it. 400 for anything
+ * that is no id: an object from a server action's caller would be a question
+ * to the database, not an id. With `expected`, only while the record is still
+ * that one (409 otherwise).
  */
-export async function deleteUser(userId: string, expected?: RecordVersion): Promise<void> {
+export async function deleteUser(userId: string, actorId: string, expected?: RecordVersion): Promise<void> {
   const id = canonicalId(userId);
   if (!id) throw badRequest("Not a user id");
   await connectDB();
   await assertOwnsNoNetwork(id);
+  const user = await UserModel.findById(id).select("username").lean();
   const result = await UserModel.deleteOne(stillAs(id, expected));
   if (result.deletedCount === 0) await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
   else accountClosed(id);
-  await leaveAllNetworks(id);
+  await leaveAllNetworks(id, user?.username ?? id, actorId);
 }
 
 /** A new password ends the sessions. In the same turn the refresh tokens are revoked. */

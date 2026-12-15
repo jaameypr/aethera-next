@@ -440,6 +440,17 @@ describe("updating a CloudNet node's runner", () => {
     await flush();
   });
 
+  it("logs it as failed, under who ordered it, when the node is removed before it ended", async () => {
+    const nodeId = await cloudnetNode();
+    await updates.startRunnerUpdate(nodeId, admin.toString());
+    await flush();
+    await nodes.removeNode(nodeId, new mongoose.Types.ObjectId().toString(), { leaveData: true });
+    expect(await record(nodeId)).toBeUndefined();
+    expect(await logged()).toEqual([
+      { by: admin.toString(), nodeId, nodeName: expect.any(String), result: "failed", from: "1.4.0", to: "1.5.0", error: "The node was removed before the update ended" },
+    ]);
+  });
+
   it("logs one updated by hand on the node once its new version is seen, and a failed update ends with it", async () => {
     const nodeId = await cloudnetNode();
     answer = async () => {

@@ -52,7 +52,7 @@ describe("deleting a user who owns networks", () => {
     const f = await networkFixture();
     await networks.createNetwork("alpha", "alpha", f.users.owner);
     for (const id of [f.users.owner, f.users.owner.toUpperCase()]) {
-      await expect(users.deleteUser(id)).rejects.toMatchObject({
+      await expect(users.deleteUser(id, ACTOR)).rejects.toMatchObject({
         statusCode: 409,
         code: "OWNS_NETWORKS",
         networks: ["alpha", "Lobby net"],
@@ -91,7 +91,7 @@ describe("an id that is none", () => {
   it.each(NONE)("deletes nobody and touches no network: %s", async (_what, id) => {
     const f = await networkFixture();
     const before = await UserModel.countDocuments();
-    await expect(users.deleteUser(id as string)).rejects.toMatchObject({ statusCode: 400 });
+    await expect(users.deleteUser(id as string, ACTOR)).rejects.toMatchObject({ statusCode: 400 });
     await expect(actions.deleteUserAction(id as string)).rejects.toThrow("Invalid user id");
     expect(await UserModel.countDocuments()).toBe(before);
     expect(await memberIds(f.id)).toHaveLength(3);
@@ -101,7 +101,7 @@ describe("an id that is none", () => {
     const removal = await import("@/lib/networks/account-removal");
     const f = await networkFixture();
     await expect(removal.assertOwnsNoNetwork(id as string)).rejects.toMatchObject({ statusCode: 400 });
-    await expect(removal.leaveAllNetworks(id as string)).rejects.toMatchObject({ statusCode: 400 });
+    await expect(removal.leaveAllNetworks(id as string, "x", ACTOR)).rejects.toMatchObject({ statusCode: 400 });
     expect(await memberIds(f.id)).toHaveLength(3);
   });
 
@@ -116,7 +116,7 @@ describe("an id that is none", () => {
 describe("deleting a member", () => {
   it("does all of it for an id in upper case", async () => {
     const f = await networkFixture();
-    await users.deleteUser(f.users.viewer.toUpperCase());
+    await users.deleteUser(f.users.viewer.toUpperCase(), ACTOR);
     expect(await there(f.users.viewer)).toBe(false);
     expect(await memberIds(f.id)).toEqual([f.users.admin, f.users.manager]);
   });
@@ -125,10 +125,24 @@ describe("deleting a member", () => {
     const f = await networkFixture();
     const other = await networkFixture();
     await NetworkModel.updateOne({ _id: other.id }, { $push: { members: { userId: f.users.viewer, role: "admin", addedAt: new Date() } } });
-    await users.deleteUser(f.users.viewer);
+    await users.deleteUser(f.users.viewer, ACTOR);
     expect(await there(f.users.viewer)).toBe(false);
     expect(await memberIds(f.id)).toEqual([f.users.admin, f.users.manager]);
     expect(await memberIds(other.id)).toEqual([other.users.admin, other.users.manager, other.users.viewer]);
+  });
+
+  it("is in the log of each of those networks, with who deleted the account", async () => {
+    const { ProjectLogModel } = await import("@/lib/db/models/project-log");
+    const f = await networkFixture();
+    const other = await networkFixture();
+    await NetworkModel.updateOne({ _id: other.id }, { $push: { members: { userId: f.users.viewer, role: "admin", addedAt: new Date() } } });
+    const username = (await UserModel.findById(f.users.viewer).lean())!.username;
+    await actions.deleteUserAction(f.users.viewer);
+    const entries = await ProjectLogModel.find({ action: "NETWORK_MEMBER_REMOVED" }).sort({ _id: 1 }).lean();
+    expect(entries.map((e) => [e.projectKey, e.actor.toString(), e.details.member, e.details.memberId, e.details.role])).toEqual([
+      [`_network:${f.id}`, ACTOR, username, f.users.viewer, "viewer"],
+      [`_network:${other.id}`, ACTOR, username, f.users.viewer, "admin"],
+    ]);
   });
 
   it("goes as before for a user in no network", async () => {

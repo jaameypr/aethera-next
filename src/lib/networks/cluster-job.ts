@@ -7,7 +7,7 @@ import { NetworkModel, type ClusterJob, type ClusterJobKind } from "@/lib/db/mod
 import { NodeModel } from "@/lib/db/models/node";
 import type { ProjectLogAction } from "@/lib/db/models/project-log";
 import { HttpError, publicErrorMessage } from "@/lib/api/errors";
-import { logNetworkAction } from "./network-log";
+import { changeWithEntry, logNetworkAction } from "./network-log";
 import { ClusterProblem } from "./cluster-nodes";
 
 /**
@@ -46,7 +46,7 @@ export interface JobHandle {
   note(nodes: string[]): void;
   /** Adds to what the log says of it when it ends. */
   log(details: Record<string, unknown>): void;
-  /** Ends it as not done, without an error: the person took it back. */
+  /** Ends it as not done, without an error: a person took it back, which is in the log already (sayToJob). */
   cancelled(): void;
 }
 
@@ -160,8 +160,10 @@ export async function startJob(
   const running = (async () => {
     try {
       await work(handle);
-      if (cancelled) await end({ state: "done", step: "cancelled" }, { result: "cancelled" });
-      else await end({ state: "done", errorNodes: unreached }, unreached.length ? { unreached } : {});
+      if (cancelled) {
+        clearInterval(beat);
+        await set({ state: "done", step: "cancelled" });
+      } else await end({ state: "done", errorNodes: unreached }, unreached.length ? { unreached } : {});
     } catch (err) {
       clearInterval(beat);
       if (err instanceof JobLost) return;
@@ -195,20 +197,36 @@ export async function jobDone(networkId: string): Promise<void> {
   await underWay().get(networkId);
 }
 
-/** Says something to a removal that waits for services; false when none of that node does. */
-export async function sayToJob(networkId: string, nodeId: string, asked: "now" | "cancel"): Promise<boolean> {
+/**
+ * Says something to a removal that waits for services; false when none of
+ * that node does. Whoever says it need not be who started the removal, so it
+ * has its own entry in the log.
+ */
+export async function sayToJob(networkId: string, nodeId: string, asked: "now" | "cancel", actorId: string): Promise<boolean> {
   await connectDB();
-  const { matchedCount } = await NetworkModel.updateOne(
-    {
-      _id: idOf(networkId),
-      "cluster.job.state": "running",
-      "cluster.job.kind": "remove",
-      "cluster.job.step": "drain",
-      "cluster.job.nodeId": idOf(nodeId),
-    },
-    { $set: { "cluster.job.asked": asked } },
-  );
-  return matchedCount > 0;
+  const waits = {
+    _id: idOf(networkId),
+    "cluster.job.state": "running",
+    "cluster.job.kind": "remove",
+    "cluster.job.step": "drain",
+    "cluster.job.nodeId": idOf(nodeId),
+  };
+  const network = await NetworkModel.findOne(waits)
+    .select("name key cluster.job.nodeName")
+    .lean<{ name: string; key: string; cluster: { job: Pick<ClusterJob, "nodeName"> } }>();
+  if (!network) return false;
+  const details = {
+    networkId,
+    networkKey: network.key,
+    networkName: network.name,
+    nodeId,
+    nodeName: network.cluster.job.nodeName,
+    result: asked === "now" ? "now" : "cancelled",
+  };
+  return changeWithEntry(networkId, LOGGED.remove, actorId, details, async () => {
+    const { matchedCount } = await NetworkModel.updateOne(waits, { $set: { "cluster.job.asked": asked } });
+    return matchedCount > 0;
+  });
 }
 
 /**

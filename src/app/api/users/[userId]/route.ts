@@ -48,7 +48,7 @@ export const PATCH = withPermission("admin.users", async (req: NextRequest, { se
 export const DELETE = withPermission("admin.users", async (_req: NextRequest, { session, params }) => {
   try {
     await changingAccounts(async () =>
-      deleteUser(params.userId, await assertMayManageUser(session.userId, params.userId, "delete")),
+      deleteUser(params.userId, session.userId, await assertMayManageUser(session.userId, params.userId, "delete")),
     );
     return Response.json({ success: true });
   } catch (error) {
