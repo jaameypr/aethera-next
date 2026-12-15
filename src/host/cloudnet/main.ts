@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Readable, Writable } from "node:stream";
 import { writeWhole } from "../local/write-whole";
 import { fingerprint, publicKeyOf } from "../protocol/keys";
-import { PROTOCOL } from "../protocol/messages";
+import { parseLocalClaim, PROTOCOL, type LocalClaim } from "../protocol/messages";
 import { releaseArch, RELEASE_PUBLIC_KEY_PEM } from "../protocol/release";
 import { pointRunner } from "../runner/address";
 import { runChannel, type Timing } from "../runner/channel";
@@ -28,7 +28,8 @@ import { clearUpdate, fetchUpdate, releaseBase } from "./update";
  * user aethera-runner (and, for `helper`, as root on the helper's socket).
  *
  *   version                      print {"version","protocol","role":"cloudnet"}
- *   enroll --panel <https url>   enroll with the token in AETHERA_INSTALL_TOKEN, as a CloudNet node
+ *   enroll --panel <https url>   enroll with the token in AETHERA_INSTALL_TOKEN, as a CloudNet node (with
+ *                                AETHERA_LOCAL_NODE, a JSON LocalClaim: as the one on the panel's machine)
  *   run                          keep the connection to the panel and carry out its CloudNet orders
  *   point <url>                  the panel's new address, to try at the next connection attempt
  *   helper <instance>            the root helper (systemd's `helper %i`): one request on stdin, one answer on stdout
@@ -115,6 +116,23 @@ export function limitHelper(exit: (code: number) => void): { request: (r: Helper
   };
 }
 
+/** AETHERA_LOCAL_NODE, set by the install on the panel's own machine (--force-local); none elsewhere. */
+export function localClaimFrom(raw: string | undefined): LocalClaim | undefined {
+  if (raw === undefined || raw === "") return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    // Its text holds the proof's nonce: never in a message.
+    throw new Error("AETHERA_LOCAL_NODE is not JSON");
+  }
+  try {
+    return parseLocalClaim(value);
+  } catch (err) {
+    throw new Error(`AETHERA_LOCAL_NODE is not a claim: ${err instanceof Error ? err.message : String(err)}`);
+  }
+}
+
 function option(args: string[], name: string): string | undefined {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
@@ -198,7 +216,8 @@ export async function main(args: string[]): Promise<number> {
     const token = process.env.AETHERA_INSTALL_TOKEN ?? "";
     if (!panelUrl) throw new Error("enroll needs --panel <https address of the panel>");
     if (!token) throw new Error("enroll needs the install token in AETHERA_INSTALL_TOKEN");
-    const state = await enroll({ panelUrl, token, stateDir: stateDir(), hostname: os.hostname(), role: "cloudnet" });
+    const local = localClaimFrom(process.env.AETHERA_LOCAL_NODE);
+    const state = await enroll({ panelUrl, token, stateDir: stateDir(), hostname: os.hostname(), role: "cloudnet", local });
     console.log(`[aethera] Enrolled as node "${state.nodeName}" with the panel at ${state.panelUrl}.`);
     const key = await loadKey(stateDir());
     if (key) console.log(`[aethera] Key fingerprint: ${fingerprint(publicKeyOf(key))}`);
