@@ -64,6 +64,8 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
 });
 
 let clicked: string[] = [];
+/** A download's link: the archive, with the ticket the page asks about afterwards. */
+const downloadOf = (id: string) => expect.stringMatching(new RegExp(`^/api/backups/${id}/download\\?ticket=[0-9a-f-]{36}$`));
 beforeEach(() => {
   listed = [];
   checkAnswer = null;
@@ -130,7 +132,7 @@ describe("the backups tab of a server on a node", () => {
 
     checkAnswer = null;
     fireEvent.click(button(row, "Download"));
-    await waitFor(() => expect(clicked).toEqual(["/api/backups/b1/download"]));
+    await waitFor(() => expect(clicked).toEqual([downloadOf("b1")]));
     expect(fetchMock).toHaveBeenCalledWith("/api/backups/b1/download?check=1");
   });
 });
@@ -195,7 +197,7 @@ describe("the backup library", () => {
   it("downloads a backup after asking whether it may", async () => {
     render(<AllBackupsList backups={[backup("b2", BERLIN)] as never} currentUserId={USER} />);
     fireEvent.click(button(screen.getByTestId("backup-row"), "Download"));
-    await waitFor(() => expect(clicked).toEqual(["/api/backups/b2/download"]));
+    await waitFor(() => expect(clicked).toEqual([downloadOf("b2")]));
   });
 
   it("looks as before without nodes", () => {

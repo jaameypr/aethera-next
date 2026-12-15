@@ -225,6 +225,8 @@ describe("the checksum of a backup, kept when it is made", () => {
       );
     }
 
+    const storedSum = async (id: unknown) => (await BackupModel.findById(id).lean())?.sha256;
+
     it("is worked out on this machine once the module reported it", async () => {
       const server = await seedServer({ "world/level.dat": "level" });
       const file = path.join(backupDir, server.id, "mod.tar.gz");
@@ -233,8 +235,32 @@ describe("the checksum of a backup, kept when it is made", () => {
       const backup = await reported(server, "mod.tar.gz");
 
       expect(backup.status).toBe("completed");
-      expect(backup.sha256).toBe(sha(await readFile(file)));
-      expect((await BackupModel.findById(backup._id).lean())?.sha256).toBe(sha(await readFile(file)));
+      await vi.waitFor(async () => expect(await storedSum(backup._id)).toBe(sha(await readFile(file))));
+    });
+
+    it("is worked out after the module has its answer: a large archive does not hold the answer back", async () => {
+      // The module's token is spent with its report: an answer that came too
+      // late for it would be retried, and the retry refused.
+      const server = await seedServer({ "world/level.dat": "level" });
+      const file = path.join(backupDir, server.id, "mod.tar.gz");
+      await writeTarGz(file, { "world/level.dat": "level" });
+      const { getLocalHost } = await import("@/lib/hosts");
+      const transfer = getLocalHost().transfer;
+      const hashed = transfer.checksumArchive.bind(transfer);
+      let hashing!: () => void;
+      const slow = new Promise<void>((resolve) => (hashing = resolve));
+      vi.spyOn(transfer, "checksumArchive").mockImplementation(async (location) => {
+        await slow;
+        return hashed(location);
+      });
+
+      const backup = await reported(server, "mod.tar.gz");
+
+      expect(backup.status).toBe("completed");
+      expect((await BackupModel.findById(backup._id).lean())?.status).toBe("completed");
+      expect(await storedSum(backup._id)).toBeUndefined();
+      hashing();
+      await vi.waitFor(async () => expect(await storedSum(backup._id)).toBe(sha(await readFile(file))));
     });
 
     it("is left out, and the backup completed all the same, when it cannot be worked out", async () => {
@@ -244,10 +270,10 @@ describe("the checksum of a backup, kept when it is made", () => {
       const backup = await reported(server, "not-there.tar.gz");
 
       expect(backup.status).toBe("completed");
+      await vi.waitFor(() => expect(warn.mock.calls.some((call) => String(call[0]).includes("checksum"))).toBe(true));
       const stored = await BackupModel.findById(backup._id).lean();
       expect(stored?.status).toBe("completed");
       expect(stored?.sha256).toBeUndefined();
-      expect(warn.mock.calls.some((call) => String(call[0]).includes("checksum"))).toBe(true);
     });
   });
 });
@@ -284,7 +310,35 @@ describe("a backup whose archive changed after it was made", () => {
     expect((await ServerModel.findById(server.id).lean())?.restoringSince).toBeFalsy();
   });
 
+  it("is said to have failed to the page that named its download, and to nobody else", async () => {
+    // The browser shows a download that broke off as failed; the page asks.
+    const { backup } = await changed();
+    const { downloadOutcome } = await import("@/lib/services/backup-download-outcome");
+    const ticket = "0f8fad5b-d9cb-469f-a165-70867728950e";
+
+    const opened = await backups.openBackupDownload(String(backup._id), ACTOR, ticket);
+    expect(downloadOutcome(ACTOR, ticket)).toEqual({ state: "running" });
+    const { error } = await drain(opened.stream);
+
+    expect(error).toMatchObject({ message: ARCHIVE_CHANGED });
+    expect(downloadOutcome(ACTOR, ticket)).toEqual({ state: "failed", error: ARCHIVE_CHANGED });
+    expect(downloadOutcome(ZERO, ticket)).toEqual({ state: "unknown" });
+  });
+
+  it("is not shared: nothing of it is uploaded", async () => {
+    const { backup } = await changed();
+    const paperview = await import("@/lib/services/paperview.service");
+    vi.mocked(paperview.isPaperviewReady).mockResolvedValueOnce(true);
+
+    await expect(strategy.shareBackup(String(backup._id), false, ACTOR)).rejects.toThrow(ARCHIVE_CHANGED);
+
+    expect(paperview.uploadBackupToShare).not.toHaveBeenCalled();
+    expect((await BackupModel.findById(backup._id).lean())?.shareUrl).toBeUndefined();
+  });
+
   it("is downloaded with an error at its end, and its last bytes held back", async () => {
+    // Should it change after the check (or a node hash one thing and send
+    // another), the stream itself is checked as well.
     const { backup } = await changed();
 
     const opened = await backups.openBackupDownload(String(backup._id), ACTOR);
@@ -309,6 +363,32 @@ describe("a backup that is as it was made", () => {
     const { bytes, error } = await drain(opened.stream);
     expect(error).toBeNull();
     expect(sha(bytes)).toBe(backup.sha256);
+  });
+
+  it("may be downloaded and shared", async () => {
+    const server = await seedServer({ "world/level.dat": "made" });
+    const backup = await madeBackup(server.id);
+    const paperview = await import("@/lib/services/paperview.service");
+    vi.mocked(paperview.isPaperviewReady).mockResolvedValueOnce(true);
+    vi.mocked(paperview.uploadBackupToShare).mockResolvedValueOnce({ shareUrl: "https://share.example/x", shareId: "x" } as never);
+
+    await expect(backups.checkBackupDownload(String(backup._id), ACTOR)).resolves.toBeUndefined();
+    expect((await strategy.shareBackup(String(backup._id), false, ACTOR)).shareUrl).toBe("https://share.example/x");
+  });
+
+  it("is said to have been downloaded whole to the page that named its download; one cancelled is let go", async () => {
+    const server = await seedServer({ "world/level.dat": "made" });
+    const backup = await madeBackup(server.id);
+    const { downloadOutcome } = await import("@/lib/services/backup-download-outcome");
+    const whole = "1f8fad5b-d9cb-469f-a165-70867728950e";
+    const cancelled = "2f8fad5b-d9cb-469f-a165-70867728950e";
+
+    const { error } = await drain((await backups.openBackupDownload(String(backup._id), ACTOR, whole)).stream);
+    expect(error).toBeNull();
+    expect(downloadOutcome(ACTOR, whole)).toEqual({ state: "done" });
+
+    await (await backups.openBackupDownload(String(backup._id), ACTOR, cancelled)).stream.cancel();
+    expect(downloadOutcome(ACTOR, cancelled)).toEqual({ state: "unknown" });
   });
 });
 
@@ -371,6 +451,102 @@ describe("a backup of before, without a checksum", () => {
 
     expect((await jobEnded(String(job._id))).status).toBe("done");
     expect(await server.content("world/level.dat")).toBe("replaced");
+  });
+});
+
+describe("a completed backup on this machine without a checksum, when the panel starts", () => {
+  // Those v1.3.0 completed at its first start (the v1.2 worker made them),
+  // those of before, and a module's whose checksum the panel stopped in.
+  async function withoutSum(server: { id: string }, fields: Record<string, unknown> = {}) {
+    const file = path.join(backupDir, server.id, `old-${++counter}.tar.gz`);
+    await writeTarGz(file, { "world/level.dat": "old" });
+    const backup = await BackupModel.create({
+      serverId: server.id,
+      name: "old",
+      filename: path.basename(file),
+      path: file,
+      size: (await readFile(file)).byteLength,
+      components: ["world"],
+      status: "completed",
+      strategy: "sync",
+      createdBy: ACTOR,
+      ...fields,
+    });
+    return { id: backup._id, file };
+  }
+  const storedSum = async (id: unknown) => (await BackupModel.findById(id).lean())?.sha256;
+
+  it("gets the checksum of its archive as it is now, one backup after the other", async () => {
+    const server = await seedServer({});
+    const first = await withoutSum(server);
+    const second = await withoutSum(server, { strategy: "async" });
+
+    await strategy.keepMissingChecksums();
+
+    expect(await storedSum(first.id)).toBe(sha(await readFile(first.file)));
+    expect(await storedSum(second.id)).toBe(sha(await readFile(second.file)));
+  });
+
+  it("is checked from then on: an archive changed after that is not restored", async () => {
+    const server = await seedServer({ "world/level.dat": "current" });
+    const { id, file } = await withoutSum(server);
+    await strategy.keepMissingChecksums();
+    await rm(file);
+    await writeTarGz(file, { "world/level.dat": "replaced" });
+
+    const job = await strategy.restoreBackupViaWorker(String(id), server.id, ["world"], ACTOR);
+
+    expect((await jobEnded(String(job._id))).error).toBe(ARCHIVE_CHANGED);
+    expect(await server.content("world/level.dat")).toBe("current");
+  });
+
+  it("leaves one with a checksum as it is, and asks nothing of a backup that is not completed or not here", async () => {
+    const server = await seedServer({});
+    const kept = await withoutSum(server, { sha256: "a".repeat(64) });
+    const running = await withoutSum(server, { status: "in_progress" });
+    const onNode = await withoutSum(server, { host: "65f0000000000000000000a1" });
+    const { getLocalHost } = await import("@/lib/hosts");
+    const asked = vi.spyOn(getLocalHost().transfer, "checksumArchive");
+
+    await strategy.keepMissingChecksums();
+
+    expect(asked).not.toHaveBeenCalled();
+    expect(await storedSum(kept.id)).toBe("a".repeat(64));
+    expect(await storedSum(running.id)).toBeUndefined();
+    expect(await storedSum(onNode.id)).toBeUndefined();
+  });
+
+  it("goes on past an archive that is gone: that backup stays without one, and is tried again at the next start", async () => {
+    const server = await seedServer({});
+    const gone = await withoutSum(server);
+    await rm(gone.file);
+    const there = await withoutSum(server);
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    await strategy.keepMissingChecksums();
+
+    expect(await storedSum(gone.id)).toBeUndefined();
+    expect(await storedSum(there.id)).toBe(sha(await readFile(there.file)));
+    expect(warn.mock.calls.some((call) => String(call[0]).includes("checksum"))).toBe(true);
+  });
+
+  it("does not put its checksum over a record whose archive was changed meanwhile", async () => {
+    // A backup deleted, or one whose file a restore copy replaced, while its
+    // archive was hashed: what was hashed is no longer the record's archive.
+    const server = await seedServer({});
+    const { id } = await withoutSum(server);
+    const { getLocalHost } = await import("@/lib/hosts");
+    const transfer = getLocalHost().transfer;
+    const hashed = transfer.checksumArchive.bind(transfer);
+    vi.spyOn(transfer, "checksumArchive").mockImplementation(async (location) => {
+      const sum = await hashed(location);
+      await BackupModel.updateOne({ _id: id }, { $set: { path: path.join(backupDir, server.id, "elsewhere.tar.gz") } });
+      return sum;
+    });
+
+    await strategy.keepMissingChecksums();
+
+    expect(await storedSum(id)).toBeUndefined();
   });
 });
 

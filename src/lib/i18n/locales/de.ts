@@ -1746,6 +1746,8 @@ export const de = {
       asyncLabel: "async",
       downloadTitle: "Herunterladen",
       downloadFailed: "Das Backup konnte nicht heruntergeladen werden",
+      downloadBroken: "Der Download des Backups ist fehlgeschlagen: {reason}. Die Datei, die dein Browser gespeichert hat, ist unvollständig; lösche sie.",
+      downloadBrokeOff: "Er brach vor seinem Ende ab",
       nodeAway: "Node {name} ist nicht erreichbar. Das Backup bleibt aufgeführt; seine Aktionen kommen zurück, sobald der Node sich wieder verbindet.",
       nodeRemoved: "Node {name} wurde entfernt. Sein Archiv bleibt auf jener Maschine; hier lässt sich nur der Eintrag löschen.",
       archiveChanged: "Das Backup-Archiv ist nicht das, das erstellt wurde: seine Prüfsumme weicht ab",

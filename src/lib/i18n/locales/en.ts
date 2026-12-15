@@ -1736,6 +1736,8 @@ export const en = {
       asyncLabel: "async",
       downloadTitle: "Download",
       downloadFailed: "Could not download the backup",
+      downloadBroken: "The download of the backup failed: {reason}. The file your browser saved is incomplete; delete it.",
+      downloadBrokeOff: "it broke off before its end",
       nodeAway: "Node {name} cannot be reached. The backup stays listed; its actions come back when the node connects again.",
       nodeRemoved: "Node {name} was removed. Its archive stays on that machine; only the entry can be deleted here.",
       archiveChanged: "The backup archive is not the one that was made: its checksum differs",

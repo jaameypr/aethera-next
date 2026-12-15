@@ -51,6 +51,14 @@ export async function register() {
       console.error("[instrumentation] resetStuckJobs failed:", error);
     }
 
+    // Backups on this machine without a checksum (those v1.3.0 completed at
+    // its first start, those of before): each archive is read once to work
+    // one out, one after the other, in the background. After the reset above,
+    // which completes those v1.2 left unfinished.
+    void import("@/lib/services/backup-strategy.service")
+      .then(({ keepMissingChecksums }) => keepMissingChecksums())
+      .catch((error) => console.error("[instrumentation] keepMissingChecksums failed:", error));
+
     // Jobs that ended more than a week ago: removed now, after the reset has
     // read the jobs of before, and daily.
     try {
