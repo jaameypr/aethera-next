@@ -3206,6 +3206,7 @@ export const en = {
   networkPlayers: {
     subtitle: "Who is online in this network, through which proxy, and on which server.",
     refresh: "Refresh",
+    loading: "Loading players",
     refreshFailed: "The list could not be refreshed. What you see may be out of date.",
     stale: "This is the list as of {time}. Nobody can be kicked or sent until CloudNet answers again.",
     notRead: "CloudNet has not been read yet. The list fills as soon as a node answers.",
@@ -3243,6 +3244,7 @@ export const en = {
     reasonHint: "One plain line, up to {max} characters. No colour codes or markup.",
     kicked: "{name} was kicked.",
     unknownOutcome: "CloudNet did not say in time whether it was done. Look whether {name} is still in the list before you try again.",
+    sendPlayer: "Send {name}",
     sendTitle: "Send {name} to a server",
     sendDesc: "The player is moved to the server you choose, without leaving the network.",
     target: "Server",

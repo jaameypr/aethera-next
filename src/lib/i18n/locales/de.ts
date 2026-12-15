@@ -3235,8 +3235,9 @@ export const de = {
   networkPlayers: {
     subtitle: "Wer in diesem Netzwerk online ist, über welchen Proxy und auf welchem Server.",
     refresh: "Aktualisieren",
+    loading: "Spieler werden geladen",
     refreshFailed: "Die Liste konnte nicht aktualisiert werden. Was du siehst, kann veraltet sein.",
-    stale: "Das ist die Liste von {time}. Kicken und Schicken geht erst, wenn CloudNet wieder antwortet.",
+    stale: "Stand der Liste: {time}. Kicken und Schicken geht erst, wenn CloudNet wieder antwortet.",
     notRead: "CloudNet wurde noch nicht gelesen. Die Liste füllt sich, sobald ein Node antwortet.",
     noBridge: {
       title: "Die Spielerliste braucht das Bridge-Modul von CloudNet",
@@ -3272,6 +3273,7 @@ export const de = {
     reasonHint: "Eine einfache Zeile mit bis zu {max} Zeichen. Keine Farbcodes oder Auszeichnungen.",
     kicked: "{name} wurde gekickt.",
     unknownOutcome: "CloudNet hat nicht rechtzeitig gesagt, ob es geschehen ist. Schau, ob {name} noch in der Liste steht, bevor du es noch einmal versuchst.",
+    sendPlayer: "{name} schicken",
     sendTitle: "{name} zu einem Server schicken",
     sendDesc: "Der Spieler wird auf den gewählten Server verschoben, ohne das Netzwerk zu verlassen.",
     target: "Server",
