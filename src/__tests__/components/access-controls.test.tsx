@@ -132,6 +132,100 @@ describe("the project's members", () => {
   });
 });
 
+describe("the switches for a member's permissions on each server", () => {
+  const on = (serverId: string, ...permissions: string[]) => ({ serverId, serverName: serverId, permissions });
+  const admin = (...serverAccess: ReturnType<typeof on>[]) => ({ userId: "a1", username: "me", role: "admin" as const, serverAccess });
+  const manager = (...serverAccess: ReturnType<typeof on>[]) => ({
+    userId: "m1",
+    username: "manager",
+    role: "manager" as const,
+    serverAccess,
+  });
+  const panel = (members: (ReturnType<typeof admin> | ReturnType<typeof manager>)[], isOwner = false) => (
+    <ProjectMembersPanel projectKey="proj" ownerUsername="owner" members={members} isAdmin isOwner={isOwner} selfId={isOwner ? "o1" : "a1"} />
+  );
+  /** Opens the manager's card: its last button but the one that removes them. */
+  const open = () => {
+    const card = within(screen.getByText("manager").closest(".gap-3") as HTMLElement);
+    fireEvent.click(card.getAllByRole("button").at(-2)!);
+  };
+  const chip = (server: string, perm: string) =>
+    within(screen.getByText(server).parentElement!.parentElement!).getByRole("button", {
+      name: t(`projects.members.perm${perm}`),
+    }) as HTMLButtonElement;
+
+  it("offer an admin whom the owner gave less on a server no more than they hold there", () => {
+    render(
+      panel([
+        admin(on("full", ...ALL), on("narrow", "server.settings", "server.console"), on("without", "server.console")),
+        manager(on("full", "server.console"), on("narrow", "server.console"), on("without", "server.console"), on("none", "server.console")),
+      ]),
+    );
+    open();
+    expect(chip("full", "Files").disabled).toBe(false);
+    // Held there: console. Files are not theirs to give.
+    expect(chip("narrow", "Console").disabled).toBe(false);
+    expect(chip("narrow", "Files").disabled).toBe(true);
+    // Without server.settings, or without any access, the access is not theirs to change.
+    expect(chip("without", "Console").disabled).toBe(true);
+    expect(chip("none", "Console").disabled).toBe(true);
+  });
+
+  it("offer no change to a member who holds more there than the admin does", () => {
+    render(panel([admin(on("s1", "server.settings", "server.console")), manager(on("s1", "server.console", "server.files"))]));
+    open();
+    expect(chip("s1", "Console").disabled).toBe(true);
+  });
+
+  it("offer the owner everything, starting and stopping each by itself", async () => {
+    render(panel([manager(on("s1", "server.start", "server.stop"))], true));
+    open();
+    expect(chip("s1", "Settings").disabled).toBe(false);
+    fireEvent.click(chip("s1", "Stop"));
+    await waitFor(() =>
+      expect(serverActions.updateServerAccessAction).toHaveBeenCalledWith({
+        serverId: "s1",
+        userId: "m1",
+        permissions: ["server.start"],
+      }),
+    );
+  });
+
+  it("turn the last one off and on again: the access taken away is given anew", async () => {
+    const { rerender } = render(panel([manager(on("s1", "server.start"))], true));
+    open();
+    fireEvent.click(chip("s1", "Start"));
+    await waitFor(() => expect(serverActions.removeServerMemberAction).toHaveBeenCalled());
+    // The page as it is sent anew: the member has nothing on the server any more.
+    rerender(panel([manager()], true));
+    await waitFor(() => expect(chip("s1", "Start").disabled).toBe(false));
+    fireEvent.click(chip("s1", "Start"));
+    await waitFor(() =>
+      expect(serverActions.grantServerAccessAction).toHaveBeenCalledWith({
+        serverId: "s1",
+        userId: "m1",
+        permissions: ["server.start"],
+      }),
+    );
+    expect(serverActions.updateServerAccessAction).not.toHaveBeenCalled();
+  });
+
+  it("show what the page says after a change of the role, not what was there before", async () => {
+    const { rerender } = render(panel([manager(on("s1", "server.console"))], true));
+    open();
+    rerender(panel([manager(on("s1", "server.files")), admin()], true));
+    expect(screen.getByText("me")).toBeTruthy();
+    fireEvent.click(chip("s1", "Start"));
+    await waitFor(() =>
+      expect(serverActions.updateServerAccessAction).toHaveBeenCalledWith({
+        serverId: "s1",
+        userId: "m1",
+        permissions: ["server.files", "server.start"],
+      }),
+    );
+  });
+});
+
 describe("inviting a member", () => {
   const dialog = (canGrantAdmin: boolean) =>
     render(<InviteMemberDialog projectKey="proj" canGrantAdmin={canGrantAdmin} open onOpenChange={vi.fn()} />);
