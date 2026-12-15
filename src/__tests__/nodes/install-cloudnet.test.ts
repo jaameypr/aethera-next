@@ -19,11 +19,13 @@ import os from "node:os";
 import path from "node:path";
 import { crc32 } from "node:zlib";
 import { parseCloudnetConfig } from "@/host/cloudnet/config";
+import { RELAY_BODY_MAX } from "@/host/protocol/cloudnet";
 import { ENDPOINT_COMMENT, FALLBACK_METRIC, PEER_COMMENT, WIREGUARD_INTERFACE } from "@/host/cloudnet/helper/wireguard-system";
 import { MANIFEST_NAME, SIGNATURE_NAME, cloudnetAsset, manifestText } from "@/host/protocol/release";
 import { ADOPTIUM_FINGERPRINT, ADOPTIUM_KEY, CLOUDNET_FILES } from "@/lib/nodes/cloudnet-pins";
 import { installScript, type CloudnetInstall } from "@/lib/nodes/install-script";
-import { CLOUDNET_FUNCTIONS, CLOUDNET_STOP_SECONDS, SERVICE_STOP_SECONDS, cloudnetFunctions } from "@/lib/nodes/install-cloudnet";
+import { CLOUDNET_FUNCTIONS, CLOUDNET_STOP_SECONDS, SERVICE_LOG_LINES, SERVICE_STOP_SECONDS, cloudnetFunctions } from "@/lib/nodes/install-cloudnet";
+import { CONSOLE_LINE_MAX, CONSOLE_LINES_MAX } from "@/lib/networks/console-text";
 import { CLOUDNET_UNINSTALL_ON_NODE } from "@/lib/constants/nodes";
 
 // The install script's CloudNet part (--role cloudnet), run by `sh` with its
@@ -114,13 +116,15 @@ RuntimeDirectory=cloudnet
 RuntimeDirectoryMode=0700
 Environment=CLOUDNET_CONFIG_LISTENERS=127.0.0.1%%1410 CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1 CLOUDNET_CONFIG_IPWHITELIST=127.0.0.1 CLOUDNET_CONFIG_JVMCOMMAND=${java}
 Environment=CLOUDNET_CONFIG_IPALIASES=public;0.0.0.0 CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS=60
+Environment=CLOUDNET_CONFIG_MAXSERVICECONSOLELOGCACHESIZE=255
+ExecStartPre=-/bin/rm -rf /opt/cloudnet/temp/services
 ExecStartPre=/usr/bin/mkfifo -m 0600 /run/cloudnet/console
 ExecStartPre=/bin/sh -c '[ ! -e /var/lib/aethera/cloudnet-helper/cluster/cluster.json ] || exec /usr/local/bin/aethera-runner cloudnet-config'
 ExecStart=/bin/sh -c 'exec 3<>/run/cloudnet/console; exec "$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' ${java}
 Restart=always
 RestartSec=10
 SuccessExitStatus=143
-TimeoutStopSec=900
+TimeoutStopSec=180
 LimitNOFILE=65535
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -406,6 +410,7 @@ const NAMED = [
   "/dev/null",
   "/usr/sbin/nologin",
   "/bin/sh",
+  "/bin/rm",
   "/usr/bin/mkfifo",
   // In the units only; /var/run is /run on every machine the install takes (DOCKER_SOCKET).
   "/var/run/docker.sock",
@@ -826,14 +831,22 @@ describe("the CloudNet part's values", () => {
     expect(set.filter((one) => /PUBLIC_ADDRESS|0\.0\.0\.0/.test(one))).toHaveLength(1);
   });
 
-  it("gives a service the time to save its world, CloudNet the time for all of them, and a reboot its end", () => {
+  it("gives a service the time to save its world, all of them side by side more, and a server that never ends an end", () => {
     expect(SERVICE_STOP_SECONDS).toBeGreaterThanOrEqual(60);
     expect(CLOUDNET_FUNCTIONS).toContain(`CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS=${SERVICE_STOP_SECONDS}\n`);
-    // CloudNet waits for one service after the other.
-    expect(CLOUDNET_STOP_SECONDS).toBeGreaterThanOrEqual(10 * SERVICE_STOP_SECONDS);
-    // reboot.target's JobTimeoutSec.
-    expect(CLOUDNET_STOP_SECONDS).toBeLessThan(30 * 60);
+    // They save at the same time, on one disk.
+    expect(CLOUDNET_STOP_SECONDS).toBeGreaterThanOrEqual(2 * SERVICE_STOP_SECONDS);
+    // A Paper server that still boots never ends by the signal: a restart of CloudNet waits this long for it.
+    expect(CLOUDNET_STOP_SECONDS).toBeLessThanOrEqual(3 * 60);
     expect(CLOUDNET_FUNCTIONS).toContain(`\nTimeoutStopSec=${CLOUDNET_STOP_SECONDS}\n`);
+  });
+
+  it("has CloudNet keep as much of a service's log as fits into one answer, and no more than the page holds", () => {
+    // CloudNet keeps one line more than it is told to.
+    expect(CLOUDNET_FUNCTIONS).toContain(`\nEnvironment=CLOUDNET_CONFIG_MAXSERVICECONSOLELOGCACHESIZE=${SERVICE_LOG_LINES - 1}\n`);
+    expect(SERVICE_LOG_LINES).toBe(256);
+    expect(SERVICE_LOG_LINES * CONSOLE_LINE_MAX).toBeLessThanOrEqual(RELAY_BODY_MAX);
+    expect(SERVICE_LOG_LINES).toBeLessThanOrEqual(CONSOLE_LINES_MAX);
   });
 });
 

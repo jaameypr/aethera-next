@@ -199,7 +199,7 @@ export class ServiceControl {
     ServiceControl.taken(await this.call({ method: "POST", path: this.path(name, "/command"), body: { command } }), "take the command");
   }
 
-  /** The last lines of its log; CloudNet keeps about 65. */
+  /** The last lines of its log: as many as CloudNet keeps (the install's SERVICE_LOG_LINES). */
   async logLines(name: string): Promise<string[]> {
     const answer = await this.call({ method: "GET", path: this.path(name, "/logLines") });
     ServiceControl.taken(answer, "give the service's log");

@@ -37,8 +37,8 @@ export interface HelperSystem {
 /** The unit of an update of CloudNet (install-cloudnet.ts). */
 export const CLOUDNET_UPDATE_UNIT = "aethera-cloudnet-update.service";
 /**
- * A stop of CloudNet: it stops its services one after another, and its unit
- * gives it up to 15 minutes before systemd kills what is left.
+ * A stop of CloudNet. Its unit ends it within minutes (CLOUDNET_STOP_SECONDS
+ * of the install script); one an older script wrote gives it up to 15.
  */
 export const CLOUDNET_STOP_MAX_MS = 16 * 60_000;
 /** Copies of CloudNet's settings and its database, on a slow disk. */

@@ -4,11 +4,13 @@ import {
   PORT_MIN,
   PROXY_PORT_DEFAULT,
   PUBLIC_ADDRESS_NAME,
+  RELAY_BODY_MAX,
   WIREGUARD_PORT,
 } from "@/host/protocol/cloudnet";
 import { SERVICE_PORTS } from "@/host/protocol/cluster";
 import { isVersion } from "@/host/protocol/messages";
 import { MANIFEST_NAME, SIGNATURE_NAME } from "@/host/protocol/release";
+import { CONSOLE_LINE_MAX } from "@/lib/networks/console-text";
 import {
   ADOPTIUM_KEY,
   ADOPTIUM_REPOSITORY,
@@ -138,16 +140,25 @@ var cloudnet.net.leak-detection-enabled false
  */
 export const SERVICE_STOP_SECONDS = 60;
 /**
- * How long systemd waits for CloudNet's unit to stop, before it kills what is
- * left of it. A stop asks CloudNet and every service at once (the unit's
- * processes all get the signal), so the worlds are saved side by side, but
- * CloudNet waits for its services one after the other: this is room for
- * fifteen that each take their whole SERVICE_STOP_SECONDS. Not without an
- * end: a CloudNet that hangs must not hold up a reboot for good. A reboot
- * waits for it, as long as it stays below the 30 minutes after which
- * reboot.target forces it.
+ * How long systemd waits for what is left of CloudNet's unit, before it kills
+ * it. A stop asks CloudNet and every service at once (the unit's processes
+ * all get the signal), so the worlds are saved side by side. CloudNet itself
+ * is gone after 30 s at the latest (its launcher kills it then), with its
+ * services still at work or not: from there this counts for them, three
+ * times what one gets alone, as they share a disk. Not more: a Paper server
+ * that gets the signal while it boots never ends, and a restart of CloudNet
+ * waits for it this long.
  */
-export const CLOUDNET_STOP_SECONDS = 15 * SERVICE_STOP_SECONDS;
+export const CLOUDNET_STOP_SECONDS = 3 * SERVICE_STOP_SECONDS;
+/**
+ * The last lines of a service's console that CloudNet keeps: what its log
+ * and its console in the panel start with. CloudNet's own number, 65, is
+ * less than a server writes while it starts. They come in one answer, every
+ * second while somebody watches: as many as fit into the relay's
+ * (RELAY_BODY_MAX) with each as long as a line is ever shown
+ * (CONSOLE_LINE_MAX).
+ */
+export const SERVICE_LOG_LINES = Math.floor(RELAY_BODY_MAX / CONSOLE_LINE_MAX);
 
 export const CLOUDNET_FUNCTIONS = `# ── A CloudNet node (--role cloudnet) ───────────────────────────────────────
 
@@ -779,6 +790,9 @@ AETHERA_LAUNCHER_CNL
   # OOMPolicy=continue: a service of CloudNet's the kernel ends as memory ran
   # out is one service less, which CloudNet sees; systemd's own choice would
   # be to stop all of them.
+  # temp/services: the folders of services that are not static. CloudNet takes
+  # them away when it stops, but not when its launcher ends it after 30 s, and
+  # looks at none of them again: hundreds of MB of each server, every time.
   cn_step=7
   cn_unit cloudnet.service <<AETHERA_UNIT
 [Unit]
@@ -797,6 +811,8 @@ RuntimeDirectory=cloudnet
 RuntimeDirectoryMode=0700
 Environment=CLOUDNET_CONFIG_LISTENERS=127.0.0.1%%$CN_NODE_PORT CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1 CLOUDNET_CONFIG_IPWHITELIST=127.0.0.1 CLOUDNET_CONFIG_JVMCOMMAND=$JAVA25
 Environment=CLOUDNET_CONFIG_IPALIASES=${PUBLIC_ADDRESS_NAME};$CN_PUBLIC_ADDRESS CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS=${SERVICE_STOP_SECONDS}
+Environment=CLOUDNET_CONFIG_MAXSERVICECONSOLELOGCACHESIZE=${SERVICE_LOG_LINES - 1}
+ExecStartPre=-/bin/rm -rf $CN_DIR/temp/services
 ExecStartPre=/usr/bin/mkfifo -m 0600 $CN_CONSOLE
 ExecStartPre=/bin/sh -c '[ ! -e $CN_HELPER_STATE/cluster/cluster.json ] || exec $CN_BIN/aethera-runner cloudnet-config'
 ExecStart=/bin/sh -c 'exec 3<>$CN_CONSOLE; exec "\\$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' $JAVA25

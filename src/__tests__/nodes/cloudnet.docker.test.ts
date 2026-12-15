@@ -435,12 +435,13 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       expect(ok(exec(m.name, "ip6tables -S INPUT"), "ip6tables INPUT")).toContain("-P INPUT DROP");
     }, 20 * MINUTE);
 
-    it("6b: CloudNet took the unit's settings: a name for the proxy's address, the node itself on 127.0.0.1, a minute for each stop", () => {
+    it("6b: CloudNet took the unit's settings: a name for the proxy's address, the node itself on 127.0.0.1, a minute for each stop, 256 lines of each log", () => {
       const config = JSON.parse(ok(exec(m.name, "cat /opt/cloudnet/config.json"), "config.json"));
       expect(config).toMatchObject({
         hostAddress: "127.0.0.1",
         ipAliases: { public: "0.0.0.0" },
         processTerminationTimeoutSeconds: 60,
+        maxServiceConsoleLogCacheSize: 255,
       });
       expect(ok(exec(m.name, "systemctl show cloudnet -p TimeoutStopUSec"), "show").trim()).toBe("TimeoutStopUSec=15min");
       expect(whenItEnds()).toEqual(["OOMPolicy=continue", "Restart=always"]);
