@@ -48,7 +48,7 @@ async function until<T>(what: string, look: () => Promise<T | false | null | und
   }
 }
 
-const seen = async (name: string): Promise<ServiceView | null> => (await view.networkServiceView(NETWORK, name)).service;
+const seen = async (name: string): Promise<ServiceView | null> => (await view.networkServiceView(access, name)).service;
 const inPhase = (name: string, phase: string, timeoutMs = 3 * MINUTE) =>
   until(`${name} to be ${phase}`, async () => {
     const service = await seen(name);

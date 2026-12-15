@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { activeCloudnetNode, networkFixture, setUpNetworkDb, type NetworkFixture } from "./fixture";
 import { lobby, stateWith, survival, task } from "./service-fixture";
+import { networkPermissionsOf } from "@/lib/networks/permissions";
 import type { NetworkState } from "@/lib/networks/state-types";
 
 // The record of a static service, made the first time it is seen, and the
@@ -41,6 +42,9 @@ beforeEach(async () => {
   states.set(f.id, stateWith(node));
 });
 
+/** The network for a member who holds everything there. */
+const of = (id: string) => ({ id, permissions: networkPermissionsOf("owner") });
+
 const stored = async () => (await NetworkServiceModel.find().sort({ name: 1 }).lean()).map((d) => d.name);
 
 describe("the record of a service", () => {
@@ -56,7 +60,7 @@ describe("the record of a service", () => {
     for (const name of ["Lobby-1", "Proxy-1", "Survival-2", "../1", ""]) {
       expect(await records.networkServiceRecord(f.id, name)).toBeNull();
     }
-    await view.listNetworkServices(f.id);
+    await view.listNetworkServices(of(f.id));
     expect(await stored()).toEqual(["Survival-1"]);
   });
 
@@ -91,10 +95,10 @@ describe("the record of a service", () => {
 });
 
 describe("the list of services", () => {
-  const names = async () => (await view.listNetworkServices(f.id)).services.map((s) => [s.name, s.listed, s.phase]);
+  const names = async () => (await view.listNetworkServices(of(f.id))).services.map((s) => [s.name, s.listed, s.phase]);
 
   it("has every service with its game mode, node, state and players", async () => {
-    const { services, ...rest } = await view.listNetworkServices(f.id);
+    const { services, ...rest } = await view.listNetworkServices(of(f.id));
     expect(rest).toEqual({ readAt: 1_765_000_000_000, stale: false, problem: null, bridge: true });
     expect(services.map((s) => [s.name, s.task, s.node, s.phase, s.players, s.minServices])).toEqual([
       ["Lobby-1", "Lobby", { id: node, name: "cn1", connected: true }, "running", 3, 1],
@@ -109,14 +113,14 @@ describe("the list of services", () => {
   });
 
   it("keeps a static one that CloudNet let go of, as stopped, on the node it was on; a rotating one is gone", async () => {
-    await view.listNetworkServices(f.id);
+    await view.listNetworkServices(of(f.id));
     states.set(f.id, stateWith(node, { services: [] }));
     expect(await names()).toEqual([["Survival-1", false, "stopped"]]);
-    expect((await view.listNetworkServices(f.id)).services[0]).toMatchObject({ uniqueId: null, players: null, node: { id: node } });
+    expect((await view.listNetworkServices(of(f.id))).services[0]).toMatchObject({ uniqueId: null, players: null, node: { id: node } });
   });
 
   it("drops one whose game mode is gone or rotates now, but keeps its record", async () => {
-    await view.listNetworkServices(f.id);
+    await view.listNetworkServices(of(f.id));
     for (const tasks of [[], [task("Survival")]]) {
       states.set(f.id, stateWith(node, { services: [], tasks }));
       expect(await names()).toEqual([]);
@@ -125,25 +129,25 @@ describe("the list of services", () => {
   });
 
   it("says nothing of the state of one while CloudNet was not read yet", async () => {
-    await view.listNetworkServices(f.id);
+    await view.listNetworkServices(of(f.id));
     states.set(f.id, stateWith(null, { readAt: null, stale: true, services: [], tasks: [] }));
     expect(await names()).toEqual([["Survival-1", false, null]]);
-    expect((await view.networkServiceView(f.id, "Survival-1")).service).toMatchObject({ phase: null, next: null });
-    expect(await view.networkServiceView(f.id, "Lobby-1")).toMatchObject({ readAt: null, stale: true, service: null });
+    expect((await view.networkServiceView(of(f.id), "Survival-1")).service).toMatchObject({ phase: null, next: null });
+    expect(await view.networkServiceView(of(f.id), "Lobby-1")).toMatchObject({ readAt: null, stale: true, service: null });
     // The node by the panel's own record of it, which the empty state does not have.
-    expect((await view.listNetworkServices(f.id)).services[0].node).toMatchObject({ id: node, name: "cn1" });
+    expect((await view.listNetworkServices(of(f.id))).services[0].node).toMatchObject({ id: node, name: "cn1" });
   });
 
   it("makes the record of a service of this network only", async () => {
     const other = await networkFixture();
     states.set(other.id, stateWith(null, { services: [] }));
-    await view.listNetworkServices(f.id);
-    expect((await view.listNetworkServices(other.id)).services).toEqual([]);
+    await view.listNetworkServices(of(f.id));
+    expect((await view.listNetworkServices(of(other.id))).services).toEqual([]);
   });
 });
 
 describe("what a start of one that is not listed would make", () => {
-  const next = async () => (await view.networkServiceView(f.id, "Survival-2")).service?.next;
+  const next = async () => (await view.networkServiceView(of(f.id), "Survival-2")).service?.next;
 
   it("is the lowest number that is free, whatever was asked for", async () => {
     const two = survival(node, { name: "Survival-2", uniqueId: "u2" });
@@ -162,16 +166,16 @@ describe("what a start of one that is not listed would make", () => {
 
 describe("one service", () => {
   it("is as the list has it, or none", async () => {
-    expect((await view.networkServiceView(f.id, "Lobby-1")).service).toMatchObject({ name: "Lobby-1", static: false, listed: true });
+    expect((await view.networkServiceView(of(f.id), "Lobby-1")).service).toMatchObject({ name: "Lobby-1", static: false, listed: true });
     states.set(f.id, stateWith(node, { services: [] }));
-    expect((await view.networkServiceView(f.id, "Lobby-1")).service).toBeNull();
-    expect((await view.networkServiceView(f.id, "Survival-1")).service).toBeNull();
+    expect((await view.networkServiceView(of(f.id), "Lobby-1")).service).toBeNull();
+    expect((await view.networkServiceView(of(f.id), "Survival-1")).service).toBeNull();
   });
 
   it("is made known by being looked at, and then stays when CloudNet lets go of it", async () => {
-    await view.networkServiceView(f.id, "Survival-1");
+    await view.networkServiceView(of(f.id), "Survival-1");
     expect(await stored()).toEqual(["Survival-1"]);
     states.set(f.id, stateWith(node, { services: [] }));
-    expect((await view.networkServiceView(f.id, "Survival-1")).service).toMatchObject({ listed: false, phase: "stopped", static: true });
+    expect((await view.networkServiceView(of(f.id), "Survival-1")).service).toMatchObject({ listed: false, phase: "stopped", static: true });
   });
 });

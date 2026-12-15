@@ -1,7 +1,9 @@
 import "server-only";
 
 import { listNodesOfNetwork } from "./network-nodes";
+import type { NetworkAccess } from "./network-access";
 import { getNetworkState } from "./network-state";
+import { stateFor } from "./network-state-view";
 import { nextNumber, numberOf } from "./service-names";
 import { listServiceRecords, rememberStaticServices, type NetworkServiceRecord } from "./service-records";
 import { stoppingOf } from "./service-stops";
@@ -10,10 +12,13 @@ import type { NetworkServiceState, NetworkState } from "./state-types";
 
 /**
  * The services of one network as its members see them (#59): the live state
- * (network-state.ts), and the static services the panel remembers that
+ * (network-state.ts) as this member may see it (stateFor), and the static services the panel remembers that
  * CloudNet does not list now. Reading them is what makes a static service
  * known: its record is made here.
  */
+
+/** The network, and what its member may do there. */
+type Viewer = Pick<NetworkAccess, "id" | "permissions">;
 
 type NodeNames = Map<string, { id: string; name: string; connected: boolean }>;
 
@@ -92,8 +97,9 @@ const facts = ({ readAt, stale, problem, bridge }: NetworkState): StateFacts => 
  * list is in it as long as its game mode is there and still static: one whose
  * game mode was deleted is gone, though its record (and its backups) stay.
  */
-export async function listNetworkServices(networkId: string): Promise<ServicesAnswer> {
-  const state = await getNetworkState(networkId);
+export async function listNetworkServices(access: Viewer): Promise<ServicesAnswer> {
+  const networkId = access.id;
+  const state = stateFor(access, await getNetworkState(networkId));
   const records = await rememberStaticServices(networkId, state.services);
   const nodes = await nodesOf(networkId, state, records);
   const names = new Set(state.services.map((s) => s.name));
@@ -108,8 +114,9 @@ export async function listNetworkServices(networkId: string): Promise<ServicesAn
 }
 
 /** One service of the network; none when it has ended, or never was. `name` is a checked one (isServiceName). */
-export async function networkServiceView(networkId: string, name: string): Promise<ServiceAnswer> {
-  const state = await getNetworkState(networkId);
+export async function networkServiceView(access: Viewer, name: string): Promise<ServiceAnswer> {
+  const networkId = access.id;
+  const state = stateFor(access, await getNetworkState(networkId));
   const now = state.services.find((s) => s.name === name);
   if (now) {
     const records = await rememberStaticServices(networkId, [now]);

@@ -149,6 +149,18 @@ describe("who may what", () => {
     expect(await entries()).toEqual([]);
   });
 
+  it("the services' ports are told to who may start and stop them, in the list and for one; to a viewer in neither", async () => {
+    const ports = async (user: FixtureUser) => {
+      const list = (await call("list", "GET", user)).body.services as { port: number | null }[];
+      const one = (await call("one", "GET", user, "Lobby-1")).body.service as { port: number | null };
+      return [...list.map((s) => s.port), one.port];
+    };
+    expect(await ports("viewer")).toEqual([null, null, null, null]);
+    const told = await ports("manager");
+    expect(told).toHaveLength(4);
+    for (const port of told) expect(port).toEqual(expect.any(Number));
+  });
+
   it("who is not in the network finds none, a superadmin of the panel neither, and nobody without a login", async () => {
     for (const [user, status] of [["outsider", 404], ["superadmin", 404], [null, 401]] as const) {
       for (const answer of [
