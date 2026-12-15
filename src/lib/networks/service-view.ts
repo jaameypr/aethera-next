@@ -77,7 +77,7 @@ function listed(s: NetworkServiceState, { networkId, state, nodes, tasks }: Look
     memory: s.memory,
     port: s.port,
     minServices: tasks.get(s.task)?.minServices ?? null,
-    stopping: s.phase === "stopped" ? null : stoppingOf(networkId, s, state.readAt),
+    stopping: s.phase === "stopped" ? null : (stoppingOf(networkId, s, state.readAt) ?? (s.phase === "stopping" ? { restart: false, forced: false } : null)),
     autoDelete: s.autoDelete ?? null,
     next: null,
   };

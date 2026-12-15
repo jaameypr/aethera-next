@@ -135,6 +135,21 @@ describe.skipIf(!ENABLED)("the live state of a network, against a real CloudNet"
     expect(latest!.problem).toBeNull();
   }, 6 * MINUTE);
 
+  it("S3b: one that ends by its own command is seen to end, and not to start, until its process is gone", async () => {
+    const { serviceNow } = await import("@/lib/networks/service-client");
+    const { uniqueId } = service("Survival-1")!;
+    const seen: string[] = [];
+    await client.cloudnetCommand(node, "service Survival-1 command stop");
+    for (const end = Date.now() + MINUTE; seen.at(-1) !== "stopped" && Date.now() < end; ) {
+      const { phase } = await serviceNow(node, uniqueId);
+      if (seen.at(-1) !== phase) seen.push(phase);
+    }
+    expect(seen).toEqual(["running", "stopping", "stopped"]);
+    await inPhase("Survival-1", "stopped", MINUTE);
+    await client.cloudnetCommand(node, "service Survival-1 start");
+    await inPhase("Survival-1", "running");
+  }, 6 * MINUTE);
+
   it("S4: while a stop holds CloudNet's REST API, the network is slow, never away", async () => {
     let wasStale = false;
     const watching = states.watchNetworkState(NETWORK, (state) => {

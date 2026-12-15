@@ -15,7 +15,7 @@ export interface Rect extends Point {
 }
 
 /** What state a box is in: its dot and its colour. The text says it as well. */
-export type Tone = "running" | "inRound" | "starting" | "stopped" | "away";
+export type Tone = "running" | "inRound" | "starting" | "stopping" | "stopped" | "away";
 
 export type BoxKind =
   /** The players, above everything. */

@@ -159,6 +159,8 @@ export function olderPanel(err: unknown): boolean {
  */
 type GenerationRule = "own" | "higher" | "notLower";
 
+const DAY_MS = 24 * 3_600_000;
+
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
     if (signal.aborted) return resolve();
@@ -716,10 +718,8 @@ export async function runChannel(options: {
             `To use this machine as a node again, enroll it anew: ${options.takeOff}, ` +
             "add a node in the panel and run the install command it shows. A restart of this runner asks the panel once more.",
         );
-        await new Promise<void>((resolve) => {
-          if (signal.aborted) return resolve();
-          signal.addEventListener("abort", () => resolve(), { once: true });
-        });
+        // A wait without a timer would let the process end, and systemd and Docker start one that ended anew.
+        while (!signal.aborted) await sleep(DAY_MS, signal);
         break;
       }
       if (err instanceof PanelRefused) {

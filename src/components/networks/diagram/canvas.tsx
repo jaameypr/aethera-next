@@ -42,6 +42,7 @@ const DOT: Record<Tone, string> = {
   inRound: "bg-warning",
   // A server takes up to a minute to start: one sees that it is at it.
   starting: "bg-info animate-pulse-soft",
+  stopping: "bg-muted-foreground animate-pulse-soft",
   stopped: "bg-muted-foreground",
   away: "bg-destructive",
 };

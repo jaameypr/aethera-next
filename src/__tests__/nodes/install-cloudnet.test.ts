@@ -129,7 +129,7 @@ ExecStart=/bin/sh -c 'exec 3<>/run/cloudnet/console; exec "$0" -Xms128M -Xmx128M
 Restart=always
 RestartSec=10
 SuccessExitStatus=143
-TimeoutStopSec=180
+TimeoutStopSec=300
 LimitNOFILE=65535
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -997,7 +997,7 @@ describe("the CloudNet part's values", () => {
     // They save at the same time, on one disk.
     expect(CLOUDNET_STOP_SECONDS).toBeGreaterThanOrEqual(2 * SERVICE_STOP_SECONDS);
     // A Paper server that still boots never ends by the signal: a restart of CloudNet waits this long for it.
-    expect(CLOUDNET_STOP_SECONDS).toBeLessThanOrEqual(3 * 60);
+    expect(CLOUDNET_STOP_SECONDS).toBeLessThanOrEqual(5 * 60);
     expect(CLOUDNET_FUNCTIONS).toContain(`\nTimeoutStopSec=${CLOUDNET_STOP_SECONDS}\n`);
   });
 
