@@ -10,8 +10,9 @@ import type { SseChannel } from "@/lib/api/sse";
 // asked of the database, so an account that is disabled or deleted is out at
 // once: each request asks (see guards), and a stream, which is one request
 // for as long as the page is open, ends with its account. So does a session
-// from before the account's password was changed: its token carries the number
-// the account had then (sessionEpoch), and a new password gives it the next.
+// from before the account got a new password or was disabled: its token
+// carries the number the account had then (sessionEpoch), and both give it the
+// next.
 
 /**
  * Whether the account is there, not disabled, and still of the number a

@@ -71,9 +71,9 @@ async function revokeTokens(which: Record<string, unknown>): Promise<void> {
 }
 
 /**
- * Ends every session of an account, as a new password does. What this does
- * not see (a login or an exchange under way) stores a token of the number the
- * account had before, which is not exchanged any more either.
+ * Ends every session of an account, as a new password and its disabling do.
+ * What this does not see (a login or an exchange under way) stores a token of
+ * the number the account had before, which is not exchanged any more either.
  */
 export async function revokeAccountSessions(userId: unknown): Promise<void> {
   await connectDB();

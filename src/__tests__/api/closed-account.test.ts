@@ -99,11 +99,36 @@ describe("a request with the token of an account that is closed", () => {
     expect((await route(await request(OTHER, "POST"), context())).status).toBe(503);
   });
 
-  it("works again once the account is enabled again", async () => {
+  it.each([
+    ["disabled", () => users.setEnabled(ID, false), () => users.setEnabled(ID, true)],
+    ["disabled by an edit", () => users.updateUser(ID, { enabled: false }), () => users.updateUser(ID, { enabled: true })],
+  ])("%s: stays out once the account is enabled again, and a new login is let in", async (_how, disable, enable) => {
+    const { startSession } = await import("@/lib/auth/sessions");
+    const { RefreshTokenModel } = await import("@/lib/db/models/refresh-token");
+    const account = async () => (await UserModel.findById(ID).select("roles sessionEpoch").lean())!;
     const route = guards.withAuth(async () => Response.json({ ok: true }));
-    await users.setEnabled(ID, false);
+    const before = await request(ID);
+    await startSession(await account(), true);
+    await startSession((await UserModel.findById(OTHER).select("roles sessionEpoch").lean())!, true);
+
+    await disable();
+    await enable();
+    expect((await route(before, context())).status).toBe(401);
+    // No refresh token gives a new one either; another account's is left alone.
+    expect(await RefreshTokenModel.countDocuments({ userId: ID, revoked: false })).toBe(0);
+    expect(await RefreshTokenModel.countDocuments({ userId: OTHER, revoked: false })).toBe(1);
+
+    const { token } = await jwt.signAccessToken(ID, [], (await account()).sessionEpoch);
+    const after = new NextRequest("http://localhost/api/x", { headers: { cookie: `access_token=${token}` } });
+    expect((await route(after, context())).status).toBe(200);
+  });
+
+  it("is not told out by an edit that leaves the account enabled", async () => {
+    const route = guards.withAuth(async () => Response.json({ ok: true }));
+    const before = await request(ID);
+    await users.updateUser(ID, { enabled: true, email: "new@test.local" });
     await users.setEnabled(ID, true);
-    expect((await route(await request(ID), context())).status).toBe(200);
+    expect((await route(before, context())).status).toBe(200);
   });
 
   it.each(CLOSED)("%s: a page and a server action send it to the login", async (_how, close) => {
@@ -265,7 +290,8 @@ describe("every part of the panel", () => {
   });
 
   it("streams through sseResponse, which the guards end with the account", () => {
-    expect(naming(/text\/event-stream/)).toEqual(["lib/api/sse.ts"]);
+    // The second asks for one: it is the browser's side.
+    expect(naming(/text\/event-stream/)).toEqual(["lib/api/sse.ts", "lib/streams/event-stream.ts"]);
   });
 
   it("says what a stream was opened with, for the guards to ask it again", () => {
@@ -273,7 +299,11 @@ describe("every part of the panel", () => {
     const told = [...naming(/\ballowed: /), ...naming(/\bwithPermission\(/)];
     const streaming = naming(/\bsseResponse\(/).filter((file) => file.startsWith("app/"));
     expect(streaming.length).toBeGreaterThan(3);
+    // A network's console looks at its right again itself, and says why it ends.
     // A runner has no account: its stream ends with its own session.
-    expect(streaming.filter((file) => !told.includes(file))).toEqual(["app/api/runner/channel/route.ts"]);
+    expect(streaming.filter((file) => !told.includes(file))).toEqual([
+      "app/api/networks/[key]/console/stream/route.ts",
+      "app/api/runner/channel/route.ts",
+    ]);
   });
 });

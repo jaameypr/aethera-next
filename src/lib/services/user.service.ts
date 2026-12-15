@@ -101,6 +101,21 @@ export async function createUser(
   return { user: userObj as PublicUser, tempPassword, emailSent };
 }
 
+/**
+ * The account's next number, written with what ends its sessions: whatever
+ * was opened with the one before is over, from that moment (see auth/account).
+ */
+const SESSIONS_OVER = { $inc: { ...COUNTED.$inc, sessionEpoch: 1 } };
+
+/**
+ * A disabled account's sessions end for good, not for as long as it is
+ * disabled: who had taken one over is not back in when it is enabled again.
+ */
+async function endSessions(id: string): Promise<void> {
+  accountClosed(id);
+  await revokeAccountSessions(id);
+}
+
 export async function updateUser(
   id: string,
   patch: {
@@ -126,13 +141,13 @@ export async function updateUser(
 
   const user = await UserModel.findOneAndUpdate(
     stillAs(id, expected),
-    { $set: update, ...COUNTED },
+    { $set: update, ...(update.enabled === false ? SESSIONS_OVER : COUNTED) },
     { returnDocument: "after" },
   )
     .select(NO_HASH)
     .lean<PublicUser>();
   if (!user) await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
-  if (user?.enabled === false) accountClosed(id);
+  if (user && update.enabled === false) await endSessions(id);
   return user;
 }
 
@@ -142,9 +157,12 @@ export async function setEnabled(
   expected?: RecordVersion,
 ): Promise<void> {
   await connectDB();
-  const result = await UserModel.updateOne(stillAs(id, expected), { $set: { enabled }, ...COUNTED });
+  const result = await UserModel.updateOne(stillAs(id, expected), {
+    $set: { enabled },
+    ...(enabled ? COUNTED : SESSIONS_OVER),
+  });
   if (result.matchedCount === 0) await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
-  else if (!enabled) accountClosed(id);
+  else if (!enabled) await endSessions(id);
 }
 
 /**
@@ -164,15 +182,8 @@ export async function deleteUser(userId: string, expected?: RecordVersion): Prom
   await leaveAllNetworks(id);
 }
 
-/**
- * A new password, and with it the account's next number: whatever was opened
- * with the one before is over, from the moment this is written (see
- * auth/account). In the same turn the refresh tokens are revoked.
- */
-const newPassword = (passwordHash: string) => ({
-  $set: { passwordHash },
-  $inc: { ...COUNTED.$inc, sessionEpoch: 1 },
-});
+/** A new password ends the sessions. In the same turn the refresh tokens are revoked. */
+const newPassword = (passwordHash: string) => ({ $set: { passwordHash }, ...SESSIONS_OVER });
 
 /**
  * Gives the account a new password, and mails it if it can. `check` refuses
