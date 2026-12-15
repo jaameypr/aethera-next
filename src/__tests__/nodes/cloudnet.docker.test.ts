@@ -298,7 +298,7 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
     // Networks are made on their own, and a node joins one by its id (#57).
     const addCloudnetNode = async (name: string) => {
       const { createNetwork } = await import("@/lib/networks/network.service");
-      const network = await createNetwork(`Network ${m.name} ${++networkCount}`, `n${networkCount}${m.name.slice(-6)}`, admin);
+      const network = await createNetwork(`Network ${m.name} ${++networkCount}`, `n${networkCount}${m.name.slice(-6)}`, await nodeMaker(admin));
       networkKey = network.key;
       return nodes.addNode(name, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
     };
@@ -713,9 +713,11 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       const stale = exec(
         m.name,
         [
+          // Before the helper's 5 s run: the copy of 120 MB takes seconds on a busy machine.
+          `cp -p ${BIN} ${BIN}.x`,
           `runuser -u aethera-runner -- perl -MIO::Socket::UNIX -e 'my $s = IO::Socket::UNIX->new(Peer => "/run/aethera-cloudnet-helper.sock") or die $!; sleep 4; print $s "{\\"verb\\":\\"update\\",\\"version\\":\\"${dead.version}\\"}\\n"; $s->flush; print <$s>;' > /tmp/stale &`,
           "sleep 2",
-          `cp -p ${BIN} ${BIN}.x && mv -f ${BIN}.x ${BIN}`,
+          `mv -f ${BIN}.x ${BIN}`,
           "wait",
           "cat /tmp/stale",
         ].join("\n"),
@@ -1071,7 +1073,7 @@ describe.skipIf(LOOP < 1)(`the CloudNet install, ${LOOP} times on one Debian 12`
     it(`install ${round} of ${LOOP}`, async () => {
       const since = ok(exec(m.name, "date +%s"), "date").trim();
       const { createNetwork } = await import("@/lib/networks/network.service");
-      const network = await createNetwork(`Loop ${round}`, `loop${round}`, admin);
+      const network = await createNetwork(`Loop ${round}`, `loop${round}`, await nodeMaker(admin));
       const { token } = await nodes.addNode(`loop-${round}`, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
       const started = Date.now();
       const run = await execAsync(m.name, `${setup.cloudnetInstallCommand(harness.panelUrl, token, 25565)} --ca-cert ${CA_FILE} --accept-eula`, {
