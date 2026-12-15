@@ -70,12 +70,16 @@ describe("the numbers both sides keep to", () => {
 });
 
 describe("a call the relay makes", () => {
-  it("is one of exactly four pairs", () => {
+  it("is one of exactly these pairs", () => {
     expect(RELAY_ALLOWED.map(([method, pattern]) => [method, pattern.source])).toEqual([
       ["GET", "^\\/api\\/v3\\/node$"],
       ["GET", "^\\/api\\/v3\\/node\\/ping$"],
       ["GET", "^\\/api\\/v3\\/node\\/logLines$"],
       ["POST", "^\\/api\\/v3\\/cluster\\/[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}\\/command$"],
+      ["GET", "^\\/api\\/v3\\/cluster$"],
+      ["GET", "^\\/api\\/v3\\/service$"],
+      ["GET", "^\\/api\\/v3\\/task$"],
+      ["GET", "^\\/api\\/v3\\/player\\/online$"],
     ]);
     expect(relayCallProblem("GET", "/api/v3/node")).toBeNull();
     expect(relayCallProblem("GET", "/api/v3/node/ping")).toBeNull();
@@ -104,7 +108,11 @@ describe("a call the relay makes", () => {
     ["POST", "/api/v3/cluster/.hidden/command"], ["POST", "/api/v3/cluster//command"],
     ["POST", `/api/v3/cluster/${"n".repeat(65)}/command`], ["POST", "/api/v3/cluster/Node-1/Command"],
     ["POST", "/api/v3/serviceVersion/load"], ["POST", "/api/v3/serviceVersion/install"],
-    ["GET", "/api/v3/service"], ["POST", "/api/v3/service/Lobby-1/start"], ["GET", "/api/v3/node/liveConsole"],
+    ["POST", "/api/v3/service/Lobby-1/start"],
+    // The four reads of #58 are for reading, and for nothing below them.
+    ["POST", "/api/v3/service"], ["POST", "/api/v3/task"], ["DELETE", "/api/v3/task"], ["PATCH", "/api/v3/cluster"],
+    ["POST", "/api/v3/player/online"], ["GET", "/api/v3/player/online/Steve"], ["GET", "/api/v3/player/onlineCount"],
+    ["GET", "/api/v3/node/liveConsole"],
     ["POST", "/api/v3/node/logLines"], ["GET", "/api/v3/node/loglines"], ["GET", "/api/v3/node/logLines/x"],
     ["GET", "/api/v3/Node"], ["GET", "/api/v3/node/ping/x"],
   ])("refuses %s %s, PATH_REFUSED", (method, path) => {
