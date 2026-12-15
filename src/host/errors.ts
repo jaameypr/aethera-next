@@ -48,7 +48,22 @@ export type HostErrorCode =
   /** CloudNet's REST API did not take the runner's credentials. */
   | "REST_AUTH_FAILED"
   /** A build a CloudNet runner is not replaced with: not signed, not newer, not the one ordered, or one is under way. */
-  | "UPDATE_REFUSED";
+  | "UPDATE_REFUSED"
+  // The files and backups of a CloudNet node's static services.
+  /** The path is a link, leads through one, or names a pipe or a device: never followed, never opened. */
+  | "LINK_REFUSED"
+  /** Something has the name already that a folder or a moved file is to get. */
+  | "FILE_EXISTS"
+  /** A text was to be saved over a file that is another one than it was read from. */
+  | "FILE_CHANGED"
+  /** A file opened as text that is none. */
+  | "NOT_TEXT"
+  /** The disk has no room for it, with a margin left free. */
+  | "NO_DISK_ROOM"
+  /** Another backup or restore of the service is under way, the backup is being used, or the service still runs. */
+  | "BACKUP_BUSY"
+  /** The node has no files helper: it was installed before there was one. */
+  | "FILES_HELPER_MISSING";
 
 /**
  * What a refusal names besides its code, for a page that says it in its
