@@ -481,6 +481,29 @@ describe("a CloudNet node in the list", () => {
     expect((within(row).getByRole("button", { name: "Restart CloudNet lobby" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("shows after a failed update the command that updates it by hand, a CloudNet node's and not a servers node's", () => {
+    const update = { state: "failed" as const, at: new Date().toISOString(), error: "The new runner had no session" };
+    render(
+      <NodesPanel
+        initialLocal={LOCAL}
+        initialNodes={[
+          { ...NODE, role: "servers" as const, update },
+          { ...CN_NODE, update },
+          { ...CN_NODE, id: "65f0000000000000000000c2", name: "fine" },
+        ]}
+        setup={{ ready: true }}
+        updateCommand="curl … --update"
+        cloudnetUpdateCommand="curl … --role cloudnet --update"
+      />,
+    );
+    const [, servers, failed, fine] = screen.getAllByTestId("node-row");
+    expect(within(failed).getByTestId("node-update-failed").textContent).toContain("The new runner had no session");
+    expect(within(failed).getByText(/run this on the node as root/)).toBeTruthy();
+    expect(within(failed).getByText("curl … --role cloudnet --update")).toBeTruthy();
+    expect(within(servers).getByTestId("node-update-failed")).toBeTruthy();
+    for (const row of [servers, fine]) expect(within(row).queryByText(/--update/)).toBeNull();
+  });
+
   it("shows its role, its CloudNet version and network, Ports… and the restart, and none of a servers node's actions", () => {
     render(
       <NodesPanel

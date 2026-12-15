@@ -4,6 +4,7 @@ import { addNode, isNodeName, listNodes, localHostRow, type CloudnetKind } from 
 import {
   cloudnetInstallCommand,
   cloudnetSetup,
+  cloudnetUpdateCommand,
   installCommand,
   isProxyPort,
   nodeSetup,
@@ -37,6 +38,7 @@ export const GET = withPermission("nodes.manage", async () => {
     networks,
     waitingNetworks,
     updateCommand: updateCommand(),
+    cloudnetUpdateCommand: cloudnetUpdateCommand(),
   });
 });
 

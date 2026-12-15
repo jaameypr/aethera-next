@@ -67,8 +67,11 @@ export function RunnerBadge({ node, t }: { node: RunnerNode; t: TFunction }) {
   return null;
 }
 
-/** The line under a node that says what its runner needs, and why. */
-export function RunnerNote({ node, t }: { node: RunnerNode; t: TFunction }) {
+/**
+ * The line under a node that says what its runner needs, and why; after a
+ * failed update with the command that does it on the node (`byHand`), if any.
+ */
+export function RunnerNote({ node, byHand = null, t }: { node: RunnerNode; byHand?: string | null; t: TFunction }) {
   if (node.state !== "active") return null;
   const failed = node.update?.state === "failed";
   const hint =
@@ -91,6 +94,12 @@ export function RunnerNote({ node, t }: { node: RunnerNode; t: TFunction }) {
               : t("admin.nodes.runner.failedNoReason")}
           </span>
         </p>
+      )}
+      {failed && byHand && (
+        <>
+          <p className="text-muted-foreground">{t("admin.nodes.runner.failedByHand")}</p>
+          <CopyableField value={byHand} />
+        </>
       )}
       {hint && <p className="text-muted-foreground">{hint}</p>}
     </div>

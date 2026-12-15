@@ -4,7 +4,7 @@ import { requirePermission } from "@/lib/auth/guards";
 import { connectDB } from "@/lib/db/connection";
 import { ProjectModel } from "@/lib/db/models/project";
 import { listNodes, localHostRow } from "@/lib/nodes/node.service";
-import { cloudnetSetup, nodeSetup, updateCommand } from "@/lib/nodes/setup";
+import { cloudnetSetup, cloudnetUpdateCommand, nodeSetup, updateCommand } from "@/lib/nodes/setup";
 import { listFreeNetworks, listWaitingNetworks } from "@/lib/networks/network.service";
 import { NodesPanel } from "@/components/admin/nodes-panel";
 
@@ -33,6 +33,7 @@ export default async function AdminNodesPage() {
       initialWaitingNetworks={waitingNetworks}
       projects={projects.map((p) => ({ key: p.key, name: p.name }))}
       updateCommand={updateCommand()}
+      cloudnetUpdateCommand={cloudnetUpdateCommand()}
     />
   );
 }

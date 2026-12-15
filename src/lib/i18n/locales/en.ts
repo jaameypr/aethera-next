@@ -435,6 +435,7 @@ export const en = {
         updateAll: "Update all runners",
         failed: "The last update failed: {error}",
         failedNoReason: "The last update failed",
+        failedByHand: "To update it by hand, run this on the node as root; CloudNet and its services keep running:",
         tooOldHint:
           "The runner on this node is too old for this panel. Its servers keep running, but the panel does nothing on this node until its runner is updated.",
         tooNewHint:
