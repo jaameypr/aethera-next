@@ -4,6 +4,8 @@ import mongoose from "mongoose";
 import { HostError, type HostErrorCode } from "@/host/errors";
 import { ProtocolError } from "@/host/protocol/check";
 import {
+  parseBulkDownload,
+  parseBulkUpload,
   parsePortSpec,
   parseRestCall,
   relayPathProblem,
@@ -23,6 +25,7 @@ import { OrderError, sendOrder } from "./outbox";
 import { isOnline } from "./presence";
 import { notServedMessage } from "./runner-support";
 import { isPanelReservedPort } from "./setup";
+import { assertTransferRoom, receiveForOrder, sendForOrder, type TransferPurpose } from "./transfer";
 
 /**
  * What the panel asks of a CloudNet node: its REST API through the relay,
@@ -70,6 +73,8 @@ const HOST_CODES = new Set<HostErrorCode>([
   "TOO_LARGE",
   "REFUSED",
   "NOT_FOUND",
+  "NO_DISK_ROOM",
+  "FILE_CUT_OFF",
 ]);
 
 /** Orders that did not reach a runner that answers, or that it could not take now. */
@@ -259,6 +264,58 @@ export async function cloudnetRest(nodeId: string, call: RestCall): Promise<Rest
   }
   const node = await reachableNode(nodeId);
   return order<RestAnswer>(node, "cloudnet.rest", checked);
+}
+
+/** Where bytes go to or come from at CloudNet's REST API: a template's endpoint (BULK_PATHS, protocol/cloudnet.ts). */
+export interface CloudnetBytes {
+  path: string;
+  query: Record<string, string>;
+}
+
+/** Whether the node is there and has a free slot for `purpose`: throws what a transfer would be refused with. */
+export async function assertCloudnetTransfer(nodeId: string, purpose: TransferPurpose): Promise<void> {
+  assertTransferRoom((await reachableNode(nodeId)).id, purpose);
+}
+
+/**
+ * Writes `data` to a file of a template on the node, through its runner: the
+ * runner has all of it, and that is `size` bytes, before CloudNet is given
+ * any. Whatever happens, a stream is let go of.
+ */
+export async function cloudnetUpload(
+  nodeId: string,
+  to: CloudnetBytes,
+  data: Uint8Array | ReadableStream<Uint8Array>,
+  size: number,
+  purpose: TransferPurpose,
+): Promise<void> {
+  let node: CloudnetNode;
+  try {
+    node = await reachableNode(nodeId);
+  } catch (err) {
+    if (!(data instanceof Uint8Array)) await data.cancel().catch(() => {});
+    throw err;
+  }
+  await sendForOrder(node.id, data, purpose, ({ transfer }) =>
+    order<void>(node, "cloudnet.restUpload", parseBulkUpload({ ...to, transfer, size })),
+  );
+}
+
+/**
+ * What the node's CloudNet gives for `from`, as a stream, at most `maxBytes`
+ * of it. It is there once the runner has all of it: CloudNet is done with it
+ * by then, however long the stream is read.
+ */
+export async function cloudnetDownload(
+  nodeId: string,
+  from: CloudnetBytes,
+  maxBytes: number,
+  purpose: TransferPurpose,
+): Promise<{ stream: ReadableStream<Uint8Array>; size: number | null }> {
+  const node = await reachableNode(nodeId);
+  return receiveForOrder(node.id, purpose, { maxBytes }, ({ transfer }) =>
+    order<void>(node, "cloudnet.restDownload", parseBulkDownload({ ...from, transfer })),
+  );
 }
 
 export async function cloudnetHostMetrics(nodeId: string): Promise<HostMetrics> {

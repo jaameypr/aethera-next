@@ -18,7 +18,17 @@ describe("the action groups", () => {
 
   it("have a network group with the network's own actions, and the member group its member actions", () => {
     const group = (key: string) => ACTION_GROUPS.find((g) => g.key === key)?.actions ?? [];
-    expect(group("network")).toEqual(["NETWORK_CREATED", "NETWORK_UPDATED", "NETWORK_CONSOLE_COMMAND"]);
+    expect(group("network")).toEqual([
+      "NETWORK_CREATED",
+      "NETWORK_UPDATED",
+      "NETWORK_CONSOLE_COMMAND",
+      "NETWORK_TEMPLATE_CREATED",
+      "NETWORK_TEMPLATE_DELETED",
+      "NETWORK_TEMPLATE_FILE_WRITTEN",
+      "NETWORK_TEMPLATE_FILE_DELETED",
+      "NETWORK_TEMPLATE_FOLDER_CREATED",
+      "NETWORK_TEMPLATE_UNPACKED",
+    ]);
     expect(group("node")).not.toContain("NETWORK_CREATED");
     for (const action of ["NETWORK_MEMBER_ADDED", "NETWORK_MEMBER_ROLE_CHANGED", "NETWORK_MEMBER_REMOVED"] as const) {
       expect(PROJECT_LOG_ACTIONS).toContain(action);
