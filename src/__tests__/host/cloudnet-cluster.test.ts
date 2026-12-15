@@ -105,6 +105,7 @@ function machine() {
       m.addresses = [...new Set([...m.addresses, address])];
     },
     linkUp: async () => step("linkUp"),
+    giveUpSooner: async () => step("giveUpSooner"),
     fallbackRoute: async (range, on) => {
       step("fallbackRoute");
       if (on) m.routes.add(range);
@@ -380,6 +381,23 @@ describe("setting a node's peers", () => {
     expect(await keeper.up()).toMatch(/10\.80\.3\.1, 1 peer/);
     expect(m).toMatchObject({ link: true, addresses: ["10.80.3.1"], routes: new Set([RANGE]) });
     expect(m.calls).not.toContain("allow");
+  });
+
+  it("makes the machine give up a node that is gone sooner, at boot too, and is in place where that cannot be set", async () => {
+    const { m, keeper } = machine();
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await keeper.up();
+      expect(m.calls).not.toContain("giveUpSooner");
+      await keeper.wireguard(spec(peer(2)), PORTS);
+      expect(m.calls).toContain("giveUpSooner");
+      Object.assign(m, { link: false, addresses: [], calls: [], fail: "giveUpSooner" });
+      expect(await keeper.up()).toMatch(/1 peer/);
+      expect(m.calls).toContain("giveUpSooner");
+      expect(error).toHaveBeenCalledWith(expect.stringContaining("giveUpSooner failed"));
+    } finally {
+      error.mockRestore();
+    }
   });
 });
 
@@ -844,8 +862,15 @@ describe("the programs", () => {
       if (text instanceof Error) throw text;
       return text;
     };
-    return { interfaces: () => nics, routes: () => read("routes"), read };
+    const write = async (file: string, text: string) => void (all[file] = text);
+    return { interfaces: () => nics, routes: () => read("routes"), read, write };
   };
+
+  it.each([["15\n", "8"], ["9\n", "8"], ["8\n", "8\n"], ["5\n", "5\n"]])("make a machine that tries a silent connection %j times try it %j times", async (before, after) => {
+    const there = computer({ "/proc/sys/net/ipv4/tcp_retries2": before });
+    await realWireguardSystem(there).giveUpSooner();
+    expect(await there.read("/proc/sys/net/ipv4/tcp_retries2")).toBe(after);
+  });
 
   it("read the machine's routes of every table with every gateway, the default one's too, without the cluster's own", async () => {
     expect(routedNetworks(ROUTE_TABLE, "aethera0")).toEqual([

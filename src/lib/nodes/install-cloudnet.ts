@@ -165,6 +165,16 @@ export const CLOUDNET_STOP_SECONDS = 5 * SERVICE_STOP_SECONDS;
  */
 export const SERVICE_LOG_LINES = Math.floor(RELAY_BODY_MAX / CONSOLE_LINE_MAX);
 
+/**
+ * How long a node of a cluster may say nothing before the others take it for
+ * gone; CloudNet's own is 30 s. When a machine is lost without a word, each
+ * CloudNet that writes to it soon waits until the kernel gives the connection
+ * up, and sends nobody anything meanwhile. With 30 s the first one to go on
+ * would throw out all the others that still wait, though only one is lost.
+ * So this is longer than any kernel takes for that (17 minutes, by default).
+ */
+const NODE_SILENT_MS = 20 * 60_000;
+
 export const CLOUDNET_FUNCTIONS = `# ── A CloudNet node (--role cloudnet) ───────────────────────────────────────
 
 # Every path of the system the CloudNet install touches is in one of these,
@@ -864,7 +874,7 @@ Environment=CLOUDNET_CONFIG_MAXSERVICECONSOLELOGCACHESIZE=${SERVICE_LOG_LINES - 
 ExecStartPre=-/bin/rm -rf $CN_DIR/temp/services
 ExecStartPre=/usr/bin/mkfifo -m 0600 $CN_CONSOLE
 ExecStartPre=/bin/sh -c '[ ! -e $CN_HELPER_STATE/cluster/cluster.json ] || exec $CN_BIN/aethera-runner cloudnet-config'
-ExecStart=/bin/sh -c 'exec 3<>$CN_CONSOLE; exec "\\$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' $JAVA25
+ExecStart=/bin/sh -c 'exec 3<>$CN_CONSOLE; exec "\\$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -Dcloudnet.max.node.idle.millis=${NODE_SILENT_MS} -jar launcher.jar <&3 3<&-' $JAVA25
 Restart=always
 RestartSec=10
 SuccessExitStatus=143
