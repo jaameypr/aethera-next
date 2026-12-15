@@ -978,7 +978,8 @@ export const de = {
   networks: {
     list: {
       title: "Netzwerke",
-      subtitle: "{count} Netzwerk(e)",
+      subtitleOne: "1 Netzwerk",
+      subtitle: "{count} Netzwerke",
       noNetworksDesc: "Du bist noch in keinem Netzwerk",
       noNetworksHint: "Ein Netzwerk ist eine Gruppe von CloudNet-Nodes, die zusammenarbeiten. Erstelle eines oder bitte seinen Eigentümer, dich hinzuzufügen.",
       noNetworksHintNoCreate: "Ein Netzwerk ist eine Gruppe von CloudNet-Nodes, die zusammenarbeiten. Bitte seinen Eigentümer, dich hinzuzufügen.",
@@ -1012,7 +1013,7 @@ export const de = {
       networkNotFound: "Dieses Netzwerk gibt es nicht, oder du bist nicht darin.",
       networkForbidden: "Deine Rolle in diesem Netzwerk erlaubt das nicht.",
       forbidden: "Das darfst du nicht.",
-      badKey: "Ein Key hat 2 bis 32 Kleinbuchstaben und Ziffern, in Gruppen, die einzelne Bindestriche verbinden.",
+      badKey: "Ein Key hat 2 bis 32 Zeichen: Kleinbuchstaben, Ziffern und dazwischen einzelne Bindestriche.",
       badName: "Ein Name hat 1 bis 40 Zeichen.",
       badDescription: "Eine Beschreibung hat höchstens 500 Zeichen.",
       nothingToChange: "Es gibt nichts zu ändern.",
@@ -1036,7 +1037,7 @@ export const de = {
       key: "Key",
       keyPlaceholder: "lobby-netzwerk",
       keyHint: "Steht in der Adresse der Seiten des Netzwerks. Er lässt sich nicht ändern.",
-      keyRule: "Ein Key hat 2 bis 32 Kleinbuchstaben und Ziffern, in Gruppen, die einzelne Bindestriche verbinden.",
+      keyRule: "Ein Key hat 2 bis 32 Zeichen: Kleinbuchstaben, Ziffern und dazwischen einzelne Bindestriche.",
       keyReserved: "„{key}“ ist für eine Seite des Panels reserviert. Wähl einen anderen Key.",
       stepAnnounce: "Schritt {n} von {total}: {name}",
       openExisting: "Das Netzwerk {key} öffnen",
@@ -1051,7 +1052,7 @@ export const de = {
       nodeNameHint: "1 bis 40 Kleinbuchstaben, Ziffern und Bindestriche; kein Bindestrich am Anfang oder Ende.",
       proxyPort: "Proxy-Port",
       proxyPortHint: "Der Port, auf dem Spieler den Proxy erreichen. 25565 ist der von Minecraft.",
-      portRule: "Ein Port von 1024 bis 65535, und keiner von 1410, 2812 und 51820.",
+      portRule: "Ein Port von 1024 bis 65535, aber nicht 1410, 2812 oder 51820: Die braucht der Node selbst.",
       createCommand: "Befehl erstellen",
       later: "Einen Node später hinzufügen",
       askNodeAdmin:
@@ -1064,7 +1065,7 @@ export const de = {
       title: "Führe das auf dem neuen Rechner aus",
       copy: "Kopieren",
       copied: "Kopiert",
-      hint: "Wird nur jetzt angezeigt. Er funktioniert einmal, 15 Minuten lang (bis {time}).",
+      hint: "Der Befehl wird nur jetzt angezeigt. Er funktioniert einmal, 15 Minuten lang (bis {time}).",
       eula: "Die Installation fragt dich, ob du die Minecraft-EULA akzeptierst.",
       rootWarning:
         "Die Installation läuft dort als root und richtet CloudNet und einen Runner für das Panel ein. Nimm nur einen Rechner, der dafür gedacht ist.",
@@ -1103,7 +1104,7 @@ export const de = {
       cancel: "Abbrechen",
       remove: "Entfernen",
       roleDesc: {
-        admin: "Alles, auch Mitglieder, Einstellungen und die Node-Konsole",
+        admin: "Alles, auch Mitglieder, Einstellungen und die CloudNet-Konsole",
         manager: "Services, Konsole, Dateien, Templates, Backups und Spieler",
         viewer: "Sieht das Netzwerk, seine Nodes und seine Mitglieder",
       },
@@ -1138,7 +1139,7 @@ export const de = {
       key: "Key",
       cloudnetVersion: "CloudNet-Version",
       versionUnknown: "nicht festgelegt",
-      readOnlyHint: "Key und CloudNet-Version werden beim Erstellen des Netzwerks festgelegt und lassen sich hier nicht ändern.",
+      readOnlyHint: "Der Key lässt sich nicht ändern. Die CloudNet-Version ändert sich mit einem Update von CloudNet im Tab Nodes.",
       errors: { save: "Die Einstellungen konnten nicht gespeichert werden." },
     },
     nodes: {
@@ -1778,6 +1779,7 @@ export const de = {
       placeholder: "Befehl eingeben…",
       sendFailed: "Befehl konnte nicht gesendet werden",
       networkError: "Netzwerkfehler beim Senden des Befehls",
+      line: "Zeile",
       lines: "Zeilen",
       loadLogs: "Logs laden",
       loadingLogs: "Lade Logs…",
@@ -1785,6 +1787,7 @@ export const de = {
       serverMustRun: "Server muss laufen",
     },
     logs: {
+      linesOne: "{count} Zeile",
       lines: "{count} Zeilen",
       filterAll: "Alle",
       clear: "Leeren",
@@ -2848,7 +2851,7 @@ export const de = {
         NETWORK_MEMBER_ADDED: "Netzwerkmitglied hinzugefügt",
         NETWORK_MEMBER_ROLE_CHANGED: "Netzwerkrolle geändert",
         NETWORK_MEMBER_REMOVED: "Netzwerkmitglied entfernt",
-        NETWORK_CONSOLE_COMMAND: "Node-Konsolenbefehl",
+        NETWORK_CONSOLE_COMMAND: "Befehl in der CloudNet-Konsole",
         NETWORK_PLAYER_KICKED: "Spieler geworfen",
         NETWORK_PLAYER_SENT: "Spieler geschickt",
         NETWORK_TEMPLATE_CREATED: "Template angelegt",
@@ -3022,7 +3025,7 @@ export const de = {
     insert: "Einfügen",
     insertCommand: "{command} einfügen",
     pasteOneLine: "Nur die erste der {count} eingefügten Zeilen wurde übernommen: Die Konsole nimmt einen Befehl auf einmal.",
-    accessLost: "Du hast keinen Zugriff mehr auf diese Konsole. Frage einen Admin dieses Netzwerks.",
+    accessLost: "Du hast keinen Zugriff mehr auf diese Konsole. Frag einen Admin dieses Netzwerks.",
     loginEnded: "Deine Anmeldung ist abgelaufen. Melde dich neu an und verbinde dich dann noch einmal.",
     nodeRemoved: "Dieser Node wurde aus diesem Netzwerk entfernt oder widerrufen, deshalb ist seine Konsole beendet.",
     replaced:
@@ -3151,6 +3154,10 @@ export const de = {
       "Neu starten geht hier nicht: CloudNet löscht diesen Service, wenn er stoppt, und er wäre weg. Stoppe ihn stattdessen.",
     noRestartMin:
       "Neu starten geht hier nicht: CloudNet löscht diesen Service, wenn er stoppt. Stoppe ihn stattdessen, dann startet CloudNet wieder einen, denn es hält mindestens {min} von {mode} am Laufen.",
+    noRestartStatic:
+      "Neu starten geht hier nicht: CloudNet lässt diesen Service los, wenn er stoppt. Seine Dateien bleiben auf dem Node. Stoppe ihn und starte ihn dann wieder.",
+    noRestartStaticMin:
+      "Neu starten geht hier nicht: CloudNet lässt diesen Service los, wenn er stoppt. Seine Dateien bleiben auf dem Node. Stoppe ihn, dann startet CloudNet ihn vielleicht von selbst wieder, denn es hält mindestens {min} von {mode} am Laufen.",
     startsAnother:
       "{name} lässt sich gerade nicht starten: CloudNet gibt einem neuen Service von {mode} die kleinste freie Nummer, darum käme {other} an seiner Stelle, ohne seine Dateien. Starte zuerst {other}.",
     toList: "Zu den Services",
@@ -3174,6 +3181,7 @@ export const de = {
     nodeAway: "Der Node {node} ist nicht verbunden, darum geht mit diesem Service gerade nichts.",
     nodeSilent:
       "CloudNet auf dem Node {node} läuft nicht oder ist vom Netzwerk abgeschnitten, darum geht mit diesem Service gerade nichts. Du siehst, was zuletzt bekannt war.",
+    nodesOld: "{nodes}: nicht erreichbar. Services dort sind ausgegraut und so gezeigt, wie sie zuletzt bekannt waren.",
     notListed: "CloudNet hat diesen Service beim Stoppen losgelassen. Seine Dateien sind noch auf dem Node.",
     accessLost: "Du hast hierauf keinen Zugriff mehr. Frag einen Admin dieses Netzwerks.",
     loginEnded: "Deine Anmeldung ist abgelaufen. Melde dich neu an.",
@@ -3196,7 +3204,7 @@ export const de = {
     },
     logs: {
       label: "Letzte Zeilen von {name}",
-      hint: "CloudNet behält nur die letzten Zeilen eines Service. Das ganze Log eines statischen Service liegt in seinen Dateien.",
+      hint: "CloudNet behält nur die letzten Zeilen eines Services. Das ganze Log eines statischen Services liegt in seinen Dateien.",
       refresh: "Aktualisieren",
       none: "CloudNet hat keine Zeilen von diesem Service.",
       failed: "Die Zeilen waren nicht lesbar.",
@@ -3213,7 +3221,7 @@ export const de = {
       otherNode:
         "CloudNet startet ihn vielleicht auf einem anderen Node, ohne seine Dateien. Erlaube seinem Spielmodus nur den Node mit seinen Dateien und starte ihn dann.",
       notStarted: "CloudNet hat ihn nicht gestartet: Gerade nimmt ihn kein Node.",
-      noRestart: "CloudNet löscht diesen Service, wenn er stoppt, und kann ihn darum nicht neu starten. Stoppe ihn stattdessen.",
+      noRestart: "CloudNet behält diesen Service nicht, wenn er stoppt, und kann ihn darum nicht neu starten. Stoppe ihn stattdessen.",
       nodeOffline: "Der Node ist nicht verbunden, darum ist nichts passiert.",
       unreachable: "Der Node oder CloudNet darauf antwortet gerade nicht. Versuch es gleich noch einmal.",
       cloudnetAway: "CloudNet auf dem Node antwortet nicht.",
@@ -3224,7 +3232,7 @@ export const de = {
       commandLimit: "Zu viele Befehle in kurzer Zeit. Warte eine Minute und versuch es dann noch einmal.",
       commandLines: "Ein Befehl ist eine einfache Zeile ohne Zeilenumbrüche und unsichtbare Zeichen.",
       commandCloudnet:
-        "Das wäre ein Befehl für CloudNet selbst, nicht für diesen Service. Befehle für CloudNet gehören in den Konsolen-Tab des Netzwerks.",
+        "Das wäre ein Befehl für CloudNet selbst, nicht für diesen Service. Befehle für CloudNet gehören in den Tab CloudNet-Konsole des Netzwerks.",
     },
   },
   networkPlayers: {
@@ -3273,7 +3281,7 @@ export const de = {
     sent: "Der Auftrag, {name} zu {server} zu schicken, wurde gegeben.",
     errors: {
       load: "Die Spielerliste konnte nicht geladen werden.",
-      generic: "Das hat nicht geklappt. Versuche es noch einmal.",
+      generic: "Das hat nicht geklappt. Versuch es noch einmal.",
       cloudnet: "CloudNet hat es abgelehnt.",
       playerNotFound: "Dieser Spieler ist nicht mehr online.",
       noBridge: "Das Bridge-Modul von CloudNet ist nicht installiert, darum gibt es keine Spieler.",
@@ -3446,6 +3454,9 @@ export const de = {
         "Jemand hat {path} gespeichert, nachdem du sie geöffnet hast. Deine Fassung wurde deshalb nicht gespeichert. Lade die andere Fassung und verliere deine Änderungen, oder überschreibe sie mit deiner.",
       changedLoad: "Andere Fassung laden",
       changedOverwrite: "Mit meiner überschreiben",
+      leaveTitle: "Änderungen verwerfen?",
+      leaveText: "{path} hat Änderungen, die nicht gespeichert sind. Öffnest du eine andere Datei, gehen sie verloren.",
+      leaveButton: "Verwerfen",
     },
   },
   networkFirstSteps: {
@@ -3719,6 +3730,7 @@ export const de = {
       stopped: "Erstellt, während der Service gestoppt war.",
       none: "Erstellt, während er lief. Er ist kein Server mit Welten zum Speichern.",
     },
+    skippedOne: "Ein Link oder eine besondere Datei ist nicht darin.",
     skipped: "{count} Links oder besondere Dateien sind nicht darin.",
     cut: "Dateien, die sich beim Lesen geändert haben: {count}. Sie sind darin, aber ihr Ende fehlt.",
     missing: "Dieses Backup liegt nicht mehr auf seinem Node.",
@@ -3729,7 +3741,7 @@ export const de = {
       failed: "Wiederherstellen fehlgeschlagen, {when}: {why}",
       unknown: "Wie das Wiederherstellen von {when} ausging, hat niemand gesehen. Sieh dir den Service an, bevor du es noch einmal versuchst.",
       leftStart: "Die Dateien sind an ihrem Platz, aber CloudNet hat den Service nicht wieder gestartet. Starte ihn selbst.",
-      leftMaintenance: "{mode} wurde dafür in Wartung gesetzt, und CloudNet hat die Wartung nicht wieder beendet. Ein Admin des Netzwerks kann es im Tab Konsole: tasks task {mode} set maintenance false",
+      leftMaintenance: "{mode} wurde dafür in Wartung gesetzt, und CloudNet hat die Wartung nicht wieder beendet. Ein Admin des Netzwerks kann es im Tab CloudNet-Konsole: tasks task {mode} set maintenance false",
     },
     download: "Backup von {name} vom {when} herunterladen",
     restore: "Backup von {name} vom {when} wiederherstellen",
@@ -3743,7 +3755,7 @@ export const de = {
       restoreUnconfirmed: "Bei diesem Backup hat der Server nicht bestätigt, dass er die Welt gespeichert hat. Die letzten Minuten davor können fehlen.",
       restoreStop: "Der Service wird dafür gestoppt und danach wieder gestartet, wenn er jetzt läuft. Spieler darauf werden verschoben oder getrennt.",
       restoreMaintenance:
-        "CloudNet hält mindestens {min} Services von {mode} am Laufen. Damit es nicht mittendrin einen startet, ist {mode} so lange in Wartung: Normale Spieler kommen dann auf keinen seiner Services.",
+        "CloudNet hält mindestens {min} von {mode} am Laufen. Damit es nicht mittendrin einen startet, ist {mode} so lange in Wartung: Normale Spieler kommen dann auf keinen seiner Services.",
       restoreSafe: "Geht es schief, bleiben die Dateien, wie sie jetzt sind.",
       restoreButton: "Wiederherstellen",
       deleteTitle: "Dieses Backup löschen?",
@@ -3762,14 +3774,17 @@ export const de = {
       save: "Speichern",
       savedText: "Gespeichert. Es gilt nach dem nächsten Backup.",
       all: "Alle Backups bleiben, bis du sie löschst.",
-      keepOnly: "Die neuesten {keep} Backups jedes Services bleiben.",
+      keepOnly: "Von jedem Service bleiben die neuesten Backups, höchstens {keep}.",
+      daysOnlyOne: "Backups bleiben einen Tag.",
       daysOnly: "Backups bleiben {days} Tage.",
-      both: "Die neuesten {keep} Backups jedes Services bleiben, höchstens {days} Tage.",
+      bothOne: "Von jedem Service bleiben die neuesten Backups, höchstens {keep}, und höchstens einen Tag.",
+      both: "Von jedem Service bleiben die neuesten Backups, höchstens {keep}, und höchstens {days} Tage.",
       invalid: "Gib eine ganze Zahl von 1 bis {max} ein oder lass das Feld leer.",
     },
     errors: {
       generic: "Das hat nicht geklappt. Versuch es noch einmal.",
       load: "Die Backups konnten nicht geladen werden.",
+      nodeAway: "Er ist gerade nicht verbunden.",
       busy: "Der Node arbeitet schon an einem Backup dieses Services oder an so vielen, wie er auf einmal schafft. Versuch es noch einmal, wenn das fertig ist.",
       nodeUpdating: "Auf diesem Node wird gerade CloudNet oder der Runner aktualisiert. Versuch es noch einmal, wenn das fertig ist.",
       inUse: "Dieses Backup wird gerade erstellt, wiederhergestellt oder heruntergeladen.",

@@ -129,6 +129,20 @@ describe("the list", () => {
     expect(row.textContent).not.toContain("changed while they were read");
   });
 
+  it("says one as one", async () => {
+    answer.backups = [backup({ skipped: 1 })];
+    answer.rule = { keep: 1, days: 1 };
+    const [row] = await show();
+    expect(row.textContent).toContain("One link or special file is not in it.");
+    expect(screen.getByText("The newest backups of each service are kept, at most 1, and for one day at most.")).toBeTruthy();
+  });
+
+  it("says of a node that is away no more than that", async () => {
+    answer.problems = [{ node: "cn1", code: "NODE_OFFLINE" }];
+    await show();
+    expect(screen.getByText("cn1 cannot say which backups it has: It is not connected right now.")).toBeTruthy();
+  });
+
   it("tells files that were cut short from links that are not in it", async () => {
     answer.backups = [backup({ cut: 3 })];
     const [row] = await show();
@@ -297,7 +311,7 @@ describe("what is kept", () => {
   it("is said to everyone, and changed only by who may change the settings", async () => {
     answer.rule = { keep: 5, days: 30 };
     await show();
-    expect(screen.getByText("The newest 5 backups of each service are kept, for 30 days at most.")).toBeTruthy();
+    expect(screen.getByText("The newest backups of each service are kept, at most 5, and for 30 days at most.")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });
 

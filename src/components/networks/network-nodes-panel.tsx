@@ -270,7 +270,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
         {data?.nodes.map((node) => {
           const place = cluster.view?.nodes.find((one) => one.id === node.id);
           return (
-          <Card key={node.id} data-testid="network-node-row" className={cn(node.state === "revoked" && "opacity-60")}>
+          <Card key={node.id} data-testid="network-node-row" className={cn(node.state === "revoked" && "border-dashed bg-muted grayscale")}>
             <CardContent className="flex flex-wrap items-center gap-x-4 gap-y-2 p-4">
               <div
                 className={cn(

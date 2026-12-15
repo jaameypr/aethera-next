@@ -314,6 +314,18 @@ describe("the frame of a service's page", () => {
     expect(button("Restart Lobby-1").disabled).toBe(false);
   });
 
+  it("does not say that a static service is deleted: its files stay", async () => {
+    routes[ONE] = one(view({ static: true, minServices: 0 }));
+    frame();
+    await screen.findByText(/There is no restart: CloudNet lets go of this service when it stops\. Its files stay on the node/);
+    cleanup();
+    // Nothing can be done now, so nothing is advised.
+    routes[ONE] = one(view({ static: true, old: true }));
+    frame();
+    await screen.findByText(/nothing can be done with this service/);
+    expect(screen.queryByText(/There is no restart/)).toBeNull();
+  });
+
   it("says that a stop takes its time, instead", async () => {
     routes[ONE] = one(view({ stopping: { restart: false, forced: false } }));
     frame();

@@ -15,7 +15,8 @@ import { backupErrorText, codeOf } from "./disk-error-text";
 export function RuleText({ rule }: { rule: BackupRule }) {
   const { t } = useLocale();
   const { keep, days } = rule;
-  const key = keep !== null && days !== null ? "both" : keep !== null ? "keepOnly" : days !== null ? "daysOnly" : "all";
+  const limits = keep !== null && days !== null ? "both" : keep !== null ? "keepOnly" : days !== null ? "daysOnly" : "all";
+  const key = days === 1 ? `${limits}One` : limits;
   return <p className="text-sm text-muted-foreground">{t(`networkBackups.rule.${key}`, { keep: keep ?? 0, days: days ?? 0 })}</p>;
 }
 
@@ -88,7 +89,7 @@ export function BackupRuleForm({ networkKey, rule, onSaved }: { networkKey: stri
       <CardContent className="p-6">
         <form className="space-y-4" onSubmit={save}>
           <div className="space-y-1">
-            <h3 className="text-sm font-semibold">{t("networkBackups.rule.title")}</h3>
+            <h2 className="text-sm font-semibold">{t("networkBackups.rule.title")}</h2>
             <p className="text-xs text-muted-foreground">{t("networkBackups.rule.text")}</p>
           </div>
           <div className="flex flex-wrap gap-4">

@@ -68,7 +68,9 @@ interface UploadRow {
 
 type PendingAction =
   | { type: "delete"; path: string; isDirectory: boolean }
-  | { type: "move"; from: string; to: string };
+  | { type: "move"; from: string; to: string }
+  /** Opens `to`, though the open file has changes that are not saved. */
+  | { type: "leave"; path: string; to: string };
 
 const DRAG_TYPE = "application/x-aethera-path";
 
@@ -148,13 +150,15 @@ export function FileManager({ source }: { source: FileSource }) {
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [fileContent, setFileContent] = useState<string>("");
   /** The file the editor holds the content of, and the version it was read in. None while one is read, or could not be. */
-  const [opened, setOpened] = useState<{ path: string; version?: string } | null>(null);
+  const [opened, setOpened] = useState<{ path: string; version?: string; saved: string } | null>(null);
   /** The newest open: an answer of an earlier one is of a file nobody looks at any more. */
   const opening = useRef(0);
   /** A save the source refused, as the file changed meanwhile. */
   const [changed, setChanged] = useState<string | null>(null);
   const [making, setMaking] = useState<{ what: "file" | "folder"; folder: string } | null>(null);
   const [loading, setLoading] = useState(true);
+  /** The last reading of the top folder failed: an empty list says nothing then. */
+  const [unread, setUnread] = useState(false);
   const [isPending, startTransition] = useTransition();
   const [dragOverPath, setDragOverPath] = useState<string | null>(null);
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
@@ -194,7 +198,9 @@ export function FileManager({ source }: { source: FileSource }) {
   async function fetchTree() {
     try {
       setTop(await source.list(""));
+      setUnread(false);
     } catch (err) {
+      setUnread(true);
       toast.error((err instanceof Error && err.message) || t("servers.files.loadFailed"));
     } finally {
       setLoading(false);
@@ -222,6 +228,13 @@ export function FileManager({ source }: { source: FileSource }) {
     setRead((known) => new Map([...known].filter(([folder]) => folder !== path && !folder.startsWith(`${path}/`))));
   }
 
+  /** Opens a file somebody chose, but asks first where the open one would lose changes. */
+  function choose(filepath: string) {
+    const dirty = opened !== null && opened.path === selectedFile && fileContent !== opened.saved;
+    if (!dirty) void handleSelect(filepath);
+    else if (filepath !== opened.path) setPendingAction({ type: "leave", path: opened.path, to: filepath });
+  }
+
   async function handleSelect(filepath: string) {
     const mine = ++opening.current;
     setSelectedFile(filepath);
@@ -230,7 +243,7 @@ export function FileManager({ source }: { source: FileSource }) {
       const { content, version } = await source.read(filepath);
       if (mine !== opening.current) return;
       setFileContent(content);
-      setOpened({ path: filepath, version });
+      setOpened({ path: filepath, version, saved: content });
     } catch (err) {
       if (mine !== opening.current) return;
       setFileContent("");
@@ -251,10 +264,11 @@ export function FileManager({ source }: { source: FileSource }) {
     // Only what was read is saved: never the text of another file, or none.
     if (!opened || opened.path !== selectedFile) return;
     const { path, version } = opened;
+    const saved = fileContent;
     startTransition(async () => {
       try {
-        const now = await source.write(path, fileContent, overwrite ? undefined : version);
-        setOpened((o) => (o?.path === path ? { path, version: now.version } : o));
+        const now = await source.write(path, saved, overwrite ? undefined : version);
+        setOpened((o) => (o?.path === path ? { path, version: now.version, saved } : o));
         toast.success(t("servers.files.saved"));
       } catch (err) {
         if (err instanceof FileChangedError) setChanged(path);
@@ -309,7 +323,7 @@ export function FileManager({ source }: { source: FileSource }) {
     else await source.write(path, "", NO_FILE);
     setMaking(null);
     await refresh(folderOf(path));
-    if (what === "file") handleSelect(path);
+    if (what === "file") choose(path);
   }
 
   function requestMove(from: string, toFolder: string) {
@@ -325,6 +339,8 @@ export function FileManager({ source }: { source: FileSource }) {
     try {
       if (pendingAction.type === "delete") {
         await handleDelete(pendingAction.path, pendingAction.isDirectory);
+      } else if (pendingAction.type === "leave") {
+        void handleSelect(pendingAction.to);
       } else {
         await handleMove(pendingAction.from, pendingAction.to);
       }
@@ -473,7 +489,9 @@ export function FileManager({ source }: { source: FileSource }) {
   const dialogTitle =
     pendingAction?.type === "delete"
       ? t("servers.files.confirmDelete")
-      : t("servers.files.confirmMove");
+      : pendingAction?.type === "leave"
+        ? t("networkTemplates.manager.leaveTitle")
+        : t("servers.files.confirmMove");
 
   const dialogDescription =
     pendingAction?.type === "delete"
@@ -482,7 +500,9 @@ export function FileManager({ source }: { source: FileSource }) {
         : t("servers.files.deleteFile", { path: pendingAction.path })
       : pendingAction?.type === "move"
         ? t("servers.files.moveFile", { from: pendingAction.from, to: pendingAction.to })
-        : "";
+        : pendingAction?.type === "leave"
+          ? t("networkTemplates.manager.leaveText", { path: pendingAction.path })
+          : "";
 
   return (
     <>
@@ -501,11 +521,17 @@ export function FileManager({ source }: { source: FileSource }) {
               {t("servers.files.cancel")}
             </Button>
             <Button
-              variant={pendingAction?.type === "delete" ? "destructive" : "default"}
+              variant={pendingAction?.type === "move" ? "default" : "destructive"}
               onClick={handleConfirm}
               disabled={confirming}
             >
-              {confirming ? "…" : pendingAction?.type === "delete" ? t("servers.files.delete") : t("servers.files.move")}
+              {confirming
+                ? "…"
+                : pendingAction?.type === "delete"
+                  ? t("servers.files.delete")
+                  : pendingAction?.type === "leave"
+                    ? t("networkTemplates.manager.leaveButton")
+                    : t("servers.files.move")}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -684,7 +710,7 @@ export function FileManager({ source }: { source: FileSource }) {
                     key={node.path}
                     node={node}
                     selectedFile={selectedFile}
-                    onSelect={handleSelect}
+                    onSelect={choose}
                     onDelete={requestDelete}
                     onDownload={handleDownload}
                     search={search}
@@ -707,8 +733,8 @@ export function FileManager({ source }: { source: FileSource }) {
                 <div className="px-1 py-6">
                   <EmptyState
                     icon={<Folder className="h-6 w-6" />}
-                    title={t("servers.files.noFiles")}
-                    description={can.upload ? t("servers.files.dropHere") : undefined}
+                    title={t(unread ? "servers.files.loadFailed" : "servers.files.noFiles")}
+                    description={can.upload && !unread ? t("servers.files.dropHere") : undefined}
                     className="px-3 py-8"
                   />
                 </div>
@@ -722,7 +748,7 @@ export function FileManager({ source }: { source: FileSource }) {
                     rowsAtOnce={source.rowsAtOnce}
                     selectedFile={selectedFile}
                     dragOverPath={dragOverPath}
-                    onSelect={handleSelect}
+                    onSelect={choose}
                     onDelete={requestDelete}
                     onDownload={handleDownload}
                     onDragOver={setDragOverPath}
@@ -768,7 +794,7 @@ export function FileManager({ source }: { source: FileSource }) {
               onChange={(e) => setFileContent(e.target.value)}
               readOnly={opened?.path !== selectedFile}
               aria-label={selectedFile}
-              className="dark flex-1 resize-none bg-well p-3 font-mono text-sm text-foreground outline-none"
+              className="dark flex-1 resize-none bg-well p-3 font-mono text-sm text-foreground outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring"
               spellCheck={false}
             />
           </>
@@ -847,7 +873,7 @@ function SearchResultRow({
         <div className="group flex items-center">
           <button
             className={cn(
-              "flex flex-1 items-center gap-1.5 rounded px-1 py-1 text-left text-sm hover:bg-muted",
+              "flex min-w-0 flex-1 items-center gap-1.5 rounded px-1 py-1 text-left text-sm hover:bg-muted",
               !node.isDirectory && selectedFile === node.path && "bg-secondary",
             )}
             onClick={() => { if (!node.isDirectory) onSelect(node.path); }}
@@ -855,7 +881,7 @@ function SearchResultRow({
             {node.isDirectory
               ? <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
               : <FileTypeIcon name={node.name} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
-            <span className="truncate text-foreground/80">
+            <span className="truncate text-foreground/80" title={node.name}>
               <HighlightMatch text={node.name} query={search} />
             </span>
             <span className="ml-auto shrink-0 truncate text-xs text-muted-foreground" title={node.path}>
@@ -889,7 +915,10 @@ function SearchResultRow({
   );
 }
 
-/** Deletes an entry: shown on its row under the pointer, or while the row has the keyboard's focus. */
+/**
+ * Deletes an entry: shown on its row under the pointer, or while the row has the
+ * keyboard's focus. Never `hidden`: the dialog could not give the focus back to it.
+ */
 function TrashButton({ path, onClick }: { path: string; onClick: (e: React.MouseEvent) => void }) {
   const { t } = useLocale();
   return (
@@ -897,7 +926,7 @@ function TrashButton({ path, onClick }: { path: string; onClick: (e: React.Mouse
       type="button"
       title={t("servers.files.delete")}
       aria-label={t("networkTemplates.manager.deleteEntry", { path })}
-      className="mr-1 hidden rounded p-0.5 text-muted-foreground hover:text-destructive group-focus-within:block group-hover:block"
+      className="pointer-events-none mr-1 shrink-0 rounded p-0.5 text-muted-foreground opacity-0 hover:text-destructive group-focus-within:pointer-events-auto group-focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100"
       onClick={onClick}
     >
       <Trash2 className="h-3 w-3" />
@@ -993,7 +1022,7 @@ function TreeNode({
                   e.dataTransfer.effectAllowed = "move";
                 }}
                 className={cn(
-                  "flex flex-1 items-center gap-1 rounded px-1 py-1 text-left text-sm hover:bg-muted",
+                  "flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-1 text-left text-sm hover:bg-muted",
                 )}
                 style={{ paddingLeft: `${depth * 12 + 4}px` }}
                 onClick={toggle}
@@ -1009,7 +1038,7 @@ function TreeNode({
                 ) : (
                   <Folder className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                 )}
-                <span className="truncate text-foreground/80">{node.name}</span>
+                <span className="truncate text-foreground/80" title={node.name}>{node.name}</span>
                 {isDragTarget && (
                   <span className="ml-auto flex shrink-0 items-center gap-1 text-xs font-medium text-brand">
                     <Upload className="h-3 w-3" />
@@ -1131,14 +1160,14 @@ function TreeNode({
               e.dataTransfer.effectAllowed = "move";
             }}
             className={cn(
-              "flex flex-1 items-center gap-1 rounded px-1 py-1 text-left text-sm hover:bg-muted",
+              "flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-1 text-left text-sm hover:bg-muted",
               selectedFile === node.path && "bg-secondary",
             )}
             style={{ paddingLeft: `${depth * 12 + 16}px` }}
             onClick={() => onSelect(node.path)}
           >
             <FileTypeIcon name={node.name} className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-            <span className="truncate text-foreground/80">{node.name}</span>
+            <span className="truncate text-foreground/80" title={node.name}>{node.name}</span>
           </button>
           <TrashButton path={node.path} onClick={() => onDelete(node.path, false)} />
         </div>
