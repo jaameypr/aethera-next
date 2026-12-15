@@ -31,7 +31,7 @@ import {
  *   first. Its first change, the install's folder, is a lock: a second
  *   install beside it stops with nothing to undo. A failure after that runs
  *   cn_undo, which takes away what the steps made, puts ufw's files back as
- *   they were, and says what it could not remove.
+ *   they were once ufw is off, and says what it could not undo.
  *
  * What it installs is pinned: the runner by the release's signed manifest
  * and the panel's own pin of its SHA-256s (cloudnetInstall), CloudNet's
@@ -153,6 +153,7 @@ CN_TMP=
 CN_USERS=
 CN_ENROLLED=
 CN_UFW_SAVED=
+CN_UFW_ON=
 CN_FAILED="The CloudNet install did not finish (see above)."
 
 # The servers install refuses a CloudNet node: its runner is a service of
@@ -425,26 +426,55 @@ cn_session_ok() {
     [ "$(head -c 100 "$CN_STATE/session-ok")" = "$CN_RUNNER_VERSION" ]
 }
 
-# Whether CloudNet's journal since the install started it ($cn_since) says
-# its start is done: its REST port listens a second sooner, and a line typed
-# then finds no rest command yet ("Command could not be found!").
-cn_started() {
-  journalctl -a -u cloudnet --since "@$cn_since" -o cat --no-pager 2>/dev/null | grep -q 'Startup done'
+# The run of CloudNet's unit, as systemd names it: another one at each start.
+cn_unit_run() {
+  systemctl show -p InvocationID --value cloudnet.service 2>/dev/null
 }
 
-# Fails unless CloudNet's journal since the install started it is free of
-# the line with the REST user's password. A line CloudNet's console is still
-# reading when CloudNet logs comes back in its journal (JLine shows it
+# CloudNet's journal of the run the install types its lines into ($cn_run),
+# whatever the clock did meanwhile, and nothing when there is none.
+cn_journal() {
+  journalctl -a "_SYSTEMD_INVOCATION_ID=$cn_run" -o cat --no-pager -q 2>/dev/null
+}
+
+# Whether CloudNet's journal says its start is done: its REST port listens a
+# second sooner, and a line typed then finds no rest command yet ("Command
+# could not be found!").
+cn_started() {
+  cn_journal | grep -q 'Startup done'
+}
+
+# Whether CloudNet's journal, now in $CN_TMP/journal, names the REST user in
+# an answer to one of the install's lines: it reaches past the first one.
+cn_answered() {
+  cn_journal > "$CN_TMP/journal" && grep -q "rest user $CN_REST_USER" "$CN_TMP/journal"
+}
+
+# Stops the install, whose check for the password came to no answer: why is $1.
+cn_unsure() {
+  fail "CloudNet's journal $1, so the install cannot tell its REST user's password is not in it. The install stops."
+}
+
+# Fails unless CloudNet's journal is free of the line with the REST user's
+# password, and shows that it would hold it. A line CloudNet's console is
+# still reading when CloudNet logs comes back in its journal (JLine shows it
 # again); the undo then removes CloudNet, its database and the user with it,
-# so what the journal holds opens nothing.
+# so what the journal holds opens nothing. The password's first characters
+# go to grep on stdin, never in an argv.
 cn_no_echo() {
-  journalctl -a -u cloudnet --since "@$cn_since" -o cat --no-pager > "$CN_TMP/journal" 2>/dev/null ||
-    fail "CloudNet's journal could not be read, so the install cannot tell its REST user's password is not in it. The install stops."
+  cn_wait 10 cn_answered || true
+  cn_journal > "$CN_TMP/journal" || cn_unsure "could not be read"
   cn_head=$(printf '%s' "$cn_password" | cut -c1-12)
-  if grep -Eq "user create $CN_REST_USER [0-9a-f]|$cn_head" "$CN_TMP/journal"; then
-    rm -f "$CN_TMP/journal"
-    fail "CloudNet wrote the line with its REST user's password into its journal. The install stops, and its undo removes CloudNet with that user, so the password opens nothing: run the install again."
-  fi
+  cn_found=0
+  printf 'user create %s [0-9a-f]\\n%s\\n' "$CN_REST_USER" "$cn_head" | grep -Eq -f - "$CN_TMP/journal" || cn_found=$?
+  case $cn_found in
+    0) fail "CloudNet wrote the line with its REST user's password into its journal. The install stops, and its undo removes CloudNet with that user, so the password opens nothing. This command's install token is spent: the next install needs a new command from the panel." ;;
+    1) ;;
+    *) cn_unsure "could not be searched" ;;
+  esac
+  grep -q "rest user $CN_REST_USER" "$CN_TMP/journal" ||
+    cn_unsure "shows no answer to the install's lines (does journald keep a journal? See Storage= in journald.conf)"
+  [ "$(cn_unit_run)" = "$cn_run" ] || cn_unsure "is not of one start (CloudNet was started again meanwhile)"
   rm -f "$CN_TMP/journal"
 }
 
@@ -459,7 +489,7 @@ cn_type_until() {
   while :; do
     cn_type "$1" || fail "Could not write to CloudNet's console. $CN_FAILED"
     if cn_wait 10 "$2"; then return 0; fi
-    journalctl -a -u cloudnet -n 30 --no-pager | sed "s/user create $CN_REST_USER [0-9a-f]*/user create $CN_REST_USER (password hidden)/" >&2 || true
+    journalctl -a -u cloudnet -n 30 --no-pager | sed "s/user create $CN_REST_USER [0-9a-f]*/user create $CN_REST_USER (password hidden)/g" >&2 || true
     [ "$cn_round" -lt 3 ] || return 1
     cn_round=$((cn_round + 1))
     say "CloudNet did not take the line; typing it again (round $cn_round)"
@@ -471,13 +501,16 @@ cn_type_until() {
 # second command typed at once runs before the first has finished. Each
 # typed again is harmless, as a real CloudNet 4.0.0-RC17 showed: a create
 # for a user that is there changes nothing ("already exists"), a scope added
-# twice is added again, and the user's auth and read go on.
+# twice is added again, and the user's auth and read go on. The space before
+# the create keeps that line, and the password in it, out of the history
+# CloudNet's console writes to its folder (JLine's HISTORY_IGNORE_SPACE);
+# CloudNet trims a line.
 cn_rest_user() {
   cn_password=$(openssl rand -hex 24) || fail "$CN_FAILED"
   case "$cn_password" in
     "" | *[!0-9a-f]*) fail "openssl gave no password: $CN_FAILED" ;;
   esac
-  cn_type_until "rest user create $CN_REST_USER $cn_password" cn_auth ||
+  cn_type_until " rest user create $CN_REST_USER $cn_password" cn_auth ||
     fail "CloudNet's REST API does not take the user the install created (the auth answered \${cn_code:-nothing}; see above). $CN_FAILED"
   cn_type_until "rest user $CN_REST_USER add scope global:admin" cn_rest_ok ||
     fail "CloudNet's REST API does not let the install's user read the node ($cn_seen; see above). $CN_FAILED"
@@ -524,6 +557,7 @@ cn_install() {
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
+  trap 'exit 141' PIPE
   chown root:root "$CN_ETC" || fail "$CN_FAILED"
   printf 'cloudnet\\n' > "$CN_ETC/role" && chmod 0644 "$CN_ETC/role" || fail "$CN_FAILED"
   say "Installing ${BASE_PACKAGES.join(", ")}..."
@@ -561,12 +595,13 @@ AETHERA_RELEASE_KEY
   install -m 0755 -o root -g root "$CN_TMP/runner" "$CN_BIN/aethera-runner" || fail "$CN_FAILED"
   rm -f "$CN_TMP/runner"
 
-  # 3: the two users, each in no group but its own, and their folders.
+  # 3: the two users, each in no group but its own, and their folders. Each
+  # is noted for the undo before it is made: a signal may come right after.
   cn_step=3
-  useradd --system --user-group --shell /usr/sbin/nologin --home-dir "$CN_STATE" --no-create-home aethera-runner || fail "$CN_FAILED"
   CN_USERS=aethera-runner
-  useradd --system --user-group --shell /usr/sbin/nologin --home-dir "$CN_DIR" --no-create-home cloudnet || fail "$CN_FAILED"
+  useradd --system --user-group --shell /usr/sbin/nologin --home-dir "$CN_STATE" --no-create-home aethera-runner || fail "$CN_FAILED"
   CN_USERS="$CN_USERS cloudnet"
+  useradd --system --user-group --shell /usr/sbin/nologin --home-dir "$CN_DIR" --no-create-home cloudnet || fail "$CN_FAILED"
   install -d -m 0700 -o aethera-runner -g aethera-runner "$CN_STATE" || fail "$CN_FAILED"
   mkdir -p "\${CN_HELPER_STATE%/*}" && install -d -m 0755 -o root -g root "$CN_HELPER_STATE" || fail "$CN_FAILED"
   install -d -m 0750 -o cloudnet -g cloudnet "$CN_DIR" || fail "$CN_FAILED"
@@ -769,7 +804,6 @@ RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 SystemCallArchitectures=native
 AETHERA_UNIT
   systemctl daemon-reload || fail "$CN_FAILED"
-  cn_since=$(date +%s)
   systemctl enable --now cloudnet.service aethera-cloudnet-helper.socket >/dev/null 2>&1 ||
     fail "CloudNet did not start (journalctl -a -u cloudnet). $CN_FAILED"
   say "CloudNet starts for the first time and fetches its libraries (up to 5 minutes)..."
@@ -777,6 +811,10 @@ AETHERA_UNIT
     journalctl -a -u cloudnet -n 30 --no-pager >&2 || true
     fail "CloudNet's REST API did not come up on 127.0.0.1:$CN_REST_PORT within 5 minutes (see above). $CN_FAILED"
   fi
+  cn_run=$(cn_unit_run) || cn_run=
+  case "$cn_run" in
+    "" | *[!0-9a-f]*) fail "systemd does not name CloudNet's run (InvocationID). $CN_FAILED" ;;
+  esac
   cn_wait 60 cn_started || say "CloudNet did not say within a minute that its start is done; the install types its lines now."
   cn_rest_user
   cn_loopback_only
@@ -799,6 +837,7 @@ AETHERA_UNIT
     ufw allow "$cn_port/tcp" comment aethera-ssh >/dev/null || fail "$CN_FAILED"
   done
   ufw allow "$PROXY_PORT/tcp" comment aethera-proxy >/dev/null || fail "$CN_FAILED"
+  CN_UFW_ON=yes
   ufw --force enable >/dev/null || fail "$CN_FAILED"
   cn_live_only iptables ufw-user-input
   [ ! -d "$KERNEL_IPV6" ] || cn_live_only ip6tables ufw6-user-input
@@ -816,15 +855,23 @@ AETHERA_UNIT
     journalctl -u aethera-runner -n 20 --no-pager >&2 || true
     fail "The runner did not reach the panel within a minute (see above). $CN_FAILED"
   fi
-  trap - EXIT INT TERM HUP
+  trap - EXIT INT TERM HUP PIPE
   rm -rf "$CN_TMP"
   say "Done: this node shows as online in the panel."
 }
 
+# Whether ufw is off, now and at the next boot, as it says itself.
+cn_ufw_off() {
+  LC_ALL=C LANGUAGE=C ufw status 2>/dev/null | grep -qx 'Status: inactive' || return 1
+  ! grep -Eqis '^ENABLED="?yes' "$UFW_DIR/ufw.conf"
+}
+
 # What a failed install made, taken away again: the units, the runner, its
 # and CloudNet's folders and users, and from step 8 on the firewall: off,
-# and ufw's files as they were. What apt installed stays, and Adoptium's
-# source. Then the same list cn_check asks: what is still there is said.
+# and only then ufw's files as they were. Those have no rule for SSH: under
+# a ufw that stays on they would lock the owner out, so then the install's
+# rules stay. What apt installed stays, and Adoptium's source. Then the same
+# list cn_check asks: what is still there is said, and what ufw is.
 cn_undo() {
   set +e
   # A dropped SSH session must not cut the undo short: no hangup, and no
@@ -840,13 +887,19 @@ cn_undo() {
   rm -f "$UNIT_DIR/aethera-runner.service" "$UNIT_DIR/cloudnet.service" \\
     "$UNIT_DIR/aethera-cloudnet-helper.socket" "$UNIT_DIR/aethera-cloudnet-helper@.service"
   systemctl daemon-reload >/dev/null 2>&1
+  cn_ufw_undone=
+  cn_ufw_left=
   if [ "$cn_step" -ge 8 ]; then
-    # ufw had no rule and was off before (cn_check): off again, and its
-    # files (the rules, the defaults) as they were.
+    # ufw had no rule and was off before (cn_check), and is until the
+    # install turns it on: off again, and its files (the rules, the
+    # defaults) as they were.
     ufw --force disable >/dev/null 2>&1
-    if [ -n "$CN_UFW_SAVED" ]; then
-      cp -p "$CN_UFW_SAVED"/*.rules "$UFW_DIR/"
-      cp -p "$CN_UFW_SAVED/defaults" "$UFW_DEFAULTS"
+    if [ -n "$CN_UFW_ON" ] && ! cn_ufw_off; then
+      cn_ufw_left="ufw is still on, or does not say that it is off: its rules stay as the install wrote them, SSH ($SSH_PORTS) and the proxy's port ($PROXY_PORT/tcp) open, the rest closed. Turn it off and take them away (ufw reset) before you install again."
+    elif [ -z "$CN_UFW_SAVED" ] || { cp -p "$CN_UFW_SAVED"/*.rules "$UFW_DIR/" && cp -p "$CN_UFW_SAVED/defaults" "$UFW_DEFAULTS"; }; then
+      cn_ufw_undone=" ufw is off again, with its files as they were."
+    else
+      cn_ufw_left="ufw is off, but its files ($UFW_DIR, $UFW_DEFAULTS) could not all be put back as they were. Put its package's there (ufw reset) before you install again."
     fi
   fi
   rm -f "$CN_BIN/aethera-runner"
@@ -857,11 +910,15 @@ cn_undo() {
   done
   [ -z "$CN_TMP" ] || rm -rf "$CN_TMP"
   cn_leftovers
-  if [ -z "$cn_left" ]; then
-    say "Undone. What apt installed stays (Java, ufw and the rest), and Adoptium's apt source."
+  cn_stays="What apt installed stays (Java, ufw and the rest), and Adoptium's apt source."
+  if [ -n "$cn_left" ]; then
+    say "Not everything could be removed: $cn_left. Remove it, then run this again. $cn_stays"
+  elif [ -n "$cn_ufw_left" ]; then
+    say "The rest is undone. $cn_stays"
   else
-    say "Not everything could be removed: $cn_left. Remove it, then run this again. What apt installed stays (Java, ufw and the rest), and Adoptium's apt source."
+    say "Undone.$cn_ufw_undone $cn_stays"
   fi
+  [ -z "$cn_ufw_left" ] || say "$cn_ufw_left"
   [ -z "$CN_ENROLLED" ] || say "The node was enrolled. Remove it in the panel, add it again, and run the new command."
 }
 
