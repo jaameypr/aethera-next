@@ -53,6 +53,9 @@ const MOD_LOADERS = [
 ] as const;
 type ModLoader = (typeof MOD_LOADERS)[number];
 
+/** The loaders a modpack can have (what the PROXY kinds are told apart by). */
+const PACK_LOADERS = ["fabric", "quilt", "neoforge", "forge"] as const;
+
 const settingsSchema = z.object({
   name: z.string().min(1, "Name is required").max(64, "Max 64 characters"),
   memory: z
@@ -80,6 +83,8 @@ export interface ServerPlain {
   version?: string;
   modLoader?: string;
   serverType?: string;
+  /** The loader of a modpack server, as the panel read it from the pack (none when it could not). */
+  resolvedLoader?: string;
   javaArgs?: string;
   javaVersion?: string;
   startOnBoot: boolean;
@@ -115,6 +120,11 @@ export function SettingsTab({
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteConfirm, setDeleteConfirm] = useState("");
   const [javaVersion, setJavaVersion] = useState(server.javaVersion ?? "21");
+  // A modpack's loader: read from the pack at its creation; where the panel could not, it is set here.
+  const isPack = server.serverType === "modrinth" || server.serverType === "curseforge";
+  const savedPackLoader = server.resolvedLoader?.toLowerCase() ?? "";
+  const [packLoader, setPackLoader] = useState(savedPackLoader);
+  const packLoaderChanged = isPack && packLoader !== savedPackLoader;
   const [savedFlash, setSavedFlash] = useState(false);
   const away = live.hostReachable === false;
   // A routed server has no port of its own to edit: the Connection section holds its address.
@@ -156,6 +166,7 @@ export function SettingsTab({
           version: data.version || undefined,
           modLoader: data.modLoader,
           javaArgs: data.javaArgs || undefined,
+          ...(packLoaderChanged && packLoader ? { resolvedLoader: packLoader } : {}),
           javaVersion,
           tag: `java${javaVersion}`,
           startOnBoot: data.startOnBoot,
@@ -240,7 +251,7 @@ export function SettingsTab({
                   <Check className="h-3.5 w-3.5" />
                   {t("servers.settings.saved")}
                 </span>
-              ) : isDirty ? (
+              ) : isDirty || packLoaderChanged ? (
                 <span className="flex items-center gap-1.5 text-xs font-medium text-warning">
                   <span className="h-1.5 w-1.5 rounded-full bg-warning animate-pulse-soft" />
                   {t("servers.settings.unsavedChanges")}
@@ -362,6 +373,27 @@ export function SettingsTab({
                 )}
               />
             </div>
+
+            {/* The loader of a modpack: the PROXY kind of a routed pack server follows it */}
+            {isPack && (
+              <div className="space-y-1">
+                <Label htmlFor="s-packLoader">{t("servers.settings.packLoader")}</Label>
+                <select
+                  id="s-packLoader"
+                  className="h-10 w-full rounded-md border border-input bg-card px-3 text-sm focus-visible:border-ring focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/25"
+                  value={packLoader}
+                  onChange={(e) => setPackLoader(e.target.value)}
+                >
+                  {!PACK_LOADERS.some((l) => l === packLoader) && <option value="">{t("servers.settings.packLoaderUnknown")}</option>}
+                  {PACK_LOADERS.map((l) => (
+                    <option key={l} value={l}>
+                      {l.charAt(0).toUpperCase() + l.slice(1)}
+                    </option>
+                  ))}
+                </select>
+                <p className="text-xs text-muted-foreground">{t("servers.settings.packLoaderHint")}</p>
+              </div>
+            )}
 
             {/* Java Args */}
             <div className="space-y-1 sm:col-span-2">

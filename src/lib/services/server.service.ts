@@ -556,6 +556,11 @@ export async function updateServer(
   // Its ports and settings go with it to the other host as they are now.
   assertNotMoving(server);
 
+  // A modpack's loader is a plain name: it becomes the pack's loader in the container's environment.
+  if (patch.resolvedLoader !== undefined && !/^[A-Za-z]{2,24}$/.test(String(patch.resolvedLoader))) {
+    throw badRequest("A loader is a plain name such as fabric, quilt, neoforge or forge");
+  }
+
   // A new image must be an allowed one; a server keeps the one it has.
   if (patch.image !== undefined && patch.image !== server.image) assertAllowedImage(patch.image);
   if (patch.env !== undefined) {

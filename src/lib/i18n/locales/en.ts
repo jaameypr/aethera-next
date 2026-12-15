@@ -1600,6 +1600,10 @@ export const en = {
       version: "Version",
       javaVersion: "Java Version",
       modLoader: "Mod Loader",
+      packLoader: "Loader of the modpack",
+      packLoaderUnknown: "Not known",
+      packLoaderHint:
+        "The panel reads it from the modpack. Where it could not, set it here: a server reached by its name needs it to set up the PROXY protocol.",
       javaArgs: "Java Arguments",
       javaArgsPlaceholder: "-XX:+UseG1GC",
       versionPlaceholder: "latest",

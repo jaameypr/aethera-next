@@ -916,6 +916,17 @@ describe("changing a server's settings", () => {
     expect(await ServerModel.findById(serverId).lean()).toEqual(before);
   });
 
+  it("takes a loader of a modpack only as a plain loader name, and stores it (#138)", async () => {
+    const server = await createTestServer();
+    const serverId = server._id.toString();
+
+    for (const bad of ["fabric; rm -rf /", "FABRIC\nX=1", "", "a".repeat(40), 5]) {
+      await expect(update(serverId, { resolvedLoader: bad }), String(bad)).rejects.toThrow(/loader/i);
+    }
+    await update(serverId, { resolvedLoader: "neoforge" });
+    expect((await ServerModel.findById(serverId).lean())!.resolvedLoader).toBe("neoforge");
+  });
+
   it("refuses database operators", async () => {
     const server = await createTestServer();
     const serverId = server._id.toString();

@@ -1611,6 +1611,10 @@ export const de = {
       version: "Version",
       javaVersion: "Java-Version",
       modLoader: "Mod-Loader",
+      packLoader: "Loader des Modpacks",
+      packLoaderUnknown: "Nicht bekannt",
+      packLoaderHint:
+        "Das Panel liest ihn aus dem Modpack. Wo das nicht ging, stelle ihn hier ein: Ein Server, der über seinen Namen erreicht wird, braucht ihn, um das PROXY-Protokoll einzurichten.",
       javaArgs: "Java Argumente",
       javaArgsPlaceholder: "-XX:+UseG1GC",
       versionPlaceholder: "latest",

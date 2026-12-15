@@ -107,6 +107,39 @@ describe("a server's settings", () => {
   });
 });
 
+describe("the loader of a modpack server (#138)", () => {
+  const PACK = { ...SERVER, serverType: "modrinth", modLoader: undefined, resolvedLoader: undefined };
+  const renderPack = (over: Partial<ServerPlain> = {}) =>
+    render(<SettingsTab server={{ ...PACK, ...over }} projectKey="proj" live={{ status: "stopped", restartPending: false, refresh }} />);
+
+  it("is a setting of a pack server, whose loader the panel could not read, and goes with the save", async () => {
+    renderPack();
+    const loader = screen.getByLabelText("Loader of the modpack") as HTMLSelectElement;
+    expect(loader.value).toBe("");
+
+    fireEvent.change(loader, { target: { value: "neoforge" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ resolvedLoader: "neoforge" });
+  });
+
+  it("shows the loader a pack has, and sends nothing of it while it is not changed", async () => {
+    renderPack({ resolvedLoader: "fabric" });
+    expect((screen.getByLabelText("Loader of the modpack") as HTMLSelectElement).value).toBe("fabric");
+
+    fireEvent.change(ram(), { target: { value: "8192" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).not.toHaveProperty("resolvedLoader");
+  });
+
+  it("is not there for a server that is no pack", () => {
+    renderTab("stopped");
+    expect(screen.queryByLabelText("Loader of the modpack")).toBeNull();
+  });
+});
+
 describe("saving a server's settings", () => {
   it("tells that the change applies with the next restart, when the panel says so", async () => {
     saved = { restartPending: true };
