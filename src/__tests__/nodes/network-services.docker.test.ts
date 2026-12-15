@@ -3,25 +3,30 @@ import mongoose from "mongoose";
 import type { NetworkAccess } from "@/lib/networks/network-access";
 import type { ServiceChange } from "@/lib/networks/service-changes";
 import type { ServiceView } from "@/lib/networks/service-types";
+import { SERVICE_LOG_LINES } from "@/lib/nodes/install-cloudnet";
 import { exec } from "./harness/harness";
 
 // The services of a network (#59) against a real CloudNet: the log and the
 // console of a proxy, a static and a rotating service, and their stop, start
-// and restart. The rows are written; they ran nowhere yet.
+// and restart.
 //
 // They need what network-state.docker.test.ts needs: the panel's database
 // (the MONGODB_URI of this process) and its nodes' connections in this
 // process, a network in it with one connected CloudNet node on a machine of
 // the harness, and the tasks Proxy (Velocity), Survival (static,
 // autoDeleteOnStop off) and Lobby (Paper, not static), each with
-// minServiceCount 0 and none of their services there:
+// minServiceCount 0 and none of their services there.
+// network-live.docker.test.ts makes that network and runs these rows on it:
 //
-//   NODES_TEST_SERVICES=1 NODES_TEST_STATE_NETWORK=<network id> NODES_TEST_STATE_MACHINE=<container>
-//   npx vitest run src/__tests__/nodes/network-services.docker.test.ts
+//   NODES_TEST_LIVE=1 npx vitest run src/__tests__/nodes/network-live.docker.test.ts -t "the services of a network"
+//
+// In a process that has such a network by other means:
+// NODES_TEST_SERVICES=1 NODES_TEST_STATE_NETWORK=<network id> NODES_TEST_STATE_MACHINE=<container>.
 
 const ENABLED = process.env.NODES_TEST_SERVICES === "1";
-const NETWORK = process.env.NODES_TEST_STATE_NETWORK ?? "";
-const MACHINE = process.env.NODES_TEST_STATE_MACHINE ?? "";
+/** Known once the network is there, which is after this file was read. */
+let NETWORK = "";
+let MACHINE = "";
 const NAMES = ["Proxy-1", "Survival-1", "Lobby-1"];
 /** A file of the static service: it must be there after everything. */
 const KEPT = "/opt/cloudnet/local/services/Survival-1/kept.txt";
@@ -67,6 +72,8 @@ const ended = (name: string) =>
 
 describe.skipIf(!ENABLED)("the services of a network, against a real CloudNet", () => {
   beforeAll(async () => {
+    NETWORK = process.env.NODES_TEST_STATE_NETWORK ?? "";
+    MACHINE = process.env.NODES_TEST_STATE_MACHINE ?? "";
     expect(NETWORK && MACHINE, "NODES_TEST_STATE_NETWORK and _MACHINE are needed").toBeTruthy();
     await (await import("@/lib/db/connection")).connectDB();
     client = await import("@/lib/networks/cloudnet-client");
@@ -93,7 +100,7 @@ describe.skipIf(!ENABLED)("the services of a network, against a real CloudNet", 
     feed?.forgetConsoleFeeds();
     stops?.forgetServiceStops();
     states?.forgetNetworkStates();
-    await mongoose.disconnect();
+    if (process.env.NODES_TEST_LIVE !== "1") await mongoose.disconnect();
   });
 
   it.each([
@@ -103,7 +110,9 @@ describe.skipIf(!ENABLED)("the services of a network, against a real CloudNet", 
   ])("V1: the log of %s, and its answer to a command in its live log", async (name, command) => {
     const before = await services.networkServiceLog(access, name);
     expect(before.length).toBeGreaterThan(0);
-    expect(before.length).toBeLessThanOrEqual(65);
+    expect(before.length).toBeLessThanOrEqual(SERVICE_LOG_LINES);
+    // All of its start is there: the first word is Java's own, about the wrapper's agent.
+    if (name !== "Proxy-1") expect(before[0]).toMatch(/^OpenJDK .*Sharing is only supported/);
     const live: string[] = [];
     const found = await services.findService(access, name);
     const leave = feed.subscribeFeed(`test:${name}`, services.serviceReader(NETWORK, found), (event) => {
@@ -119,6 +128,17 @@ describe.skipIf(!ENABLED)("the services of a network, against a real CloudNet", 
     // Neither its colours nor a control character gets through.
     for (const line of live) expect(line).not.toMatch(/[\u0000-\u0008\u000b-\u001f\u007f]/);
   }, MINUTE);
+
+  it("V1: the log holds 256 lines, not the 65 CloudNet keeps of itself, and then the last ones", async () => {
+    for (let i = 0; i < SERVICE_LOG_LINES; i++) await client.cloudnetCommand(node, `service Lobby-1 command say line ${i}`);
+    const lines = await until("the last line", async () => {
+      const now = await services.networkServiceLog(access, "Lobby-1");
+      return now.at(-1)?.endsWith(`line ${SERVICE_LOG_LINES - 1}`) && now;
+    }, 20_000);
+    expect(lines).toHaveLength(SERVICE_LOG_LINES);
+    // Not always line 0: the server may have said something of its own in between.
+    expect(lines[0]).toMatch(/line \d$/);
+  }, 2 * MINUTE);
 
   it("V2: CloudNet's own command is taken by no service's console", async () => {
     for (const name of NAMES) {

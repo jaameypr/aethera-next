@@ -4,27 +4,30 @@ import mongoose from "mongoose";
 import type { BackupRow } from "@/lib/networks/network-backup-types";
 import type { NetworkAccess } from "@/lib/networks/network-access";
 import type { ServicePlace } from "@/lib/networks/service-disk";
-import { exec } from "./harness/harness";
+import { exec, execAsync } from "./harness/harness";
 
 // The files and backups of a static service (#60, #61) against a real
 // CloudNet: the files helper and what the `cloudnet` user tries on it, a
 // backup of a running world, a runner killed in the middle of one, the old
-// world brought back, and a whole download. The rows are written; they ran
-// nowhere yet.
+// world brought back, and a whole download.
 //
 // They need what network-state.docker.test.ts needs: the panel's database
 // (the MONGODB_URI of this process) and its nodes' connections in this
 // process, a network in it with one connected CloudNet node on a machine of
 // the harness, and the task Survival (static, Paper, autoDeleteOnStop off)
 // with minServiceCount 0 and none of its services there. The machine's disk
-// needs 8 GB free:
+// needs 8 GB free. network-live.docker.test.ts makes that network and runs
+// these rows on it:
 //
-//   NODES_TEST_DISK=1 NODES_TEST_STATE_NETWORK=<network id> NODES_TEST_STATE_MACHINE=<container>
-//   npx vitest run src/__tests__/nodes/network-disk.docker.test.ts
+//   NODES_TEST_LIVE=1 npx vitest run src/__tests__/nodes/network-live.docker.test.ts -t "the files and backups"
+//
+// In a process that has such a network by other means:
+// NODES_TEST_DISK=1 NODES_TEST_STATE_NETWORK=<network id> NODES_TEST_STATE_MACHINE=<container>.
 
 const ENABLED = process.env.NODES_TEST_DISK === "1";
-const NETWORK = process.env.NODES_TEST_STATE_NETWORK ?? "";
-const MACHINE = process.env.NODES_TEST_STATE_MACHINE ?? "";
+/** Known once the network is there, which is after this file was read. */
+let NETWORK = "";
+let MACHINE = "";
 const NAME = "Survival-1";
 const FOLDER = `/opt/cloudnet/local/services/${NAME}`;
 const KEPT = "/var/lib/aethera/cloudnet-backups";
@@ -76,6 +79,27 @@ async function says(command: string, answer: RegExp, timeoutMs = 30_000): Promis
 const savingIsOn = () => says("save-on", /Saving is already turned on|already (on|enabled)/i);
 const blockIsThere = async () => /Test passed/.test(await says(`execute if block ${BLOCK} minecraft:diamond_block`, /Test (passed|failed)/));
 
+/**
+ * The chunks in an archive's region files, and how many of them are not
+ * whole: each is somewhere in the file by the table in its first 4096 bytes,
+ * with its length before it. (The file's own length says nothing: it is
+ * filled up to a whole sector only once the server closes it.)
+ */
+const brokenChunks = (archive: string): string =>
+  root(`d=$(mktemp -d) && tar -xzf ${archive} -C $d && find $d -name '*.mca' -size +0 -print0 | xargs -0 perl -e '
+    my ($all, $broken) = (0, 0);
+    for my $file (@ARGV) {
+      open(my $in, "<:raw", $file) or die; my $size = -s $in; read($in, my $table, 4096) == 4096 or die "$file: no table";
+      for my $at (unpack("N1024", $table)) {
+        next unless $at; $all++;
+        my $from = ($at >> 8) * 4096; my $head = "";
+        seek($in, $from, 0); read($in, $head, 5);
+        my ($length, $kind) = length($head) == 5 ? unpack("NC", $head) : (0, 0);
+        $broken++ unless $length > 0 && $from + 4 + $length <= $size && ($kind & 127) >= 1 && ($kind & 127) <= 4;
+      }
+    }
+    print "$all $broken\\n"'; s=$?; rm -rf $d; exit $s`);
+
 const row = async (id: string): Promise<BackupRow> => {
   const found = (await backups.listNetworkBackups(access, NAME)).backups.find((b) => b.id === id);
   if (!found) throw new Error(`Backup ${id} is not in the list`);
@@ -96,6 +120,8 @@ const refusal = (p: Promise<unknown>) =>
 
 describe.skipIf(!ENABLED)("the files and backups of a static service, against a real CloudNet", () => {
   beforeAll(async () => {
+    NETWORK = process.env.NODES_TEST_STATE_NETWORK ?? "";
+    MACHINE = process.env.NODES_TEST_STATE_MACHINE ?? "";
     expect(NETWORK && MACHINE, "NODES_TEST_STATE_NETWORK and _MACHINE are needed").toBeTruthy();
     await (await import("@/lib/db/connection")).connectDB();
     client = await import("@/lib/networks/cloudnet-client");
@@ -113,12 +139,15 @@ describe.skipIf(!ENABLED)("the files and backups of a static service, against a 
     await inPhase("running", 6 * MINUTE);
     place = await (await import("@/lib/networks/service-disk")).servicePlace(access, NAME);
     await says(`forceload add 0 0`, /force ?load|forced/i);
+    // What a run before this one left on the same network, where it did not come to its end.
+    root(`rm -f ${FOLDER}/aethera-large.bin ${FOLDER}/made-after-the-backup`);
+    for (const { id } of (await backups.listNetworkBackups(access, NAME)).backups) await backups.removeNetworkBackup(access, id, owner);
   }, 12 * MINUTE);
 
   afterAll(async () => {
     backups?.forgetNetworkBackups();
     states?.forgetNetworkStates();
-    await mongoose.disconnect();
+    if (process.env.NODES_TEST_LIVE !== "1") await mongoose.disconnect();
   });
 
   it("F1: the folder is listed without CloudNet's own, and a file is written as the user `cloudnet`", async () => {
@@ -158,10 +187,12 @@ describe.skipIf(!ENABLED)("the files and backups of a static service, against a 
 
   it("F3: a path out of the folder is refused by the panel and by the node", async () => {
     const { cloudnetDiskOrder } = await import("@/lib/nodes/cloudnet.service");
-    for (const path of ["../Lobby-1/x", "/etc/passwd", "a/../../x", "a\\..\\b"]) {
+    for (const path of ["../Lobby-1/x", "/etc/passwd", "a/../../x"]) {
       expect(await refusal(Promise.resolve().then(() => files.readServiceFile(place, path))), path).not.toBe("not refused");
       expect(await refusal(cloudnetDiskOrder(node, "cloudnet.files.list", { service: NAME, path })), path).toBe("REFUSED");
     }
+    // To Linux a backslash is a letter like any other: this is one name, of nothing that is there.
+    expect(await refusal(cloudnetDiskOrder(node, "cloudnet.files.list", { service: NAME, path: "a\\..\\b" }))).toBe("NOT_FOUND");
   }, MINUTE);
 
   it("F4: `cloudnet` reaches neither the helper's socket nor the backups", () => {
@@ -176,6 +207,8 @@ describe.skipIf(!ENABLED)("the files and backups of a static service, against a 
   let first = "";
 
   it("B1: a backup of the running server: it runs on, saving is on again, and the world in it is whole", async () => {
+    // A world these rows ran on before has the block already.
+    await says(`setblock ${BLOCK} minecraft:air`, /Changed the block|Could not set/);
     await says(`setblock ${BLOCK} minecraft:diamond_block`, /Changed the block/);
     first = await create();
     const done = await made(first);
@@ -188,8 +221,10 @@ describe.skipIf(!ENABLED)("the files and backups of a static service, against a 
     const names = root(`tar -tzf ${archive}`);
     expect(names).toMatch(/world\/level\.dat/);
     expect(names).not.toMatch(/\.wrapper|^libraries\/|evil/m);
-    // level.dat is gzip: it was not cut in the middle. A region file is whole sectors of 4096 bytes.
-    root(`d=$(mktemp -d) && tar -xzf ${archive} -C $d && gzip -t $d/world/level.dat && find $d -name '*.mca' -size +0 -printf '%s\\n' | awk '$1 % 4096 { exit 1 }'; s=$?; rm -rf $d; exit $s`);
+    // level.dat is gzip: it was not cut in the middle.
+    root(`d=$(mktemp -d) && tar -xzf ${archive} -C $d && gzip -t $d/world/level.dat; s=$?; rm -rf $d; exit $s`);
+    expect(Number(brokenChunks(archive).split(" ")[0])).toBeGreaterThan(50);
+    expect(brokenChunks(archive)).toMatch(/ 0$/);
   }, 8 * MINUTE);
 
   it("B2: the runner killed in the middle of a backup: saving comes back on, and the backup is told as broken off", async () => {
@@ -233,14 +268,15 @@ describe.skipIf(!ENABLED)("the files and backups of a static service, against a 
     const maintenance = async () => (await states.getNetworkState(NETWORK)).tasks.find((one) => one.name === "Survival");
     await until("the new minimum", async () => (await maintenance())?.minServices === 1, MINUTE);
     try {
-      let wasOn = false;
+      // It is on for a few seconds only, less than the panel's state may be old: CloudNet's own file says it.
+      const wasOn = execAsync(
+        MACHINE,
+        `for i in $(seq 1200); do grep -q '"maintenance": true' /opt/cloudnet/local/tasks/Survival.json && exit 0; sleep 0.1; done; exit 1`,
+        { timeoutMs: 3 * MINUTE },
+      );
       await backups.restoreNetworkBackup(access, first, owner);
-      await until("the restore's end", async () => {
-        wasOn ||= (await maintenance())?.maintenance === true;
-        const { restore } = await row(first);
-        return restore?.state === "done";
-      }, 10 * MINUTE);
-      expect(wasOn).toBe(true);
+      await until("the restore's end", async () => (await row(first)).restore?.state === "done", 10 * MINUTE);
+      expect((await wasOn).status).toBe(0);
       await until("the maintenance's end", async () => (await maintenance())?.maintenance === false, MINUTE);
       await inPhase("running");
       // Not a second one in its place.
@@ -294,9 +330,10 @@ describe.skipIf(!ENABLED)("the files and backups of a static service, against a 
         later.push(await create());
         expect((await made(later[i])).state).toBe("ready");
       }
-      await until("the oldest to go", async () => !root(`ls ${KEPT}`).includes(first), MINUTE);
-      const left = (await backups.listNetworkBackups(access, NAME)).backups.map((b) => b.id);
-      expect(left.sort()).toEqual([...later].sort());
+      const left = async () => (await backups.listNetworkBackups(access, NAME)).backups.map((b) => b.id);
+      await until("the oldest to go", async () => !(await left()).includes(first), MINUTE);
+      expect((await left()).sort()).toEqual([...later].sort());
+      expect(root(`ls ${KEPT}`)).not.toContain(first);
     } finally {
       await backups.setBackupRule(access, owner, { keep: null, days: null });
     }
