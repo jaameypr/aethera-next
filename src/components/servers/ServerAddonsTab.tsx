@@ -184,9 +184,13 @@ function AddonSection({
       </CardHeader>
       {isUploading && (
         <div className="mx-6 mb-3 h-1.5 overflow-hidden rounded-full bg-muted">
+          {/* The whole way: the pieces fill its first half, putting the add-on
+              in place (on a node, the hand-over to it) the second. Full only
+              once the add-on is there. */}
           <div
+            data-testid="upload-bar"
             className="h-full rounded-full bg-brand transition-all duration-200 ease-out"
-            style={{ width: `${uploadProgress}%` }}
+            style={{ width: `${Math.round((finishing ? 50 : 0) + (uploadProgress ?? 0) / 2)}%` }}
           />
         </div>
       )}
