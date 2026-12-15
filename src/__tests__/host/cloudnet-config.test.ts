@@ -117,6 +117,40 @@ describe("the CloudNet config", () => {
     }
   });
 
+  it("says on the panel's machine what CloudNet may use there, and only there has it no SSH port", () => {
+    const local = { servicePorts: [44955, 45954], memoryMaxMb: 4096, proxyAddress: "172.17.0.1" };
+    const here = { ...CONFIG, proxyPort: 44950, local };
+    expect(parseCloudnetConfig(here)).toEqual(here);
+    expect(parseCloudnetConfig({ ...here, sshPorts: [] }).sshPorts).toEqual([]);
+    expect(parseCloudnetConfig({ ...here, local: { ...local, proxyAddress: null } }).local?.proxyAddress).toBeNull();
+    expect("local" in parseCloudnetConfig(CONFIG)).toBe(false);
+    for (const bad of [
+      null,
+      {},
+      { ...local, extra: 1 },
+      { ...local, servicePorts: [44955] },
+      { ...local, servicePorts: [44955, 45954, 45955] },
+      { ...local, servicePorts: [45954, 44955] },
+      { ...local, servicePorts: [44955, 44960] },
+      { ...local, servicePorts: [30000, 31000] },
+      { ...local, servicePorts: [44955, 48000] },
+      { ...local, memoryMaxMb: 1535 },
+      { ...local, memoryMaxMb: 2048.5 },
+      { ...local, memoryMaxMb: "4096" },
+      { ...local, proxyAddress: "" },
+      { ...local, proxyAddress: "172.17.0.256" },
+      { ...local, proxyAddress: "172.17.0" },
+      { ...local, proxyAddress: "172.17.0.1\n" },
+      { ...local, proxyAddress: "localhost" },
+    ]) {
+      expect(() => parseCloudnetConfig({ ...here, local: bad }), JSON.stringify(bad)).toThrow();
+    }
+    // Every other port stays out of the services' range.
+    for (const clash of [{ proxyPort: 44960 }, { sshPorts: [45000] }, { wireguardPort: 45954 }]) {
+      expect(() => parseCloudnetConfig({ ...here, ...clash }), JSON.stringify(clash)).toThrow();
+    }
+  });
+
   it("is read from the path given, or from AETHERA_CLOUDNET_CONFIG", async () => {
     const file = path.join(dir, "cloudnet.json");
     await writeFile(file, JSON.stringify(CONFIG), { mode: 0o644 });

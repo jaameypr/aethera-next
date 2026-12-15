@@ -7,6 +7,7 @@ import {
   CLOUDNET_REST_PORT,
   CONSOLE_COMMAND_MAX,
   OPEN_PORTS_MAX,
+  OUTSIDE_PORTS_MAX,
   PORT_MIN,
   PROXY_PORT_DEFAULT,
   RELAY_BODY_MAX,
@@ -401,6 +402,27 @@ describe("a port", () => {
     expect(() => parsePortList({ ...list, opened: [{ port: 0, proto: "tcp" }] })).toThrow();
     expect(() => parsePortList({ ...list, extra: 1 })).toThrow();
   });
+
+  it("answers on the panel's own machine what CloudNet uses there, and nothing else", () => {
+    const local = { proxyPort: 44950, servicePorts: [44955, 45954], proxyAddress: "172.17.0.1", outside: [25570] };
+    const list = { opened: [], fixed: [], local };
+    expect(parsePortList(list)).toEqual(list);
+    expect(parsePortList({ ...list, local: { ...local, proxyAddress: null } }).local?.proxyAddress).toBeNull();
+    const many = Array.from({ length: OUTSIDE_PORTS_MAX + 1 }, (_, i) => 30000 + i);
+    for (const bad of [
+      null,
+      { ...local, extra: 1 },
+      { ...local, servicePorts: [44955] },
+      { ...local, servicePorts: [45954, 44955] },
+      { ...local, outside: many },
+      { ...local, outside: ["25570"] },
+      { ...local, outside: [0] },
+      { ...local, proxyAddress: "<b>172.17.0.1</b>" },
+      { ...local, proxyPort: 65536 },
+    ]) {
+      expect(() => parsePortList({ ...list, local: bad }), JSON.stringify(bad)).toThrow();
+    }
+  });
 });
 
 describe("the host's metrics", () => {
@@ -414,6 +436,8 @@ describe("the host's metrics", () => {
 
   it("are exact fields and sane numbers", () => {
     expect(parseHostMetrics(metrics)).toEqual(metrics);
+    const capped = { ...metrics, ceiling: { maxBytes: 4e9, usedBytes: 1e9 } };
+    expect(parseHostMetrics(capped)).toEqual(capped);
     for (const bad of [
       { ...metrics, cores: 0 },
       { ...metrics, cores: 1.5 },
@@ -424,6 +448,10 @@ describe("the host's metrics", () => {
       { ...metrics, memory: { total: 1 } },
       { ...metrics, disk: { total: 1, free: 2 } },
       { ...metrics, uptimeSeconds: -1 },
+      { ...metrics, ceiling: null },
+      { ...metrics, ceiling: { maxBytes: 4e9 } },
+      { ...metrics, ceiling: { maxBytes: "max", usedBytes: 1 } },
+      { ...metrics, ceiling: { maxBytes: 4e9, usedBytes: 1, extra: 1 } },
       { ...metrics, extra: 1 },
     ]) {
       expect(() => parseHostMetrics(bad), JSON.stringify(bad)).toThrow();

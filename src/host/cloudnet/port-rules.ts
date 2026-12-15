@@ -14,6 +14,7 @@ import type { CloudnetConfig } from "./config";
  * helper applies these rules to every request and is the boundary; the
  * runner checks them first for a good error, and the panel for its page.
  *
+ *   any   change on the panel's own machine (#64)                 FIREWALL_NOT_OURS
  *   open  a port below 1024, or a reserved one (either protocol)  RESERVED_PORT
  *   open  the proxy's port over tcp, or one opened already          no change
  *   open  when OPEN_PORTS_MAX are open                              TOO_MANY_PORTS
@@ -69,8 +70,23 @@ export function alreadyOpen(spec: PortSpec, c: CloudnetConfig, opened: readonly 
   return isProxy(spec, c) || opened.some((one) => same(one, spec));
 }
 
+/**
+ * Whether no port of this node is opened or closed from the panel: it is the
+ * one on the panel's own machine, whose firewall is its owner's. The install
+ * did not set ufw up there, and it may be off: a rule for it would say a port
+ * is open, or closed, that is not.
+ */
+export function firewallNotOurs(c: CloudnetConfig): boolean {
+  return c.local !== undefined;
+}
+
 /** Why `spec` is not opened, or null when it may be (or already is: then nothing changes). */
-export function openProblem(spec: PortSpec, c: CloudnetConfig, opened: PortSpec[]): "RESERVED_PORT" | "TOO_MANY_PORTS" | null {
+export function openProblem(
+  spec: PortSpec,
+  c: CloudnetConfig,
+  opened: PortSpec[],
+): "FIREWALL_NOT_OURS" | "RESERVED_PORT" | "TOO_MANY_PORTS" | null {
+  if (firewallNotOurs(c)) return "FIREWALL_NOT_OURS";
   if (isReserved(spec, c)) return "RESERVED_PORT";
   if (alreadyOpen(spec, c, opened)) return null;
   if (opened.length >= OPEN_PORTS_MAX) return "TOO_MANY_PORTS";
@@ -78,18 +94,25 @@ export function openProblem(spec: PortSpec, c: CloudnetConfig, opened: PortSpec[
 }
 
 /** Why `spec` is not closed, or null when it may be. */
-export function closeProblem(spec: PortSpec, c: CloudnetConfig, opened: PortSpec[]): "FIXED_PORT" | "NOT_OPENED" | null {
+export function closeProblem(
+  spec: PortSpec,
+  c: CloudnetConfig,
+  opened: PortSpec[],
+): "FIREWALL_NOT_OURS" | "FIXED_PORT" | "NOT_OPENED" | null {
+  if (firewallNotOurs(c)) return "FIREWALL_NOT_OURS";
   if (isFixed(spec, c)) return "FIXED_PORT";
   if (!opened.some((one) => same(one, spec))) return "NOT_OPENED";
   return null;
 }
 
-export type PortProblem = "RESERVED_PORT" | "TOO_MANY_PORTS" | "FIXED_PORT" | "NOT_OPENED";
+export type PortProblem = "FIREWALL_NOT_OURS" | "RESERVED_PORT" | "TOO_MANY_PORTS" | "FIXED_PORT" | "NOT_OPENED";
 
 /** What the panel is told when a port is refused: the same words from the runner and from the helper. */
 export function problemMessage(problem: PortProblem, spec: PortSpec): string {
   const name = `${spec.port}/${spec.proto}`;
   switch (problem) {
+    case "FIREWALL_NOT_OURS":
+      return `${name} is not changed: this node is on the panel's own machine, whose firewall is its owner's`;
     case "RESERVED_PORT":
       return `${name} is reserved: SSH's ports, CloudNet's own, WireGuard's and every port below ${PORT_MIN} are never opened from the panel`;
     case "TOO_MANY_PORTS":

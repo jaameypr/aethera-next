@@ -66,6 +66,29 @@ describe("the ports dialog", () => {
     expect(within(items[2]).getByRole("button", { name: "Close 25570/udp" })).toBeTruthy();
   });
 
+  it("offers no change on the panel's own machine, and says what CloudNet uses there and where the router reaches it", async () => {
+    const local = { proxyPort: 44950, servicePorts: [44955, 45954], proxyAddress: "172.17.0.1", outside: [] as number[] };
+    routes[`GET ${URL_PORTS}`] = () => ({ status: 200, body: { opened: [], fixed: FIXED, local } });
+    const { unmount } = render(<NodePortsDialog node={NODE} onClose={() => {}} />);
+    const items = within(await screen.findByRole("list")).getAllByRole("listitem");
+    expect(items.map((i) => i.textContent)).toEqual(["44950Kept for the proxy", "44955–45954Kept for the services"]);
+    expect(screen.getByText(/does not touch this machine's firewall/)).toBeTruthy();
+    expect(screen.getByText("The router reaches the proxy at 172.17.0.1:44950.")).toBeTruthy();
+    expect(screen.queryByText(/always open/)).toBeNull();
+    expect(screen.queryByLabelText("Port")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Open port/ })).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    unmount();
+
+    routes[`GET ${URL_PORTS}`] = () => ({
+      status: 200,
+      body: { opened: [], fixed: FIXED, local: { ...local, proxyAddress: null, outside: [25570, 25571] } },
+    });
+    render(<NodePortsDialog node={NODE} onClose={() => {}} />);
+    expect((await screen.findByRole("status")).textContent).toMatch(/also listens on 25570, 25571/);
+    expect(screen.getByText(/router cannot reach the proxy/)).toBeTruthy();
+  });
+
   it("opens a port, and shows the list the panel answers", async () => {
     routes[`POST ${URL_PORTS}`] = () => ({
       status: 200,

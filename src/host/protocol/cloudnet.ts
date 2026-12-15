@@ -360,10 +360,17 @@ export interface HostMetrics {
   /** The file system CloudNet's folder is on. */
   disk: { total: number; free: number };
   uptimeSeconds: number;
+  /** Only on the panel's own machine (#64): the memory CloudNet has, and the most it may have. */
+  ceiling?: { maxBytes: number; usedBytes: number };
+}
+
+function parseCeiling(value: unknown): { ceiling: NonNullable<HostMetrics["ceiling"]> } {
+  const o = object(value, ["maxBytes", "usedBytes"]);
+  return { ceiling: { maxBytes: amount(o.maxBytes, "a memory size"), usedBytes: amount(o.usedBytes, "a memory size") } };
 }
 
 export function parseHostMetrics(value: unknown): HostMetrics {
-  const o = object(value, ["cores", "load", "memory", "disk", "uptimeSeconds"]);
+  const o = object(value, ["cores", "load", "memory", "disk", "uptimeSeconds"], ["ceiling"]);
   const cores = whole(o.cores, 1, 4096, "a number of cores");
   const loads = list(o.load, 3, "load averages");
   if (loads.length !== 3) fail("Not three load averages");
@@ -374,7 +381,14 @@ export function parseHostMetrics(value: unknown): HostMetrics {
   const d = object(o.disk, ["total", "free"]);
   const disk = { total: amount(d.total, "a disk size"), free: amount(d.free, "a disk size") };
   if (disk.free > disk.total) fail("More free than there is");
-  return { cores, load, memory, disk, uptimeSeconds: amount(o.uptimeSeconds, "an uptime") };
+  return {
+    cores,
+    load,
+    memory,
+    disk,
+    uptimeSeconds: amount(o.uptimeSeconds, "an uptime"),
+    ...(o.ceiling !== undefined ? parseCeiling(o.ceiling) : {}),
+  };
 }
 
 /** What `cloudnet.restart` answers: the helper restarts CloudNet; it is not waited for. */
@@ -407,10 +421,39 @@ export function parsePortSpec(value: unknown): PortSpec {
 export interface PortList {
   opened: PortSpec[];
   fixed: (PortSpec & { reason: "ssh" | "proxy" })[];
+  /** Only on the panel's own machine (#64), where nothing is opened or closed from the panel. */
+  local?: LocalPortUse;
+}
+
+/** What CloudNet uses of the panel's machine: the ports kept for it, and those it listens on besides. */
+export interface LocalPortUse {
+  proxyPort: number;
+  servicePorts: [from: number, to: number];
+  /** The address the panel's router reaches a proxy at (Docker's bridge); null where Docker has none. */
+  proxyAddress: string | null;
+  /** Tcp ports, sorted, OUTSIDE_PORTS_MAX at most. */
+  outside: number[];
+}
+
+/** Ports outside CloudNet's a list names at most. */
+export const OUTSIDE_PORTS_MAX = 64;
+const IPV4 = /^\d{1,3}(?:\.\d{1,3}){3}$/;
+
+function parseLocalPortUse(value: unknown): LocalPortUse {
+  const o = object(value, ["proxyPort", "servicePorts", "proxyAddress", "outside"]);
+  const range = list(o.servicePorts, 2, "ports of a range").map((one) => whole(one, 1, 65535, "a port"));
+  if (range.length !== 2 || range[0] > range[1]) fail("Not a range of ports");
+  if (o.proxyAddress !== null && (typeof o.proxyAddress !== "string" || !IPV4.test(o.proxyAddress))) fail("Not an address");
+  return {
+    proxyPort: whole(o.proxyPort, 1, 65535, "a port"),
+    servicePorts: [range[0], range[1]],
+    proxyAddress: o.proxyAddress as string | null,
+    outside: list(o.outside, OUTSIDE_PORTS_MAX, "ports").map((one) => whole(one, 1, 65535, "a port")),
+  };
 }
 
 export function parsePortList(value: unknown): PortList {
-  const o = object(value, ["opened", "fixed"]);
+  const o = object(value, ["opened", "fixed"], ["local"]);
   const opened = list(o.opened, OPEN_PORTS_MAX, "opened ports").map(parsePortSpec);
   const fixed = list(o.fixed, FIXED_PORTS_MAX, "fixed ports").map((one): PortList["fixed"][number] => {
     const f = object(one, ["port", "proto", "reason"]);
@@ -418,5 +461,5 @@ export function parsePortList(value: unknown): PortList {
     if (reason !== "ssh" && reason !== "proxy") fail("Not why a port is fixed");
     return { ...parsePortSpec({ port: f.port, proto: f.proto }), reason };
   });
-  return { opened, fixed };
+  return { opened, fixed, ...(o.local !== undefined ? { local: parseLocalPortUse(o.local) } : {}) };
 }

@@ -20,8 +20,8 @@ import type { CloudnetConfig } from "./config";
 import { askLimits, type HelperCall } from "./helper-client";
 import { HELPER_UPDATE_RUNTIME_MAX_MS, helperRuntimeMaxMs, type HelperAnswer, type HelperRequest } from "./helper/request";
 import type { LastUpdate } from "./helper/update";
-import { capacity, hostMetrics } from "./metrics";
-import { isFixed, isReserved, problemMessage } from "./port-rules";
+import { capacity, hostMetrics, localPortUse, unitMemory } from "./metrics";
+import { firewallNotOurs, isFixed, isReserved, problemMessage } from "./port-rules";
 import type { RestRelay } from "./rest";
 
 /**
@@ -43,6 +43,7 @@ const HELPER_CODES = new Set<HostErrorCode>([
   "NOT_OPENED",
   "TOO_MANY_PORTS",
   "OPEN_OUTSIDE_PANEL",
+  "FIREWALL_NOT_OURS",
   "HELPER_UNREACHABLE",
   "UPDATE_REFUSED",
   "REFUSED",
@@ -232,7 +233,8 @@ export function createCloudnetHandlers(d: {
     "cloudnet.rest": async (a): Promise<RestAnswer> => d.relay.call(restCall(a)),
     "cloudnet.hostMetrics": async (a) => {
       args(a);
-      return hostMetrics(config.cloudnetDir);
+      const [machine, ceiling] = await Promise.all([hostMetrics(config.cloudnetDir), config.local ? unitMemory() : null]);
+      return ceiling ? { ...machine, ceiling } : machine;
     },
     "cloudnet.restart": async (a) => {
       args(a);
@@ -243,10 +245,12 @@ export function createCloudnetHandlers(d: {
     },
     "cloudnet.ports": async (a) => {
       args(a);
-      return ports({ verb: "ports" });
+      const list = await ports({ verb: "ports" });
+      return config.local ? { ...list, local: await localPortUse(config, config.local) } : list;
     },
     "cloudnet.openPort": async (a) => {
       const s = spec(a);
+      if (firewallNotOurs(config)) throw new HostError("FIREWALL_NOT_OURS", problemMessage("FIREWALL_NOT_OURS", s));
       if (isReserved(s, config)) throw new HostError("RESERVED_PORT", problemMessage("RESERVED_PORT", s));
       const list = await ports({ verb: "openPort", port: s.port, proto: s.proto });
       d.log?.(`Port ${s.port}/${s.proto} is open, on the panel's order.`);
@@ -254,6 +258,7 @@ export function createCloudnetHandlers(d: {
     },
     "cloudnet.closePort": async (a) => {
       const s = spec(a);
+      if (firewallNotOurs(config)) throw new HostError("FIREWALL_NOT_OURS", problemMessage("FIREWALL_NOT_OURS", s));
       if (isFixed(s, config)) throw new HostError("FIXED_PORT", problemMessage("FIXED_PORT", s));
       const list = await ports({ verb: "closePort", port: s.port, proto: s.proto });
       d.log?.(`Port ${s.port}/${s.proto} is closed, on the panel's order.`);
