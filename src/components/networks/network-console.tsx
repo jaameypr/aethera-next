@@ -1,6 +1,6 @@
 "use client";
 
-import { memo, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Send, TerminalSquare } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -9,7 +9,15 @@ import { useLocale } from "@/context/locale-context";
 import { useEventStream } from "@/lib/hooks/use-event-stream";
 import type { ConsoleNoteId, DialogHintId } from "@/lib/networks/console-dialogs";
 import { CONSOLE_LINES_MAX, newConsoleLines } from "@/lib/networks/console-text";
+import type { StreamRefusal } from "@/lib/streams/event-stream";
 import { cn } from "@/lib/utils";
+import {
+  CONSOLE_HISTORY_MAX,
+  clearConsoleHistory,
+  readConsoleHistory,
+  writeConsoleHistory,
+} from "@/lib/utils/console-history";
+import { visibleText } from "@/lib/utils/visible-text";
 
 /**
  * The console of a network's CloudNet node (#57): its live log, and one
@@ -22,6 +30,9 @@ import { cn } from "@/lib/utils";
  *
  * The answers of commands come with the request that sent them: CloudNet
  * does not write them to its log, so the stream never repeats them.
+ *
+ * What the panel refuses is told by its code, in the user's language: its
+ * own English text is never shown. CloudNet's words are, as CloudNet's.
  */
 
 interface ConsoleNode {
@@ -36,9 +47,10 @@ export const COMMAND_MAX = 1024;
 const ROWS_MAX = 1000;
 /** Distance from the bottom (px) within which the view keeps following new output. */
 const FOLLOW_THRESHOLD_PX = 50;
-const HISTORY_KEY_PREFIX = "aethera:cloudnet-history:";
-const HISTORY_MAX = 100;
-const ERROR_TEXT_MAX = 500;
+/** A connection that is back within this time (ms) was never away, as far as the page tells. */
+const BREAK_TOLD_AFTER_MS = 3_000;
+/** CloudNet's own words in an error, at most. */
+const SAID_MAX = 500;
 
 /** What CloudNet answers, word for word, to a command that only its own console takes. */
 const CONSOLE_ONLY = "DriverCommandSource is not allowed to execute that command. Must be of type ConsoleCommandSource";
@@ -57,10 +69,14 @@ const ERROR_TEXTS: Record<string, string> = {
   "COMMAND_REFUSED:lines": "networkConsole.errors.lines",
   COMMAND_INVALID: "networkConsole.errors.invalid",
   COMMAND_BUSY: "networkConsole.errors.busy",
+  COMMAND_LIMIT: "networkConsole.errors.limit",
   NODE_OFFLINE: "networkConsole.errors.offline",
-  NODE_NOT_FOUND: "networkConsole.errors.nodeGone",
   RUNNER_TOO_OLD: "networkConsole.runnerTooOld",
   CLOUDNET_UNREACHABLE: "networkConsole.cloudnetAway",
+  MAINTENANCE: "networkConsole.errors.maintenance",
+  REFUSED: "networkConsole.errors.refused",
+  REST_AUTH_FAILED: "networkConsole.errors.restLogin",
+  WRONG_ROLE: "networkConsole.errors.wrongRole",
   INTERNAL_ERROR: "networkConsole.errors.failed",
 };
 /** Why the console cannot be read, by the stream's code. Any other: "unreadable". */
@@ -69,11 +85,33 @@ const STATE_TEXTS: Record<string, string> = {
   NODE_NOT_FOUND: "networkConsole.offline",
   CLOUDNET_UNREACHABLE: "networkConsole.cloudnetAway",
   RUNNER_TOO_OLD: "networkConsole.runnerTooOld",
+  REST_AUTH_FAILED: "networkConsole.restLogin",
+  WRONG_ROLE: "networkConsole.wrongRole",
+};
+/** Texts that send the user to Admin → Nodes, and what they say to who may not go there. */
+const ASK_TEXTS: Record<string, string> = {
+  "networkConsole.runnerTooOld": "networkConsole.runnerTooOldAsk",
+  "networkConsole.hints.shutdown": "networkConsole.hints.shutdownAsk",
 };
 /** In these states no command would reach CloudNet. */
 const NO_INPUT = new Set(["HOST_UNREACHABLE", "NODE_NOT_FOUND", "RUNNER_TOO_OLD"]);
 /** The answer says that the user may not use this console (any more). */
 const NO_ACCESS = new Set(["NETWORK_NOT_FOUND", "NETWORK_FORBIDDEN"]);
+
+/** Why no console of this network is shown any more: the right, or the login, is gone. */
+type Ended = "access" | "login";
+const ENDED_TEXTS: Record<Ended, string> = { access: "networkConsole.accessLost", login: "networkConsole.loginEnded" };
+/**
+ * Why one node's output is not followed any more, until the user connects
+ * again: the node is gone (nothing to connect to), this tab was one too
+ * many, or the panel refused the stream with this status.
+ */
+type Stopped = { why: "node" } | { why: "replaced" } | { why: "refused"; status: number };
+const STOPPED_TEXTS: Record<Stopped["why"], string> = {
+  node: "networkConsole.nodeRemoved",
+  replaced: "networkConsole.replaced",
+  refused: "networkConsole.refused",
+};
 
 type NewRow =
   | { kind: "log" | "echo" | "answer" | "gap" | "note" | "error"; text: string }
@@ -107,29 +145,14 @@ function textsOf(value: unknown): string[] | null {
   return Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : null;
 }
 
-/** The browser's storage, if it has one and lets us use it. */
-function storage(): Storage | null {
-  try {
-    return typeof window !== "undefined" && window.localStorage ? window.localStorage : null;
-  } catch {
-    return null;
-  }
-}
-
-function readHistory(key: string): string[] {
-  try {
-    return textsOf(JSON.parse(storage()?.getItem(key) ?? "[]"))?.slice(-HISTORY_MAX) ?? [];
-  } catch {
-    return [];
-  }
-}
-
-function writeHistory(key: string, history: string[]): void {
-  try {
-    storage()?.setItem(key, JSON.stringify(history));
-  } catch {
-    // Full, or not allowed: the history is this page's only.
-  }
+/** `connected`, but a break that is over within BREAK_TOLD_AFTER_MS is none. */
+function useSteady(connected: boolean): boolean {
+  const [steady, setSteady] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setSteady(connected), connected ? 0 : BREAK_TOLD_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [connected]);
+  return connected || steady;
 }
 
 /** One row. Memoized: new output renders only the new rows. */
@@ -161,11 +184,38 @@ const ConsoleRow = memo(function ConsoleRow({ row, onInsert }: { row: Row; onIns
   );
 });
 
-export function NetworkConsole({ networkKey, nodes }: { networkKey: string; nodes: ConsoleNode[] }) {
+export function NetworkConsole({
+  networkKey,
+  nodes,
+  userId,
+  canManageNodes,
+}: {
+  networkKey: string;
+  nodes: ConsoleNode[];
+  /** Whose command history it is. */
+  userId: string;
+  /** The user may open Admin → Nodes. For the texts only. */
+  canManageNodes: boolean;
+}) {
   const { t } = useLocale();
   const [chosen, setChosen] = useState(() => (nodes.find((n) => n.online) ?? nodes[0])?.id);
-  const [lost, setLost] = useState(false);
+  /** The nodes that were looked at before. */
+  const [visited, setVisited] = useState<string[]>([]);
+  const [ended, setEnded] = useState<Ended | null>(null);
+  // One history for the network, whatever the node.
+  const [history, setHistory] = useState<string[]>(() => readConsoleHistory(userId, networkKey));
   const node = nodes.find((n) => n.id === chosen) ?? nodes[0];
+
+  // What another user left in this tab goes.
+  useEffect(() => clearConsoleHistory(userId), [userId]);
+  useEffect(() => {
+    if (history.length > 0) writeConsoleHistory(userId, networkKey, history);
+  }, [userId, networkKey, history]);
+
+  // Stable, as a command remembers itself when its answer comes.
+  const [remember] = useState(() => (command: string) => {
+    setHistory((before) => (before.at(-1) === command ? before : [...before, command].slice(-CONSOLE_HISTORY_MAX)));
+  });
 
   if (!node) {
     return (
@@ -187,7 +237,10 @@ export function NetworkConsole({ networkKey, nodes }: { networkKey: string; node
             id="network-console-node"
             className="h-10 rounded-md border border-input bg-card px-3 text-sm focus-visible:border-ring focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-ring/25"
             value={node.id}
-            onChange={(e) => setChosen(e.target.value)}
+            onChange={(e) => {
+              setVisited((before) => [...new Set([...before, node.id])]);
+              setChosen(e.target.value);
+            }}
           >
             {nodes.map((n) => (
               <option key={n.id} value={n.id}>
@@ -197,8 +250,24 @@ export function NetworkConsole({ networkKey, nodes }: { networkKey: string; node
           </select>
         </div>
       )}
-      {/* Another node's console starts empty. */}
-      <NodeConsole key={node.id} networkKey={networkKey} node={node} lost={lost} onLost={() => setLost(true)} />
+      {/* A console of its own for each node. One that was looked at stays, out of sight and
+          without its stream, so the answer of a command that still runs there is not lost. */}
+      {nodes
+        .filter((n) => n.id === node.id || visited.includes(n.id))
+        .map((n) => (
+          <div key={n.id} hidden={n.id !== node.id}>
+            <NodeConsole
+              networkKey={networkKey}
+              node={n}
+              shown={n.id === node.id}
+              ended={ended}
+              onEnded={setEnded}
+              history={history}
+              onTaken={remember}
+              canManageNodes={canManageNodes}
+            />
+          </div>
+        ))}
     </div>
   );
 }
@@ -206,24 +275,33 @@ export function NetworkConsole({ networkKey, nodes }: { networkKey: string; node
 function NodeConsole({
   networkKey,
   node,
-  lost,
-  onLost,
+  shown,
+  ended,
+  onEnded,
+  history,
+  onTaken,
+  canManageNodes,
 }: {
   networkKey: string;
   node: ConsoleNode;
-  /** The user may not use this network's console any more. */
-  lost: boolean;
-  onLost: () => void;
+  /** It is the one on the page: only that one follows its node's output. */
+  shown: boolean;
+  ended: Ended | null;
+  /** The right or the login is gone, or (null) the user wants to try again. */
+  onEnded: (ended: Ended | null) => void;
+  history: string[];
+  /** The panel took this command: it is one for the history. */
+  onTaken: (command: string) => void;
+  canManageNodes: boolean;
 }) {
   const { t } = useLocale();
   const [rows, setRows] = useState<Row[]>([]);
   // The code of why the console cannot be read; null while it can.
   const [failure, setFailure] = useState<string | null>(node.online ? null : "HOST_UNREACHABLE");
+  const [stopped, setStopped] = useState<Stopped | null>(null);
   const [command, setCommand] = useState("");
   const [sending, setSending] = useState(false);
   const [pasted, setPasted] = useState<number | null>(null);
-  const historyKey = `${HISTORY_KEY_PREFIX}${networkKey}`;
-  const [history, setHistory] = useState<string[]>(() => readHistory(historyKey));
   // -1: a fresh command; otherwise the place in the history.
   const [historyAt, setHistoryAt] = useState(-1);
 
@@ -246,7 +324,17 @@ function NodeConsole({
     setRows((before) => [...before, ...made].slice(-ROWS_MAX));
   }
 
-  const { connected } = useEventStream(lost ? null : `${api}/stream?node=${encodeURIComponent(node.id)}`, {
+  /** The panel says that this console is over: with the right, the login, or the node alone. False: it is not. */
+  function endedBy(status: number, code: string): boolean {
+    if (status === 401) onEnded("login");
+    else if (NO_ACCESS.has(code)) onEnded("access");
+    else if (code === "NODE_NOT_FOUND") setStopped({ why: "node" });
+    else return false;
+    return true;
+  }
+
+  const follows = shown && ended === null && stopped === null;
+  const { connected } = useEventStream(follows ? `${api}/stream?node=${encodeURIComponent(node.id)}` : null, {
     events: ["snapshot", "lines", "state", "end"],
     onEvent: (event, data) => {
       if (event === "snapshot" || event === "lines") {
@@ -266,17 +354,24 @@ function NodeConsole({
         const code = field(data, "code");
         if (reachable === true) setFailure(null);
         else if (reachable === false) setFailure(typeof code === "string" ? code : "FAILED");
-      } else if (event === "end" && field(data, "reason") === "access") {
-        onLost();
+      } else if (event === "end") {
+        // For any other reason the stream connects again by itself, and the panel checks anew.
+        const reason = field(data, "reason");
+        if (reason === "access") onEnded("access");
+        else if (reason === "node" || reason === "replaced") setStopped({ why: reason });
       }
     },
+    onRefused: ({ status, code = "" }: StreamRefusal) => {
+      if (!endedBy(status, code)) setStopped({ why: "refused", status });
+    },
   });
+  const steady = useSteady(connected);
 
   // Keep the newest output in view, before the browser paints it.
   useLayoutEffect(() => {
     const el = view.current;
     if (el && following.current) el.scrollTop = el.scrollHeight;
-  }, [rows]);
+  }, [rows, shown]);
 
   // Stable, so that new output does not render the rows before it again.
   const [insert] = useState(() => (text: string) => {
@@ -286,11 +381,8 @@ function NodeConsole({
     input.current?.focus();
   });
 
-  function remember(sent: string) {
-    const next = (history.at(-1) === sent ? history : [...history, sent]).slice(-HISTORY_MAX);
-    setHistory(next);
-    writeHistory(historyKey, next);
-  }
+  /** The text for who manages the panel's nodes, or the one that says whom to ask. */
+  const forUser = (key: string) => t(canManageNodes ? key : (ASK_TEXTS[key] ?? key));
 
   /** What the panel answered to a command it took. */
   function showOutcome(body: unknown, sent: string) {
@@ -298,7 +390,7 @@ function NodeConsole({
     const hint = field(body, "hint");
     const hintId = field(hint, "id");
     if (kind === "hint" && typeof hintId === "string" && Object.hasOwn(HINT_TEXTS, hintId)) {
-      const text = t(HINT_TEXTS[hintId as DialogHintId]);
+      const text = forUser(HINT_TEXTS[hintId as DialogHintId]);
       return append([{ kind: "hint", text, suggestions: textsOf(field(hint, "suggestions")) ?? [] }]);
     }
     const lines = textsOf(field(body, "lines"));
@@ -309,6 +401,7 @@ function NodeConsole({
       return append([{ kind: "note", text: t("networkConsole.noOutput") }]);
     }
     const added: NewRow[] = lines.map((text) => ({ kind: "answer", text }));
+    if (field(body, "cut") === true) added.push({ kind: "note", text: t("networkConsole.answerCut") });
     if (lines.includes(CONSOLE_ONLY)) added.push({ kind: "note", text: t("networkConsole.consoleOnly") });
     const note = field(body, "note");
     if (typeof note === "string" && Object.hasOwn(NOTE_TEXTS, note)) {
@@ -317,14 +410,22 @@ function NodeConsole({
     append(added);
   }
 
-  /** Why the panel did not take a command. */
-  function showError(status: number, body: unknown) {
-    const code = String(field(body, "code") ?? "");
-    if (status === 401 || NO_ACCESS.has(code)) return onLost();
+  /** Why a command got no answer, by the code of what the panel said instead. */
+  function errorText(code: string, body: unknown): string {
+    if (code === "CLOUDNET_ANSWER") {
+      const answered = field(body, "answered");
+      const status = field(answered, "status");
+      const said = field(answered, "said");
+      if (typeof status !== "number") return t("networkConsole.errors.cloudnetOdd");
+      return typeof said === "string" && said
+        ? t("networkConsole.errors.cloudnetSaid", { status, said: said.slice(0, SAID_MAX) })
+        : t("networkConsole.errors.cloudnet", { status });
+    }
     const key = [`${code}:${String(field(body, "reason"))}`, code].find((k) => Object.hasOwn(ERROR_TEXTS, k));
-    const said = field(body, "error");
-    const text = key ? t(ERROR_TEXTS[key]) : typeof said === "string" && said ? said.slice(0, ERROR_TEXT_MAX) : t("networkConsole.errors.failed");
-    append([{ kind: "error", text }]);
+    if (key) return forUser(ERROR_TEXTS[key]);
+    return /^[A-Z][A-Z0-9_]{0,63}$/.test(code)
+      ? t("networkConsole.errors.failedCode", { code })
+      : t("networkConsole.errors.failed");
   }
 
   async function send() {
@@ -335,9 +436,10 @@ function NodeConsole({
     setCommand("");
     setHistoryAt(-1);
     setPasted(null);
-    remember(sent);
     following.current = true;
-    append([{ kind: "echo", text: `> ${sent}` }]);
+    append([{ kind: "echo", text: `> ${visibleText(sent)}` }]);
+    // Back into the input, unless something else is there by now.
+    const giveBack = () => setCommand((now) => (now === "" ? sent : now));
     try {
       const res = await fetch(api, {
         method: "POST",
@@ -345,9 +447,17 @@ function NodeConsole({
         body: JSON.stringify({ nodeId: node.id, command: sent }),
       });
       const body: unknown = await res.json().catch(() => null);
-      if (res.ok) showOutcome(body, sent);
-      else showError(res.status, body);
+      if (res.ok) {
+        onTaken(sent);
+        showOutcome(body, sent);
+      } else {
+        // Not for the history: a refused command may have a password in it.
+        giveBack();
+        const code = String(field(body, "code") ?? "");
+        if (!endedBy(res.status, code)) append([{ kind: "error", text: errorText(code, body) }]);
+      }
     } catch {
+      giveBack();
       append([{ kind: "error", text: t("networkConsole.errors.network") }]);
     } finally {
       busy.current = false;
@@ -388,13 +498,17 @@ function NodeConsole({
     setPasted(lines.length > 1 ? lines.length : null);
   }
 
-  const canSend = !lost && !(failure !== null && NO_INPUT.has(failure));
-  const status = lost
-    ? t("networkConsole.accessLost")
-    : failure !== null
-      ? t(Object.hasOwn(STATE_TEXTS, failure) ? STATE_TEXTS[failure] : "networkConsole.unreadable")
-      : null;
-  const live = connected && failure === null && !lost;
+  const canSend = ended === null && stopped?.why !== "node" && !(failure !== null && NO_INPUT.has(failure));
+  const status =
+    ended !== null
+      ? t(ENDED_TEXTS[ended])
+      : stopped !== null
+        ? t(STOPPED_TEXTS[stopped.why], stopped.why === "refused" ? { status: stopped.status } : undefined)
+        : failure !== null
+          ? forUser(Object.hasOwn(STATE_TEXTS, failure) ? STATE_TEXTS[failure] : "networkConsole.unreadable")
+          : null;
+  const live = steady && status === null;
+  const canConnectAgain = ended !== null ? ended === "login" : stopped !== null && stopped.why !== "node";
 
   return (
     <div className="flex h-[600px] flex-col gap-2">
@@ -406,6 +520,20 @@ function NodeConsole({
           </span>
         ) : (
           <span>{t(live ? "networkConsole.live" : "networkConsole.connecting")}</span>
+        )}
+        {canConnectAgain && (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-7 shrink-0 px-2 text-xs"
+            onClick={() => {
+              onEnded(null);
+              setStopped(null);
+            }}
+          >
+            {t("networkConsole.connectAgain")}
+          </Button>
         )}
       </div>
 

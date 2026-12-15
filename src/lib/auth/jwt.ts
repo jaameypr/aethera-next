@@ -31,6 +31,8 @@ export interface AccessTokenPayload {
   roles: string[];
   iss: string;
   type: "access";
+  /** When it ends, in seconds since 1970. */
+  exp?: number;
 }
 
 export interface RefreshTokenPayload {

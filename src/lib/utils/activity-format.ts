@@ -1,5 +1,6 @@
-import type { TFunction } from "@/lib/i18n/index";
+import { interpolate, type TFunction } from "@/lib/i18n/index";
 import { formatBytes } from "@/lib/formatters";
+import { visibleText } from "./visible-text";
 
 /** Moves and "empty this host": their details name hosts, the panel's machine as "local". */
 const MOVE_ACTIONS = new Set([
@@ -47,9 +48,13 @@ function hostOf(t: TFunction, value: unknown): string {
   return value == null || value === "" || value === "local" ? t("servers.hosts.local") : String(value);
 }
 
+/** A piece of a label: the panel's words (with the names in them), or a console command somebody typed. */
+export type ActivityLabelPart = { text: string } | { command: string };
+
 /**
- * Render a localized activity-log label. Maps a log entry's `details` map onto
- * the `{interpolation}` placeholders used by the `activity.actions.*` strings.
+ * A localized activity-log label as one text (see activityLabelParts). Where
+ * it is shown to somebody, ActivityLabel keeps a command apart from the
+ * words around it; this is for a place that takes text only.
  */
 export function formatActivityLabel(
   t: TFunction,
@@ -57,6 +62,23 @@ export function formatActivityLabel(
   actorUsername: string,
   details: Record<string, unknown>,
 ): string {
+  return activityLabelParts(t, action, actorUsername, details)
+    .map((part) => ("command" in part ? part.command : part.text))
+    .join("");
+}
+
+/**
+ * Render a localized activity-log label. Maps a log entry's `details` map onto
+ * the `{interpolation}` placeholders used by the `activity.actions.*` strings.
+ * A console command is a part of its own, with what cannot be seen in it
+ * written out (visibleText): only where the label's own text names it.
+ */
+export function activityLabelParts(
+  t: TFunction,
+  action: string,
+  actorUsername: string,
+  details: Record<string, unknown>,
+): ActivityLabelPart[] {
   const move = MOVE_ACTIONS.has(action);
   const vars: Record<string, string | number> = {
     actor: actorUsername,
@@ -77,8 +99,6 @@ export function formatActivityLabel(
     network: String(details.networkName ?? ""),
     port: String(details.port ?? ""),
     proto: String(details.proto ?? ""),
-    // A node console command, in full as it was typed (rendered as text, never as markup).
-    command: String(details.command ?? ""),
     quota: String(details.quota ?? ""),
     hours: String(details.holdHours ?? ""),
     // A route name (ROUTE_HOLD_RELEASED).
@@ -119,11 +139,18 @@ export function formatActivityLabel(
   ) {
     key = CONSOLE_OUTCOMES[details.outcome];
   }
+  if (action === "NETWORK_CONSOLE_COMMAND") {
+    // In full as it was typed: text, never markup.
+    const command = visibleText(String(details.command ?? ""));
+    return t(`activity.actions.${key}`)
+      .split("{command}")
+      .flatMap((text, i) => [...(i > 0 ? [{ command }] : []), ...(text ? [{ text: interpolate(text, vars) }] : [])]);
+  }
   // A server switched to a name (the plain label), renamed, or switched back to its own port.
   if (action === "SERVER_ROUTING_CHANGED") {
     if (details.change === "renamed") key = "SERVER_ROUTING_CHANGED_RENAMED";
     else if (details.change === "port") key = "SERVER_ROUTING_CHANGED_PORT";
   }
   const label = t(`activity.actions.${key}`, vars);
-  return NETWORK_CHANGES.has(action) && details.result === "unknown" ? `${label} ${t("activity.outcomeUnknown")}` : label;
+  return [{ text: NETWORK_CHANGES.has(action) && details.result === "unknown" ? `${label} ${t("activity.outcomeUnknown")}` : label }];
 }

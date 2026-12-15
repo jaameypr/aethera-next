@@ -118,6 +118,15 @@ describe("who may watch the console", () => {
     expect(logLines).not.toHaveBeenCalled();
   });
 
+  it("is not told of a revoked node, nor of one that is not enrolled yet", async () => {
+    for (const state of ["revoked", "pending"]) {
+      await NodeModel.updateOne({ _id: node }, { $set: { state } });
+      const res = await get(f.users.admin);
+      expect([state, res.status, (await res.json()).code]).toEqual([state, 404, "NODE_NOT_FOUND"]);
+    }
+    expect(logLines).not.toHaveBeenCalled();
+  });
+
   it("is an admin and the owner: the log so far, what is new, and whether the node can be reached", async () => {
     for (const user of [f.users.admin, f.users.owner]) {
       const stream = await watch(user);
@@ -173,12 +182,41 @@ describe("an open console", () => {
     await expectEnded(await after(() => members({ $set: { "members.0.role": "manager" } })));
   });
 
-  it("ends when the node or the network is gone", async () => {
-    await expectEnded(await after(() => NodeModel.updateOne({ _id: node }, { $set: { state: "removed" } })));
+  it("ends for the node alone when it was removed or revoked: the right to the others is still there", async () => {
+    await expectEnded(await after(() => NodeModel.updateOne({ _id: node }, { $set: { state: "removed" } })), "node");
     vi.useRealTimers();
     f = await networkFixture();
     node = await activeCloudnetNode(f.id, "cn3");
+    await expectEnded(await after(() => NodeModel.updateOne({ _id: node }, { $set: { state: "revoked" } })), "node");
+  });
+
+  it("ends when the network is gone", async () => {
     await expectEnded(await after(() => NetworkModel.deleteOne({ _id: f.id })));
+  });
+
+  it("ends when its login does: the page connects again with the new one, or is told that there is none", async () => {
+    vi.stubEnv("JWT_ACCESS_TTL", "1m");
+    fakeTimers();
+    const stream = await watch(f.users.admin);
+    await until(() => stream.text.includes("event: snapshot"), "the snapshot");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await until(() => checks.answered === 1, "the check's answer");
+    await vi.advanceTimersByTimeAsync(27_000);
+    expect(stream.text).not.toContain("event: end");
+    await vi.advanceTimersByTimeAsync(3_000);
+    await until(() => stream.done, "the end of the stream");
+    await expectEnded(stream, "login");
+    vi.unstubAllEnvs();
+  });
+
+  it("is not ended at once by a login that lasts longer than a timer can", async () => {
+    vi.stubEnv("JWT_ACCESS_TTL", "365d");
+    fakeTimers();
+    const stream = await watch(f.users.admin);
+    await until(() => stream.text.includes("event: snapshot"), "the snapshot");
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(stream.text).not.toContain("event: end");
+    vi.unstubAllEnvs();
   });
 
   it("ends when the account was disabled or deleted", async () => {
@@ -227,6 +265,31 @@ describe("an open console", () => {
     await expectEnded(stream, "unchecked");
     expect(stream.text).not.toContain("secret");
     warn.mockRestore();
+  });
+
+  it("is one of ten at most per user and node: a new one ends the oldest, and nobody else's", async () => {
+    const owners = await watch(f.users.owner);
+    const streams: Awaited<ReturnType<typeof watch>>[] = [];
+    for (let i = 0; i < 10; i++) {
+      streams.push(await watch(f.users.admin));
+      await until(() => streams[i].text.includes("event: snapshot"), "the snapshot");
+    }
+    expect(streams.some((s) => s.done)).toBe(false);
+    const eleventh = await watch(f.users.admin);
+    await until(() => streams[0].done, "the end of the oldest");
+    expect(streams[0].text).toContain('event: end\ndata: {"reason":"replaced"}\n\n');
+    await until(() => eleventh.text.includes("event: snapshot"), "the snapshot");
+
+    // One that leaves makes room.
+    streams[1].gone.abort();
+    await until(() => streams[1].done, "the end of the one that left");
+    const twelfth = await watch(f.users.admin);
+    await until(() => twelfth.text.includes("event: snapshot"), "the snapshot");
+    expect([owners, ...streams.slice(2), eleventh, twelfth].map((s) => s.done)).toEqual(Array(11).fill(false));
+
+    for (const one of open.splice(0)) one.abort();
+    await until(() => twelfth.done && owners.done, "the end of all");
+    expect(globalThis.aetheraConsoleStreams?.size).toBe(0);
   });
 
   it("lets go of the node when the browser leaves", async () => {

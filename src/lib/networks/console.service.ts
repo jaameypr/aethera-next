@@ -6,7 +6,7 @@ import { HttpError, INTERNAL_ERROR, INTERNAL_ERROR_TEXT } from "@/lib/api/errors
 import { ProjectLogModel } from "@/lib/db/models/project-log";
 import { cloudnetCommand } from "./cloudnet-client";
 import { consoleNoteFor, dialogHintFor, type ConsoleNoteId, type DialogHint } from "./console-dialogs";
-import { CONSOLE_LINES_MAX, sanitizeConsoleLine } from "./console-text";
+import { consoleAnswer } from "./console-text";
 import { assertNetworkPermission, type NetworkAccess } from "./network-access";
 import { logNetworkAction } from "./network-log";
 import { nodeOfNetwork, type NetworkNodeRow } from "./network-nodes";
@@ -18,12 +18,14 @@ import { nodeOfNetwork, type NetworkNodeRow } from "./network-nodes";
  *
  *   - every command is in the network's log with its full text, by one
  *     entry, and that entry is written before anything is sent: no entry, no
- *     command;
+ *     command. Two kinds of attempt leave none, and nothing of them is sent:
+ *     one past CONSOLE_COMMANDS_PER_MINUTE, and, while a command runs, every
+ *     further one after the first;
  *   - the actor's right is looked at again right before it is sent: the
  *     route looked once, and the node may take a while to say its name;
  *   - a dialog command gets a hint and a command of the REST module is
- *     refused (the runner refuses that one on its own as well): neither is
- *     sent;
+ *     refused (by the runner on its own as well; defence in depth, not a
+ *     boundary: isRestCommand): neither is sent;
  *   - one command at a time per user and network, and none is sent twice: a
  *     command whose end the panel does not know is told as such.
  *
@@ -33,7 +35,8 @@ import { nodeOfNetwork, type NetworkNodeRow } from "./network-nodes";
  */
 
 export type ConsoleOutcome =
-  | { kind: "lines"; lines: string[]; note?: ConsoleNoteId }
+  /** `cut`: it was longer than what is shown (consoleAnswer). */
+  | { kind: "lines"; lines: string[]; cut?: true; note?: ConsoleNoteId }
   | { kind: "hint"; hint: DialogHint }
   /** It was sent, and the panel does not know whether it has ended. */
   | { kind: "unknown" };
@@ -75,18 +78,50 @@ export async function assertConsoleAccess(access: NetworkAccess, actorId: string
   return nodeOfNetwork(now, nodeId);
 }
 
+/** Commands a user gives a network's nodes in a minute, at most: what a person types, and more. */
+export const CONSOLE_COMMANDS_PER_MINUTE = 60;
+const MINUTE_MS = 60_000;
+
 declare global {
-  var aetheraConsoleCommands: Set<string> | undefined;
+  var aetheraConsoleCommands: Map<string, { refusedOne: boolean }> | undefined;
+  var aetheraConsoleCounts: Map<string, { since: number; count: number }> | undefined;
 }
 
-/** Whose command is under way, by network and user. */
-function underWay(): Set<string> {
-  return (globalThis.aetheraConsoleCommands ??= new Set());
+/** Whose command is under way, by network and user, and whether another was refused (and logged) beside it. */
+function underWay(): Map<string, { refusedOne: boolean }> {
+  return (globalThis.aetheraConsoleCommands ??= new Map());
 }
 
-/** For tests: no command is under way. */
+/** How many commands came in the running minute, by network and user; the oldest minute is the first. */
+function counts(): Map<string, { since: number; count: number }> {
+  return (globalThis.aetheraConsoleCounts ??= new Map());
+}
+
+/** For tests: no command is under way, and none was given. */
 export function forgetConsoleLocks(): void {
   underWay().clear();
+  counts().clear();
+}
+
+/**
+ * Counts one more command, and says whether it is within the limit. Every
+ * attempt counts, a refused one too: each costs an entry in the log. Minutes
+ * that are over are dropped as a new one begins, so what is kept is never
+ * more than who gave a command in the last one.
+ */
+function withinLimit(key: string): boolean {
+  const now = Date.now();
+  const over = (minute: { since: number }) => now - minute.since >= MINUTE_MS || now < minute.since;
+  const minute = counts().get(key);
+  if (minute && !over(minute)) return ++minute.count <= CONSOLE_COMMANDS_PER_MINUTE;
+  for (const [other, theirs] of counts()) {
+    if (!over(theirs)) break;
+    counts().delete(other);
+  }
+  // Set anew, so that it goes to the end.
+  counts().delete(key);
+  counts().set(key, { since: now, count: 1 });
+  return true;
 }
 
 /**
@@ -94,10 +129,11 @@ export function forgetConsoleLocks(): void {
  * network.node-console there. `nodeId` and `raw` are as the browser sent
  * them.
  *
- * 400 COMMAND_INVALID for what is no command at all, and 404 for a node that
- * is not this network's: neither leaves an entry. Every other outcome has
- * its entry: 400 COMMAND_REFUSED (with the reason), 409 COMMAND_BUSY, 409
- * NODE_OFFLINE, a hint, and a command that was sent.
+ * 400 COMMAND_INVALID for what is no command at all, 429 COMMAND_LIMIT for
+ * one too many in a minute, and 404 for a node that is not this network's:
+ * none leaves an entry. Every other outcome has its entry: 400
+ * COMMAND_REFUSED (with the reason), 409 COMMAND_BUSY (the first beside a
+ * running command), 409 NODE_OFFLINE, a hint, and a command that was sent.
  */
 export async function runConsoleCommand(
   access: NetworkAccess,
@@ -107,6 +143,10 @@ export async function runConsoleCommand(
 ): Promise<ConsoleOutcome> {
   if (typeof raw !== "string" || raw.length > CONSOLE_COMMAND_MAX || raw.trim() === "") {
     throw new HttpError(400, `A command is a text of 1 to ${CONSOLE_COMMAND_MAX} characters`, "COMMAND_INVALID");
+  }
+  const mine = `${access.id}:${actorId}`;
+  if (!withinLimit(mine)) {
+    throw new HttpError(429, `At most ${CONSOLE_COMMANDS_PER_MINUTE} commands a minute`, "COMMAND_LIMIT");
   }
   const node = await nodeOfNetwork(access, nodeId as string);
 
@@ -132,11 +172,19 @@ export async function runConsoleCommand(
     throw error;
   };
 
-  const mine = `${access.id}:${actorId}`;
-  if (underWay().has(mine)) {
-    return refuse("busy", new HttpError(409, "Your last command is still waiting for its answer", "COMMAND_BUSY"));
+  const running = underWay().get(mine);
+  if (running) {
+    const busy = new HttpError(409, "Your last command is still waiting for its answer", "COMMAND_BUSY");
+    // One entry says it; a client that asks again and again does not fill the log.
+    if (running.refusedOne) throw busy;
+    running.refusedOne = true;
+    return refuse("busy", busy).catch((err: unknown) => {
+      // The entry was not written: the next one is.
+      if (err !== busy) running.refusedOne = false;
+      throw err;
+    });
   }
-  underWay().add(mine);
+  underWay().set(mine, { refusedOne: false });
   try {
     const problem = consoleCommandProblem(raw);
     if (problem) {
@@ -175,11 +223,8 @@ async function send(
       sent = true;
     });
     const note = consoleNoteFor(command);
-    return {
-      kind: "lines",
-      lines: lines.slice(0, CONSOLE_LINES_MAX).map(sanitizeConsoleLine),
-      ...(note ? { note } : {}),
-    };
+    const answer = consoleAnswer(lines);
+    return { kind: "lines", lines: answer.lines, ...(answer.cut ? { cut: true } : {}), ...(note ? { note } : {}) };
   } catch (err) {
     const code = codeOf(err);
     if (!sent) {

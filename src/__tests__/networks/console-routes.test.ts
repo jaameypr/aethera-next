@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from "vitest";
 import { HttpError } from "@/lib/api/errors";
+import { CloudnetAnswerError } from "@/lib/networks/cloudnet-client";
 import { activeCloudnetNode, callRoute, networkFixture, setUpNetworkDb, type NetworkFixture } from "./fixture";
 
 // POST /api/networks/<key>/console: for those with network.node-console in
@@ -109,6 +110,26 @@ describe("what it answers", () => {
     expect(await res.text()).not.toContain("secret");
     expect(cloudnet.command).not.toHaveBeenCalled();
     log.mockRestore();
+  });
+
+  it("429 past the limit of a minute, never cached", async () => {
+    const answers: number[] = [];
+    for (let i = 0; i < 61; i++) answers.push((await post(f.users.admin, { nodeId: node, command: "REST user x" })).status);
+    expect(answers.slice(0, 60).every((status) => status === 400)).toBe(true);
+    const res = await post(f.users.admin);
+    expect([answers[60], res.status, (await res.json()).code]).toEqual([429, 429, "COMMAND_LIMIT"]);
+    expect(res.headers.get("cache-control")).toBe("no-store");
+    expect(await entries()).toBe(60);
+  });
+
+  it("CloudNet's own error with its status and its words apart from the panel's text", async () => {
+    cloudnet.command.mockImplementation(async (_n: string, _c: string, beforeSend?: () => Promise<void>) => {
+      await beforeSend?.();
+      throw new CloudnetAnswerError("CloudNet answered 500: boom", { status: 500, said: "boom" });
+    });
+    const res = await post(f.users.admin);
+    expect(res.status).toBe(502);
+    expect(await res.json()).toMatchObject({ code: "CLOUDNET_ANSWER", answered: { status: 500, said: "boom" } });
   });
 
   it("the runner's own refusal with its code", async () => {

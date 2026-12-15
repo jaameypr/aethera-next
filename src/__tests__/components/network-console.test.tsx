@@ -7,45 +7,62 @@ import { CONSOLE_COMMAND_MAX } from "@/host/protocol/cloudnet";
 // The console tab of a network: the node's live log as plain text, one
 // command line at a time, and hints that fill the input and never send.
 
+interface Opened {
+  url: string | null;
+  events?: string[];
+  onEvent: (event: string, data: unknown) => void;
+}
+/** The stream of each console on the page (one per node looked at); `url` and `onEvent` are the open one's. */
 const stream = vi.hoisted(() => ({
-  url: null as string | null,
-  urls: [] as (string | null)[],
-  events: [] as string[],
-  onEvent: (_event: string, _data: unknown): void => {},
-}));
-vi.mock("@/lib/hooks/use-event-stream", () => ({
-  useEventStream: (url: string | null, o: { events?: string[]; onEvent: (event: string, data: unknown) => void }) => {
-    if (stream.url !== url) stream.urls.push(url);
-    stream.url = url;
-    stream.events = o.events ?? [];
-    stream.onEvent = o.onEvent;
-    return { connected: url !== null, restart: () => {} };
+  all: new Map<object, Opened>(),
+  get open(): Opened | undefined {
+    return [...this.all.values()].find((s) => s.url !== null);
+  },
+  get url(): string | null {
+    return this.open?.url ?? null;
+  },
+  onEvent(event: string, data: unknown) {
+    (this.open ?? [...this.all.values()][0]).onEvent(event, data);
   },
 }));
+vi.mock("@/lib/hooks/use-event-stream", async () => {
+  const { useState } = await import("react");
+  return {
+    useEventStream: (url: string | null, o: Omit<Opened, "url">) => {
+      const [me] = useState(() => ({}));
+      stream.all.set(me, { url, ...o });
+      return { connected: url !== null, restart: () => {} };
+    },
+  };
+});
 vi.mock("@/context/locale-context", async () => {
   const i18n = await vi.importActual<typeof import("@/lib/i18n/index")>("@/lib/i18n/index");
   const t = i18n.buildT(i18n.getTranslations("en"));
   return { useLocale: () => ({ locale: "en", t, setLocale: vi.fn(), isPending: false }) };
 });
 
-/** jsdom's storage, or (as on Node 26's jsdom) none at all. */
+/** The tab's storage, a stand-in. */
 let stored: Map<string, string>;
 function giveStorage(storage: unknown) {
-  Object.defineProperty(window, "localStorage", { configurable: true, writable: true, value: storage });
+  Object.defineProperty(window, "sessionStorage", { configurable: true, writable: true, value: storage });
 }
-const storageBefore = Object.getOwnPropertyDescriptor(window, "localStorage");
+const storageBefore = Object.getOwnPropertyDescriptor(window, "sessionStorage");
+const HISTORY = "aethera:cloudnet-history:u1:lobby";
 
 let answer: { status: number; body: unknown } | (() => Promise<Response>);
 const fetched = vi.fn();
 
 beforeEach(() => {
-  stream.url = null;
-  stream.urls = [];
+  stream.all.clear();
   stored = new Map();
   giveStorage({
     getItem: (k: string) => stored.get(k) ?? null,
     setItem: (k: string, v: string) => void stored.set(k, v),
     removeItem: (k: string) => void stored.delete(k),
+    key: (i: number) => [...stored.keys()][i] ?? null,
+    get length() {
+      return stored.size;
+    },
   });
   answer = { status: 200, body: { kind: "lines", lines: [] } };
   fetched.mockReset();
@@ -58,11 +75,12 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
-  if (storageBefore) Object.defineProperty(window, "localStorage", storageBefore);
+  if (storageBefore) Object.defineProperty(window, "sessionStorage", storageBefore);
 });
 
 const NODE = { id: "n1", name: "cn1", online: true };
-const show = (nodes = [NODE]) => render(<NetworkConsole networkKey="lobby" nodes={nodes} />);
+const show = (nodes = [NODE], canManageNodes = true) =>
+  render(<NetworkConsole networkKey="lobby" nodes={nodes} userId="u1" canManageNodes={canManageNodes} />);
 const input = () => screen.getByRole("textbox") as HTMLInputElement;
 const type = (text: string) => fireEvent.change(input(), { target: { value: text } });
 const enter = () => fireEvent.submit(input().form!);
@@ -78,7 +96,7 @@ describe("the node's output", () => {
   it("is asked for from the node's stream, by the events it sends", () => {
     show();
     expect(stream.url).toBe("/api/networks/lobby/console/stream?node=n1");
-    expect(stream.events).toEqual(["snapshot", "lines", "state", "end"]);
+    expect(stream.open?.events).toEqual(["snapshot", "lines", "state", "end"]);
   });
 
   it("is text: markup in it stays what it is", () => {
@@ -189,6 +207,29 @@ describe("a command", () => {
     expect(rows()[1]).toBe("Starting to create 10 services for Lobby");
   });
 
+  it("whose answer was cut says so, and one that was not says nothing", async () => {
+    answer = { status: 200, body: { kind: "lines", lines: ["first"], cut: true } };
+    show();
+    type("version list");
+    enter();
+    await screen.findByText(/The answer was too long/);
+    expect(rows().slice(0, 2)).toEqual(["> version list", "first"]);
+    answer = { status: 200, body: { kind: "lines", lines: ["second"] } };
+    type("me");
+    enter();
+    await screen.findByText("second");
+    expect(screen.getAllByText(/The answer was too long/)).toHaveLength(1);
+  });
+
+  it("is shown with what cannot be seen in it written out", async () => {
+    answer = { status: 400, body: { code: "COMMAND_REFUSED", reason: "lines" } };
+    show();
+    type("tasks\u200B list\u202E");
+    enter();
+    await screen.findByText(/one plain line/);
+    expect(rows()[0]).toBe("> tasks\\u{200b} list\\u{202e}");
+  });
+
   it("whose end is not known says that it may still run", async () => {
     answer = { status: 200, body: { kind: "unknown" } };
     show();
@@ -204,16 +245,66 @@ describe("a command", () => {
     [409, { code: "COMMAND_BUSY" }, /still waiting for an answer/],
     [409, { code: "NODE_OFFLINE" }, /offline/],
     [409, { code: "RUNNER_TOO_OLD" }, /Update it under Admin/],
-    [404, { code: "NODE_NOT_FOUND" }, /no longer in this network/],
-    [503, { error: "<b>The panel is in maintenance</b>" }, /^<b>The panel is in maintenance<\/b>$/],
-    [500, {}, /^The command could not be sent\.$/],
-  ])("refused with %i %j says why", async (status, body, text) => {
+    [429, { code: "COMMAND_LIMIT", error: "RAW" }, /Too many commands/],
+    [503, { code: "MAINTENANCE", error: "RAW" }, /The panel is in maintenance/],
+    [400, { code: "REFUSED", error: "RAW" }, /runner did not take the command/],
+    [409, { code: "REST_AUTH_FAILED", error: "RAW" }, /does not accept the runner's login/],
+    [409, { code: "WRONG_ROLE", error: "RAW" }, /is not a CloudNet node/],
+    [502, { code: "CLOUDNET_ANSWER", error: "RAW", answered: { status: 500, said: "<b>boom</b>" } }, /^CloudNet answered with an error \(500\): <b>boom<\/b>$/],
+    [502, { code: "CLOUDNET_ANSWER", error: "RAW", answered: { status: 500, said: "" } }, /^CloudNet answered with an error \(500\)\.$/],
+    [502, { code: "CLOUDNET_ANSWER", error: "RAW" }, /in a way the panel does not understand/],
+    // A code the page has no text for: its own words, never the server's English.
+    [503, { code: "SOMETHING_NEW", error: "RAW" }, /^The command could not be sent \(SOMETHING_NEW\)\.$/],
+    [503, { code: "<b>odd</b>", error: "RAW" }, /^The command could not be sent\.$/],
+    [500, { error: "RAW" }, /^The command could not be sent\.$/],
+  ])("refused with %i %j says why, in the panel's own words", async (status, body, text) => {
     answer = { status, body };
     show();
     type("tasks list");
     enter();
     await waitFor(() => expect(rows().at(-1)).toMatch(text));
+    expect(rows().join()).not.toContain("RAW");
     expect(input().disabled).toBe(false);
+    // It did not run: the text is there again, to change it or to send it once more.
+    expect(input().value).toBe("tasks list");
+  });
+
+  it("that was refused does not write over what was typed meanwhile", async () => {
+    let finish!: (r: Response) => void;
+    answer = () => new Promise((resolve) => (finish = resolve));
+    show();
+    type("tasks list");
+    enter();
+    type("service list");
+    await act(async () => finish({ ok: false, status: 409, json: async () => ({ code: "COMMAND_BUSY" }) } as Response));
+    expect(input().value).toBe("service list");
+  });
+
+  it("whose node is gone ends that node's console, and no other right", async () => {
+    answer = { status: 404, body: { code: "NODE_NOT_FOUND" } };
+    show();
+    type("tasks list");
+    enter();
+    await screen.findByText(/removed from this network or revoked/);
+    expect(input().disabled).toBe(true);
+    expect(stream.url).toBeNull();
+    expect(screen.queryByText(/no longer have access/)).toBeNull();
+  });
+
+  it("is said with whom to ask, to who may not manage nodes", async () => {
+    answer = { status: 409, body: { code: "RUNNER_TOO_OLD" } };
+    show([NODE], false);
+    type("tasks list");
+    enter();
+    await waitFor(() => expect(rows().at(-1)).toMatch(/Ask someone who manages the panel's nodes/));
+    expect(rows().at(-1)).not.toMatch(/Admin/);
+    answer = { status: 200, body: { kind: "hint", hint: { id: "shutdown", suggestions: [] } } };
+    type("exit");
+    enter();
+    await waitFor(() => expect(rows().at(-1)).toMatch(/ask someone who manages the panel's nodes/));
+    expect(rows().at(-1)).not.toMatch(/Admin/);
+    event("state", { reachable: false, code: "RUNNER_TOO_OLD" });
+    expect(screen.getByRole("status").textContent).toMatch(/Ask someone who manages the panel's nodes/);
   });
 
   it("that did not reach the panel says so, and the next one can be sent", async () => {
@@ -290,13 +381,13 @@ describe("a paste", () => {
 });
 
 describe("the history", () => {
-  it("is browsed with the arrow keys, and kept in the browser per network, 100 at most", async () => {
-    stored.set("aethera:cloudnet-history:lobby", JSON.stringify([...Array.from({ length: 100 }, (_, i) => `old ${i}`)]));
+  it("is browsed with the arrow keys, and kept in the tab per user and network, 100 at most", async () => {
+    stored.set(HISTORY, JSON.stringify([...Array.from({ length: 100 }, (_, i) => `old ${i}`)]));
     show();
     type("tasks list");
     enter();
-    await waitFor(() => expect(JSON.parse(stored.get("aethera:cloudnet-history:lobby")!)).toHaveLength(100));
-    expect(JSON.parse(stored.get("aethera:cloudnet-history:lobby")!).at(-1)).toBe("tasks list");
+    await waitFor(() => expect(JSON.parse(stored.get(HISTORY)!).at(-1)).toBe("tasks list"));
+    expect(JSON.parse(stored.get(HISTORY)!)).toHaveLength(100);
     fireEvent.keyDown(input(), { key: "ArrowUp" });
     expect(input().value).toBe("tasks list");
     fireEvent.keyDown(input(), { key: "ArrowUp" });
@@ -306,10 +397,10 @@ describe("the history", () => {
     expect(input().value).toBe("");
   });
 
-  it.each([
+  it.each<[string, unknown]>([
     ["none", undefined],
-    ["one that throws", { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("full"); } }],
-    ["one with something else in it", { getItem: () => '{"a":1}', setItem: () => {} }],
+    ["one that throws", { getItem: () => { throw new Error("denied"); }, setItem: () => { throw new Error("full"); }, get length() { throw new Error("denied"); } }],
+    ["one with something else in it", { length: 1, key: () => "x", getItem: () => '{"a":1}', setItem: () => {} }],
   ])("works with a browser storage that is %s", async (_what, storage) => {
     giveStorage(storage);
     answer = { status: 200, body: { kind: "lines", lines: ["fine"] } };
@@ -319,6 +410,33 @@ describe("the history", () => {
     await screen.findByText("fine");
     fireEvent.keyDown(input(), { key: "ArrowUp" });
     expect(input().value).toBe("tasks list");
+  });
+
+  it("never holds a command that was refused: it may have a password in it", async () => {
+    stored.set(HISTORY, JSON.stringify(["tasks list"]));
+    answer = { status: 400, body: { code: "COMMAND_REFUSED", reason: "rest" } };
+    show();
+    type("rest user create bob s3cret");
+    enter();
+    await screen.findByText(/REST users/);
+    answer = { status: 200, body: { kind: "lines", lines: ["fine"] } };
+    type("me");
+    enter();
+    await screen.findByText("fine");
+    expect(JSON.parse(stored.get(HISTORY)!)).toEqual(["tasks list", "me"]);
+    expect([...stored.values()].join()).not.toContain("s3cret");
+    fireEvent.keyDown(input(), { key: "ArrowUp" });
+    fireEvent.keyDown(input(), { key: "ArrowUp" });
+    expect(input().value).toBe("tasks list");
+  });
+
+  it("of somebody else who used this tab before is neither shown nor kept", () => {
+    stored.set("aethera:cloudnet-history:u2:lobby", JSON.stringify(["their command"]));
+    stored.set("another:key", "stays");
+    show();
+    fireEvent.keyDown(input(), { key: "ArrowUp" });
+    expect(input().value).toBe("");
+    expect([...stored.keys()]).toEqual(["another:key"]);
   });
 });
 
@@ -340,15 +458,15 @@ describe("the right to the console", () => {
   });
 
   it.each([
-    [403, "NETWORK_FORBIDDEN"],
-    [404, "NETWORK_NOT_FOUND"],
-    [401, undefined],
-  ])("gone by the answer to a command (%i): the same", async (status, code) => {
+    [403, "NETWORK_FORBIDDEN", /You no longer have access/],
+    [404, "NETWORK_NOT_FOUND", /You no longer have access/],
+    [401, undefined, /Your login has ended/],
+  ])("gone by the answer to a command (%i): the same", async (status, code, text) => {
     answer = { status, body: { error: "no", code } };
     show();
     type("tasks list");
     enter();
-    await screen.findByText(/You no longer have access/);
+    await screen.findByText(text);
     expect(input().disabled).toBe(true);
     expect(stream.url).toBeNull();
   });
@@ -378,6 +496,28 @@ describe("a node", () => {
     expect(screen.getByText(/The console cannot be read right now/)).toBeTruthy();
   });
 
+  it("that is left while a command runs keeps its answer, and its console, until it is looked at again", async () => {
+    let finish!: (r: Response) => void;
+    answer = () => new Promise((resolve) => (finish = resolve));
+    show([NODE, { id: "n2", name: "cn2", online: true }]);
+    event("snapshot", { lines: ["from cn1"] });
+    type("tasks list");
+    enter();
+    const select = screen.getByRole("combobox");
+    fireEvent.change(select, { target: { value: "n2" } });
+    event("snapshot", { lines: ["from cn2"] });
+    await act(async () => finish({ ok: true, status: 200, json: async () => ({ kind: "lines", lines: ["late"] }) } as Response));
+    expect(rows()).toEqual(["from cn2"]);
+    fireEvent.change(select, { target: { value: "n1" } });
+    expect(stream.url).toBe("/api/networks/lobby/console/stream?node=n1");
+    event("snapshot", { lines: ["from cn1", "more"] });
+    expect(rows()).toEqual(["from cn1", "> tasks list", "late", "more"]);
+    // One history for the network, whatever the node.
+    fireEvent.change(select, { target: { value: "n2" } });
+    fireEvent.keyDown(input(), { key: "ArrowUp" });
+    expect(input().value).toBe("tasks list");
+  });
+
   it("is chosen when there are more than one; its console starts empty", () => {
     show([{ id: "n0", name: "cn0", online: false }, NODE, { id: "n2", name: "cn2", online: true }]);
     const select = screen.getByRole("combobox") as HTMLSelectElement;
@@ -387,17 +527,18 @@ describe("a node", () => {
     event("snapshot", { lines: ["from cn1"] });
     fireEvent.change(select, { target: { value: "n2" } });
     expect(stream.url).toBe("/api/networks/lobby/console/stream?node=n2");
-    expect(screen.queryByText("from cn1")).toBeNull();
+    expect(rows()).toEqual([]);
+    expect(screen.getByText("from cn1")).not.toBeVisible();
   });
 
   it("is not chosen when there is one, and missed when there is none", () => {
     show();
     expect(screen.queryByRole("combobox")).toBeNull();
     cleanup();
-    stream.urls = [];
+    stream.all.clear();
     show([]);
     expect(screen.getByText(/no active node/)).toBeTruthy();
     expect(screen.queryByRole("textbox")).toBeNull();
-    expect(stream.urls).toEqual([]);
+    expect(stream.all.size).toBe(0);
   });
 });

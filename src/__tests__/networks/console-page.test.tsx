@@ -7,13 +7,15 @@ import { cleanup, render } from "@testing-library/react";
 // asked before anything is read; the page is given no more of a node than
 // its id, its name and whether it is online.
 
-const { requireNetworkPage, listNodesOfNetwork, shown } = vi.hoisted(() => ({
+const { requireNetworkPage, listNodesOfNetwork, checkPermission, shown } = vi.hoisted(() => ({
   requireNetworkPage: vi.fn(),
+  checkPermission: vi.fn(),
   listNodesOfNetwork: vi.fn(),
   shown: vi.fn(),
 }));
 vi.mock("@/lib/networks/page-guard", () => ({ requireNetworkPage }));
 vi.mock("@/lib/networks/network-nodes", () => ({ listNodesOfNetwork }));
+vi.mock("@/lib/services/permission-check", () => ({ checkPermission }));
 vi.mock("@/components/networks/network-console", () => ({
   NetworkConsole: (props: unknown) => {
     shown(props);
@@ -29,6 +31,7 @@ const row = (id: string, state: string, online = false) => ({ id, name: `cn-${id
 beforeEach(() => {
   requireNetworkPage.mockReset().mockResolvedValue({ session: { userId: "u1" }, access: { id: "net1", key: "lobby", name: "Hub" } });
   listNodesOfNetwork.mockReset().mockResolvedValue([row("a", "active", true), row("b", "active"), row("p", "pending"), row("r", "revoked")]);
+  checkPermission.mockReset().mockResolvedValue(false);
   shown.mockReset();
 });
 afterEach(() => cleanup());
@@ -50,7 +53,16 @@ describe("the console page", () => {
         { id: "a", name: "cn-a", online: true },
         { id: "b", name: "cn-b", online: false },
       ],
+      userId: "u1",
+      canManageNodes: false,
     });
+  });
+
+  it("knows who may manage the panel's nodes, to say what to do about one", async () => {
+    checkPermission.mockResolvedValue(true);
+    render(await page());
+    expect(checkPermission).toHaveBeenCalledWith("u1", "nodes.manage");
+    expect(shown).toHaveBeenCalledWith(expect.objectContaining({ canManageNodes: true }));
   });
 
   it("never renders markup of its own making", () => {

@@ -190,9 +190,10 @@ export function createCloudnetHandlers(d: {
 
   /**
    * The panel's REST call, checked here as well: a path the relay does not
-   * take, and a console command of the REST module, are refused whatever the
-   * panel let through, and the refusal is in this node's journal: its reason,
-   * as one plain line, and never the command itself.
+   * take, and a command of the REST module (defence in depth, isRestCommand),
+   * are refused whatever the panel let through, and the refusal is in this
+   * node's journal: its reason, as one plain line, and never the command
+   * itself.
    */
   function restCall(a: unknown): RestCall {
     try {

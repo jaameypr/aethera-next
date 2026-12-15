@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { openEventStream, type EventStreamHandle } from "@/lib/streams/event-stream";
+import { openEventStream, type EventStreamHandle, type StreamRefusal } from "@/lib/streams/event-stream";
 
 interface UseEventStreamOptions {
   /** Named events to listen for, besides the default "message". */
@@ -9,6 +9,12 @@ interface UseEventStreamOptions {
   onEvent: (event: string, data: unknown) => void;
   /** The connection was lost, ended, or could not be made. */
   onDown?: () => void;
+  /**
+   * The server refused the stream with a 4xx: it is not tried again until
+   * restart(), or a new url. Without this it is tried again, as after every
+   * other failure.
+   */
+  onRefused?: (refusal: StreamRefusal) => void;
   /**
    * Keep reconnecting when the stream ends. Turn it off for something that
    * is not expected to produce more (the log of a stopped server): the stream
@@ -23,7 +29,7 @@ interface UseEventStreamOptions {
  */
 export function useEventStream(
   url: string | null,
-  { events, onEvent, onDown, reconnect = true }: UseEventStreamOptions,
+  { events, onEvent, onDown, onRefused, reconnect = true }: UseEventStreamOptions,
 ): { connected: boolean; restart: () => void } {
   const [connected, setConnected] = useState(false);
   const handle = useRef<EventStreamHandle | null>(null);
@@ -31,12 +37,15 @@ export function useEventStream(
   // The latest handlers, without restarting the stream when they change.
   const onEventRef = useRef(onEvent);
   const onDownRef = useRef(onDown);
+  const onRefusedRef = useRef(onRefused);
   useEffect(() => {
     onEventRef.current = onEvent;
     onDownRef.current = onDown;
+    onRefusedRef.current = onRefused;
   });
 
   const eventList = (events ?? []).join(",");
+  const asksWhy = onRefused !== undefined;
 
   useEffect(() => {
     if (!url) return;
@@ -50,6 +59,7 @@ export function useEventStream(
         setConnected(false);
         onDownRef.current?.();
       },
+      onRefused: asksWhy ? (refusal) => onRefusedRef.current?.(refusal) : undefined,
       shouldReconnect: () => reconnect,
     });
     handle.current = stream;
@@ -69,7 +79,7 @@ export function useEventStream(
       handle.current = null;
       setConnected(false);
     };
-  }, [url, eventList, reconnect]);
+  }, [url, eventList, asksWhy, reconnect]);
 
   const restart = useCallback(() => handle.current?.reconnect(), []);
 

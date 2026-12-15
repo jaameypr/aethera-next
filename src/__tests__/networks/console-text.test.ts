@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { CONSOLE_LINE_MAX, CONSOLE_LINES_MAX, newConsoleLines, sanitizeConsoleLine } from "@/lib/networks/console-text";
+import { CONSOLE_LINE_MAX, CONSOLE_LINES_MAX, consoleAnswer, newConsoleLines, sanitizeConsoleLine } from "@/lib/networks/console-text";
 
 // What CloudNet prints holds text of players and plugins: a line leaves the
 // server as plain text only, of a bounded length. And what is new in a
@@ -57,6 +57,29 @@ describe("a console line", () => {
       sanitizeConsoleLine(piece.repeat(150_000));
     }
     expect(performance.now() - started).toBeLessThan(5_000);
+  });
+});
+
+describe("the answer of a command", () => {
+  it("is plain text, and says nothing of a cut when there was none", () => {
+    expect(consoleAnswer(["\u001b[32mLobby\u001b[0m", "x".repeat(CONSOLE_LINE_MAX)])).toEqual({
+      lines: ["Lobby", "x".repeat(CONSOLE_LINE_MAX)],
+      cut: false,
+    });
+    expect(consoleAnswer([])).toEqual({ lines: [], cut: false });
+    // An ellipsis of CloudNet's own is no cut.
+    expect(consoleAnswer(["and so on\u2026"]).cut).toBe(false);
+  });
+
+  it("says when lines were left out, or the end of one", () => {
+    const many = consoleAnswer(Array.from({ length: CONSOLE_LINES_MAX + 1 }, (_, i) => `${i}`));
+    expect(many.lines).toHaveLength(CONSOLE_LINES_MAX);
+    expect(many.cut).toBe(true);
+    const long = consoleAnswer(["short", "x".repeat(CONSOLE_LINE_MAX + 1)]);
+    expect(long.lines[1]).toHaveLength(CONSOLE_LINE_MAX);
+    expect(long.cut).toBe(true);
+    // Only what is left as text counts: escapes do not make a line long.
+    expect(consoleAnswer(["\u001b[0m".repeat(2000)]).cut).toBe(false);
   });
 });
 

@@ -14,7 +14,7 @@ import {
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
 import { useLocale } from "@/context/locale-context";
-import { formatActivityLabel } from "@/lib/utils/activity-format";
+import { ActivityLabel } from "@/components/activity/activity-label";
 import { activityVisual } from "@/lib/utils/activity-visuals";
 import { cn } from "@/lib/utils";
 
@@ -127,12 +127,7 @@ export function NotificationBell() {
                   <Icon className={cn("mt-0.5 h-4 w-4 shrink-0", className)} />
                   <span className="flex min-w-0 flex-col gap-0.5">
                     <span className="line-clamp-2 text-sm">
-                      {formatActivityLabel(
-                        t,
-                        entry.action,
-                        entry.actorUsername,
-                        entry.details,
-                      )}
+                      <ActivityLabel action={entry.action} actor={entry.actorUsername} details={entry.details} />
                     </span>
                     <span className="truncate font-mono text-xs text-muted-foreground">
                       {entry.projectKey}

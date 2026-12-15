@@ -78,6 +78,11 @@ export const CLOUDNET_NODE_ID = /^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}$/;
  */
 export const REST_COMMAND_WORDS: readonly string[] = ["rest"];
 
+/** CloudNet's command on a proxy, with its alias: typed into the proxy's own console, it runs a command of the node. */
+const PROXY_COMMAND_WORDS: readonly string[] = ["cloudnet", "cloud"];
+/** What `service <name> …` takes before a line for that service's console, with its alias. */
+const SERVICE_COMMAND_WORDS: readonly string[] = ["command", "cmd"];
+
 /**
  * Whether CloudNet may read `typed` as the console word `word` (given in
  * lower case). It compares without case the Java way, where U+017F counts as
@@ -112,13 +117,36 @@ function splitCommand(command: string): string[] {
 }
 
 /**
- * Whether the command is one of CloudNet's REST module (`rest user …`). It
- * creates and deletes REST users and their scopes, and the install's user
- * stays the only one, so neither the panel nor the runner lets one through.
+ * Whether the command is one of CloudNet's REST module (`rest user …`),
+ * which creates and deletes REST users and their scopes. Also where a proxy
+ * would hand it to the node: `cloudnet rest …` (or `cloud`) at the start of
+ * the line, or at the start of one for a service's console (`service Proxy-1
+ * command cloudnet rest …`). In another place the two words are a text, such
+ * as a chat message, and no command.
+ *
+ * This is defence in depth, not a boundary: it keeps a REST user from being
+ * made by mistake, or by somebody who only knows the plain way. Who may use
+ * this console runs code on the node as the user `cloudnet`: a task names
+ * the java its services start, templates hold plugins, and either can make a
+ * REST user, by CloudNet's driver or in its database, without a command that
+ * is seen here. Nor does this see a proxy's alias for the command, another
+ * plugin that runs commands, or a wrapper around one. What does hold is the
+ * split of the users on the node (the runner is not `cloudnet`), that every
+ * command is logged, and that the relay takes no path but RELAY_ALLOWED's.
  */
 export function isRestCommand(command: string): boolean {
-  const first = splitCommand(command)[0];
-  return first !== undefined && REST_COMMAND_WORDS.some((word) => isConsoleWord(first, word));
+  const words = splitCommand(command);
+  const isOneOf = (typed: string | undefined, known: readonly string[]) =>
+    typed !== undefined && known.some((word) => isConsoleWord(typed, word));
+  if (isOneOf(words[0], REST_COMMAND_WORDS)) return true;
+  // A service's console may take its line with a slash or in quotes.
+  const bare = words.map((word) => word.replace(/^["'/]+|["']+$/g, ""));
+  return bare.some(
+    (word, at) =>
+      isOneOf(word, PROXY_COMMAND_WORDS) &&
+      isOneOf(bare[at + 1], REST_COMMAND_WORDS) &&
+      (at === 0 || isOneOf(bare[at - 1], SERVICE_COMMAND_WORDS)),
+  );
 }
 
 /**
@@ -176,9 +204,9 @@ const RELAY_PATH = /^\/api\/v3(\/[A-Za-z0-9_~-][A-Za-z0-9_.~-]*)+$/;
  * The command pair has a rule for its body (BODY_RULES), which parseRestCall
  * applies on both sides: exactly `{"command": <text>}`, and the text one
  * consoleCommandProblem finds nothing wrong with. So the runner refuses a
- * command of the REST module by itself, whatever the panel sends: that
- * command creates and deletes REST users and their scopes, and the install's
- * user stays the only one.
+ * plain command of the REST module by itself, whatever the panel sends:
+ * defence in depth, not a boundary, as this console is code execution as
+ * `cloudnet` (isRestCommand says what it does not see).
  *
  * Never allowed, whatever a later feature wants (module-rest 0.5.1):
  *   - auth*, user*, module/cloudnet-rest*: CloudNet's tokens and REST users;
