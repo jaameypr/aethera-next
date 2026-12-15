@@ -15,6 +15,12 @@ export interface IUser extends Document {
   roles: string[];
   permissions: IPermission[];
   discordId?: string;
+  /**
+   * Goes up with each new password (none yet: 0). A session carries the number
+   * it was started at and is over once the account has another (see
+   * lib/auth/account).
+   */
+  sessionEpoch?: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -49,6 +55,7 @@ const UserSchema = new Schema<IUser>(
     roles: [{ type: String }],
     permissions: [PermissionSchema],
     discordId: { type: String, sparse: true },
+    sessionEpoch: { type: Number },
   },
   { timestamps: true },
 );

@@ -199,11 +199,10 @@ describe("the ports a server reserves", () => {
     expect((await reservations()).portKeysOf({ port: 25570, host: "node-1", route: null })).toEqual(["node-1:25570/tcp"]);
   });
 
-  it("are over TCP only: the host's check asks only TCP, and a port over UDP needs it asked too", async () => {
-    // The host's check (findPortUse) asks a runner about TCP ports alone: the
-    // runner's protocol has no field for UDP. Once a server publishes a port
-    // over UDP (a query port, an exception), that check must learn UDP
-    // first; until then this fails.
+  it("are over TCP only: a server publishes nothing over UDP", async () => {
+    // A port over UDP would be checked on the host (findPortUse) and reserved
+    // as one over TCP is. A node whose runner is older than protocol 5 cannot
+    // say whether one is free: there only the start finds out.
     const { publishedPorts } = await import("@/host/rules/ports");
     for (const routed of [false, true]) {
       for (const rconPort of [undefined, null, 25575]) {

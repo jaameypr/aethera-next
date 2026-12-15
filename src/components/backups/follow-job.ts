@@ -1,6 +1,7 @@
 import { toast } from "sonner";
 import { RESTORE_NO_ROOM_COW_TEXT, RESTORE_NO_ROOM_TEXT } from "@/host/rules/restore-room";
 import { renewalFor } from "@/lib/auth/session-renewal";
+import { PANEL_ANSWER_HEADER, PANEL_ANSWER_VALUE } from "@/lib/api/panel-answer";
 import { ARCHIVE_CHANGED } from "@/lib/utils/backup-checksum";
 import { BACKUP_NOT_COMPLETED } from "@/lib/utils/backup-status";
 
@@ -65,8 +66,13 @@ function waitedOut(status: number): boolean {
   return status >= 500 || status === 408 || status === 429;
 }
 
-/** Whether an answer's body is the panel's own error: JSON with a text. A proxy's page is not. */
+/**
+ * Whether an answer is the panel's own error: JSON with a text, and the
+ * header the panel puts on every answer of its API. A proxy's page is not,
+ * nor is a proxy's JSON `{ "error": ... }` (#134).
+ */
 async function isPanelError(res: Response): Promise<boolean> {
+  if (res.headers.get(PANEL_ANSWER_HEADER) !== PANEL_ANSWER_VALUE) return false;
   if (!(res.headers.get("content-type") ?? "").includes("application/json")) return false;
   const body = (await res.json().catch(() => null)) as { error?: unknown } | null;
   return typeof body?.error === "string";

@@ -14,6 +14,7 @@ import {
 } from "@/components/ui/dialog";
 import { Card, CardContent } from "@/components/ui/card";
 import { PermissionListEditor } from "./permission-list-editor";
+import { OwnLossWarning, rolesByName } from "./own-loss-warning";
 import {
   createRoleAction,
   updateRoleAction,
@@ -25,6 +26,7 @@ import { Plus, Pencil, Trash2, ShieldCheck } from "lucide-react";
 import { EmptyState } from "@/components/ui/empty-state";
 import type { AdminRoleResponse, PermissionEntry } from "@/lib/api/types";
 import { accessRefusalText, isAccessRefusal } from "@/lib/access-refusals";
+import { heldWith } from "@/lib/grant-rules";
 
 interface AdminRolesPanelProps {
   initialRoles: AdminRoleResponse[];
@@ -33,9 +35,11 @@ interface AdminRolesPanelProps {
    * one allowed more than they hold, nor held by someone who is. All, if absent.
    */
   changeable?: string[];
+  /** The user's own roles and entries, and whether they alone hold everything: to warn of what a change takes from them. */
+  own?: { roles: string[]; permissions: PermissionEntry[]; onlySuperadmin: boolean };
 }
 
-export function AdminRolesPanel({ initialRoles, changeable }: AdminRolesPanelProps) {
+export function AdminRolesPanel({ initialRoles, changeable, own }: AdminRolesPanelProps) {
   const [roles, setRoles] = useState(initialRoles);
   // A role the user creates holds no more than they do: it is theirs to change too.
   const [mayChange, setMayChange] = useState<ReadonlySet<string> | null>(() => (changeable ? new Set(changeable) : null));
@@ -295,6 +299,17 @@ export function AdminRolesPanel({ initialRoles, changeable }: AdminRolesPanelPro
               permissions={editPermissions}
               onChange={setEditPermissions}
             />
+            {editRole && own && (
+              <OwnLossWarning
+                before={heldWith(own.permissions, own.roles, rolesByName(roles))}
+                after={heldWith(
+                  own.permissions,
+                  own.roles,
+                  rolesByName(roles.map((r) => (r._id === editRole._id ? { ...r, permissions: editPermissions } : r))),
+                )}
+                onlySuperadmin={own.onlySuperadmin}
+              />
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setEditRole(null)}>

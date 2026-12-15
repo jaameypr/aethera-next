@@ -565,6 +565,12 @@ const nodeCompares = (comparing.__aetheraNodeCompares ??= new Map<string, NodeCo
  * pass over the kept containers, not meet a container it is removing. Calls
  * while one runs are one compare after it: it starts after each of them was
  * made, so it sees what each would have seen.
+ *
+ * The turns, like the lifecycle ops the pass holds (kept-container), are of
+ * this process: a second panel process on the same database would not see
+ * them, and its sync could store `stopped` with a container the first one is
+ * removing (#121, 7). That is why the panel runs as one process per database,
+ * enforced when it starts (panel-lease.ts); nothing here is shared.
  */
 export function compareNode(nodeId: string): Promise<void> {
   const turn = nodeCompares.get(nodeId) ?? { tail: Promise.resolve(), waiting: null };

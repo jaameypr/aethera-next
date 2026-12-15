@@ -220,11 +220,19 @@ On first run, the setup wizard will guide you through creating the admin account
 
 See `.env.example` for the full list.
 
+### One panel process per database
+
+The panel is **one process** per MongoDB database: its runner sessions, the order queue, which nodes are online and the locks for folder names and ports live in that process's memory, so two panel processes on one database would split them. This is enforced at the start: a panel takes a lease in the database (renewed every 10 seconds, 30 seconds long) before it starts anything. A second panel process that finds it held waits up to 45 seconds (a restart or a self-update, where the old and the new process overlap for a moment, passes), then exits with a message that names the process that holds it. A panel that crashed frees its lease by itself within 30 seconds; a clean stop gives it back at once. Do not run several replicas of the panel container, and do not point two panels at one database (give each its own). The backup worker and the scripts (`aethera-migrate.sh`, `install.sh`) are not a second panel and are not refused.
+
+A node that was revoked in **Admin → Nodes** is told so (signed by the panel), says so in its log and stops asking the panel; enroll it anew (remove the runner container and its volume as the runner's log says, add a node in the panel and run its install command) to use the machine again. A network error, a 5xx or an answer of a proxy in front of the panel is never read as a revocation: the runner keeps trying.
+
 ### Nodes: servers on other machines
 
 A node is another Linux machine with Docker whose servers the panel runs through a small program on it, the runner (`aethera-runner`). Servers keep running when the panel is down; the panel talks to a runner only over https. A machine without nodes works exactly as before.
 
 **Adding a node.** The panel needs an https address first (`APP_PUBLIC_URL`). Then **Admin → Nodes → Add node**: give it a name, and run the command the page shows on the new machine, as root. The command holds a token that works once and for 15 minutes. It installs Docker if it is missing (it asks first), starts the runner with no published port, and the node comes online on the page. The runner gets the machine's Docker socket, which is root on that machine: use a machine meant only for Aethera servers. Options of the install command: `--data-dir`, `--backup-dir`, `--allowed-images` (images its servers may run besides `itzg/minecraft-server`), `--no-server-hardening` (servers' containers without hardening; by default they get it, see `AETHERA_SERVER_HARDENING`), `--routing-subnet` (the IPv4 range, /16 to /22, that the networks of servers reached by hostname are cut from; default `10.213.0.0/16`. If the machine's own network uses that range, give another one: a Docker network over it can cut the machine off from that network, SSH included).
+
+**A server that shows "stopping" while its node connects.** When a node's runner connects, the panel removes each stopped server's kept container that it would not make the same way now (settings changed while the node was away, or a container made before server hardening). For the few seconds that takes, that server shows "stopping" and its actions are refused; then it is "stopped" again, and its next start makes the container anew. Nothing is lost.
 
 **Moving a server.** On the server's page, **Move to another host → Move to…**. A running server is stopped, copied with its backups, checked against the source, and started on the new host; it is down only while it is copied. If anything fails, it stays on (or goes back to) its source, running again if it ran before. The copy on the old host stays until you **Confirm move** at the top of the server's page.
 

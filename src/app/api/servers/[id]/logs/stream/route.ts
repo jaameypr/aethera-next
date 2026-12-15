@@ -2,7 +2,7 @@ import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
 import { getServer } from "@/lib/services/server.service";
 import { hostFor } from "@/lib/hosts";
-import { canAccessServer } from "@/lib/services/server-access";
+import { canAccessServer, canStillAccessServer } from "@/lib/services/server-access";
 import type { LogLine, StreamHandle } from "@/host/types";
 import { sseResponse } from "@/lib/api/sse";
 import { publicErrorMessage } from "@/lib/api/errors";
@@ -112,5 +112,5 @@ export const GET = withAuth(async (req: NextRequest, { session, params }) => {
     channel.onClose(() => follower.stop());
 
     if (!timer && !channel.closed) timer = setTimeout(flush, EMPTY_SNAPSHOT_MS);
-  });
+  }, { allowed: () => canStillAccessServer(params.id, session.userId) });
 });

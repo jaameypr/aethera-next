@@ -64,6 +64,7 @@ set_env() {
     cp .env "$tmp"
     printf '%s=%s\n' "$k" "$v" >> "$tmp"
   fi
+  chmod 600 "$tmp"
   mv "$tmp" .env
 }
 

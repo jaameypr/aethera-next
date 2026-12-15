@@ -7,6 +7,7 @@ import {
 } from "@/lib/services/user.service";
 import { errorResponse } from "@/lib/api/errors";
 import { assertMayChangeUser, assertMayManageUser } from "@/lib/services/grant-limits";
+import { changingAccounts } from "@/lib/services/access-turns";
 
 export const GET = withPermission("admin.users", async (_req: NextRequest, { params }) => {
   try {
@@ -23,8 +24,9 @@ export const GET = withPermission("admin.users", async (_req: NextRequest, { par
 export const PATCH = withPermission("admin.users", async (req: NextRequest, { session, params }) => {
   try {
     const body = (await req.json()) ?? {};
-    const checked = await assertMayChangeUser(session.userId, params.userId, body);
-    const user = await updateUser(params.userId, body, checked);
+    const user = await changingAccounts(async () =>
+      updateUser(params.userId, body, await assertMayChangeUser(session.userId, params.userId, body)),
+    );
     if (!user) {
       return Response.json({ error: "User not found" }, { status: 404 });
     }
@@ -45,8 +47,9 @@ export const PATCH = withPermission("admin.users", async (req: NextRequest, { se
 
 export const DELETE = withPermission("admin.users", async (_req: NextRequest, { session, params }) => {
   try {
-    const checked = await assertMayManageUser(session.userId, params.userId, "delete");
-    await deleteUser(params.userId, checked);
+    await changingAccounts(async () =>
+      deleteUser(params.userId, await assertMayManageUser(session.userId, params.userId, "delete")),
+    );
     return Response.json({ success: true });
   } catch (error) {
     return errorResponse(error);

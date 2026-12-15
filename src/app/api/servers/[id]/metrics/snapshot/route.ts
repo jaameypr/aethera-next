@@ -1,38 +1,17 @@
-import type { NextRequest } from "next/server";
-import { verifyAccessToken } from "@/lib/auth/jwt";
+import { withAuth } from "@/lib/auth/guards";
 import { getServer } from "@/lib/services/server.service";
 import { hostFor } from "@/lib/hosts";
 import { canAccessServer } from "@/lib/services/server-access";
 import { errorResponse } from "@/lib/api/errors";
-import { canonicalParams } from "@/lib/api/object-id";
 
 export const dynamic = "force-dynamic";
 
-export async function GET(
-  req: NextRequest,
-  segmentData: { params: Promise<Record<string, string>> },
-) {
-  const token = req.cookies.get("access_token")?.value;
-  if (!token) {
-    return Response.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  let userId: string;
-  try {
-    const payload = await verifyAccessToken(token);
-    userId = payload.sub;
-  } catch {
-    return Response.json({ error: "Unauthorized" }, { status: 401 });
-  }
-
-  const params = canonicalParams(await segmentData.params);
-  const serverId = params.id;
-
-  const server = await getServer(serverId);
+export const GET = withAuth(async (_req, { session, params }) => {
+  const server = await getServer(params.id);
   if (!server) {
     return Response.json({ error: "Server not found" }, { status: 404 });
   }
-  if (!(await canAccessServer(server, userId))) {
+  if (!(await canAccessServer(server, session.userId))) {
     return Response.json({ error: "Forbidden" }, { status: 403 });
   }
   if (!server.containerId || server.status !== "running") {
@@ -54,4 +33,4 @@ export async function GET(
     // Docker's own message stays in the log (see errorResponse).
     return errorResponse(err);
   }
-}
+});

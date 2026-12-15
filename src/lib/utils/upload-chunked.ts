@@ -97,6 +97,9 @@ type PieceResult =
   | { type: "retry"; status?: number }
   | { type: "refused"; error: UploadError };
 
+/** What an upload given up after its tries says, in English; the page says it in its user's language. */
+const GAVE_UP_TEXT = "The upload's pieces did not get through";
+
 /** The wait before try number `attempt` (0-based): 1 s, 2 s, 4 s ... at most 30 s. */
 export function defaultWaitMs(attempt: number): number {
   return Math.min(1000 * 2 ** attempt, 30_000);
@@ -226,14 +229,14 @@ export async function sendInPieces(
       offset = next;
       lastStatus = undefined;
       report(Math.min(offset, total));
-      if (failures >= TRIES_WITHOUT_PROGRESS) throw new UploadError("gaveUp");
+      if (failures >= TRIES_WITHOUT_PROGRESS) throw new UploadError("gaveUp", GAVE_UP_TEXT);
       continue;
     }
 
     failures++;
     lastStatus = result.status;
     // The status of the last answer goes with it: a proxy's 502 is said in the page's words.
-    if (failures >= TRIES_WITHOUT_PROGRESS) throw new UploadError("gaveUp", "gaveUp", lastStatus);
+    if (failures >= TRIES_WITHOUT_PROGRESS) throw new UploadError("gaveUp", GAVE_UP_TEXT, lastStatus);
     await wait(waitMs(failures - 1), signal);
   } while (offset < total);
 }
@@ -250,6 +253,8 @@ const CODE_TEXTS: ReadonlyMap<string, string> = new Map([
   ["WORLD_UNKNOWN", "uploads.worldUnknown"],
   ["ROOM_UNKNOWN", "uploads.roomUnknown"],
   ["NO_DISK_ROOM", "uploads.noDiskRoom"],
+  ["NODE_NO_DISK_ROOM", "uploads.nodeNoDiskRoom"],
+  ["DISK_FULL", "uploads.diskFull"],
   ["UPLOADS_PROMISED", "uploads.promised"],
   ["ZIP_ENTRIES", "uploads.zipEntries"],
   ["ZIP_NAMES", "uploads.zipNames"],
@@ -279,7 +284,7 @@ const CODE_TEXTS: ReadonlyMap<string, string> = new Map([
 /**
  * The statuses a proxy in front of the panel answers most, said in the page's
  * own words: 413 and 429 as a refusal, 502, 503 and 504 when the tries they
- * answered were given up.
+ * answered were given up; and 507, the panel's own while its disk is full.
  */
 const STATUS_TEXTS: ReadonlyMap<number, string> = new Map([
   [413, "uploads.proxyTooLarge"],
@@ -287,6 +292,7 @@ const STATUS_TEXTS: ReadonlyMap<number, string> = new Map([
   [502, "uploads.proxyBadGateway"],
   [503, "uploads.proxyUnavailable"],
   [504, "uploads.proxyTimeout"],
+  [507, "uploads.diskFull"],
 ]);
 
 /**
@@ -318,7 +324,7 @@ export function uploadErrorText(
       if (key) return t(key);
       // A zip's text names its limit already; the page says it in its words only with the limit.
       if (code === "ZIP_TOO_LARGE" && limit !== undefined) return t("uploads.zipTooLarge", { size: sizeText(limit) });
-      // A node's refusal comes without the limit it names.
+      // A node's refusal through a runner of before comes without the limit it names.
       if (code === "TOO_LARGE") {
         return limit !== undefined ? t("uploads.fileTooLarge", { size: sizeText(limit) }) : t("uploads.fileTooLargeForHost");
       }

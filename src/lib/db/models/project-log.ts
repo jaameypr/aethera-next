@@ -54,6 +54,8 @@ export const PROJECT_LOG_ACTIONS = [
   "SERVER_MOVE_BACKUPS_BACK",
   /** A user kept the backups made on a move's target before it went back where they are (who, server, host, count). */
   "SERVER_MOVE_BACKUPS_KEPT",
+  /** A user dismissed what moving a move's target backups back had left listed (who, server, host, count). */
+  "SERVER_MOVE_BACKUPS_DISMISSED",
   /** A run of "empty this host" ended (in the nodes log). */
   "HOST_EMPTIED",
   /** An admin set or cleared the players' domain of the panel's own machine (in the nodes log). */

@@ -7,17 +7,23 @@ import type { PortCheck } from "@/host/types";
 // the same host have the port in its settings, and does the host say that a
 // container publishes it or something listens on it.
 
-/** What the host answers, and what it was asked. */
-let hostAnswer: (port: number) => PortCheck;
-const asked: { host: string | null | undefined; port: number; ignoreContainerId?: string }[] = [];
+/** What the host answers, and what it was asked (the protocol only when it is not TCP). */
+let hostAnswer: (port: number, protocol: string) => PortCheck;
+const asked: { host: string | null | undefined; port: number; ignoreContainerId?: string; protocol?: string }[] = [];
 
 vi.mock("@/lib/hosts", () => ({
   LOCAL_HOST_ID: "local",
   hostFor: (record: { host?: string | null } | null | undefined) => ({
     ports: {
-      check: async (port: number, options?: { ignoreContainerId?: string }) => {
-        asked.push({ host: record?.host, port, ignoreContainerId: options?.ignoreContainerId });
-        return hostAnswer(port);
+      check: async (port: number, options?: { ignoreContainerId?: string; protocol?: string }) => {
+        const protocol = options?.protocol ?? "tcp";
+        asked.push({
+          host: record?.host,
+          port,
+          ignoreContainerId: options?.ignoreContainerId,
+          ...(protocol !== "tcp" ? { protocol } : {}),
+        });
+        return hostAnswer(port, protocol);
       },
     },
   }),
@@ -156,6 +162,35 @@ describe("a port the host has something on", () => {
     await svc.findPortUse({ ports: [25565], host: "node-7", ignoreContainerId: "container-1" });
 
     expect(asked).toEqual([{ host: "node-7", port: 25565, ignoreContainerId: "container-1" }]);
+  });
+});
+
+describe("a port over UDP", () => {
+  it("is asked of the host over UDP, and is another port than the one of its number over TCP", async () => {
+    hostAnswer = (port, protocol) =>
+      port === 24454 && protocol === "udp" ? { status: "taken", by: "listener" } : { status: "free" };
+
+    expect(await svc.findPortUse({ ports: [24454] })).toBeNull();
+    expect(await svc.findPortUse({ ports: [24454, { port: 24454, protocol: "udp" }], host: "node-7" })).toEqual({
+      port: 24454,
+      protocol: "udp",
+      by: "listener",
+    });
+    expect(asked.slice(1)).toEqual([
+      { host: "node-7", port: 24454 },
+      { host: "node-7", port: 24454, protocol: "udp" },
+    ]);
+    await expect(svc.assertPortsFree({ ports: [{ port: 24454, protocol: "udp" }] })).rejects.toMatchObject({
+      statusCode: 409,
+      code: "PORT_IN_USE",
+      message: "Port 24454 (UDP) is already in use on the host",
+    });
+  });
+
+  it("is not in the way of a server when its host cannot say (a runner that asks over TCP only)", async () => {
+    hostAnswer = (_port, protocol) =>
+      protocol === "udp" ? { status: "unknown", reason: "asks over TCP only" } : { status: "free" };
+    expect(await svc.findPortUse({ ports: [{ port: 24454, protocol: "udp" }], host: "node-7" })).toBeNull();
   });
 });
 

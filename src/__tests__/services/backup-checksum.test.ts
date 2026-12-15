@@ -731,3 +731,60 @@ describe("the checksum a record keeps", () => {
     expect((await BackupModel.create({ ...fields, sha256: "a".repeat(64) })).sha256).toBe("a".repeat(64));
   });
 });
+
+describe("a backup that is moved back in the moment it is restored (#140)", () => {
+  /**
+   * What moving the target's backups back does to a backup: its archive is
+   * under another name, its record says so, the old one is gone. Done when the
+   * restore asks to claim its server: it has read the record, has no job yet.
+   */
+  async function movedWhenClaiming(server: { id: string; dir: string }, backup: { _id: mongoose.Types.ObjectId; path: string }) {
+    const { rename } = await import("node:fs/promises");
+    const moved = path.join(path.dirname(backup.path), "moved-back.tar.gz");
+    const real = ServerModel.findOneAndUpdate.bind(ServerModel);
+    let first = true;
+    // The claim is a query with .lean(): the move happens as it is run.
+    const spy = vi.spyOn(ServerModel, "findOneAndUpdate").mockImplementation(((...args: unknown[]) => {
+      const query = (real as (...a: unknown[]) => { lean: <T>() => Promise<T> })(...args);
+      if (!first) return query;
+      first = false;
+      return {
+        lean: async () => {
+          await rename(backup.path, moved);
+          await BackupModel.updateOne({ _id: backup._id }, { $set: { path: moved } });
+          return query.lean();
+        },
+      };
+    }) as never);
+    return { moved, done: () => spy.mockRestore() };
+  }
+
+  it("is restored from where the archive is now, in the job", async () => {
+    const server = await seedServer({ "world/level.dat": "made" });
+    const backup = await madeBackup(server.id);
+    await writeFile(path.join(server.dir, "world/level.dat"), "current");
+    const race = await movedWhenClaiming(server, backup);
+    try {
+      const job = await strategy.restoreBackupViaWorker(String(backup._id), server.id, ["world"], ACTOR);
+      const ended = await jobEnded(String(job._id));
+      expect(ended.status).toBe("done");
+    } finally {
+      race.done();
+    }
+    expect(await server.content("world/level.dat")).toBe("made");
+  });
+
+  it("is restored from where the archive is now, in the panel's own process", async () => {
+    const server = await seedServer({ "world/level.dat": "made" });
+    const backup = await madeBackup(server.id);
+    await writeFile(path.join(server.dir, "world/level.dat"), "current");
+    const race = await movedWhenClaiming(server, backup);
+    try {
+      await backups.restoreBackup(String(backup._id), server.id, ACTOR);
+    } finally {
+      race.done();
+    }
+    expect(await server.content("world/level.dat")).toBe("made");
+    expect((await ServerModel.findById(server.id).lean())?.restoringSince).toBeFalsy();
+  });
+});

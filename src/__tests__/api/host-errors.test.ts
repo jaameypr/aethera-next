@@ -65,6 +65,23 @@ describe("a refusal the page says in the user's language", () => {
     expect(publicError(new Error("A plain text of the panel's"))).toEqual({ text: "A plain text of the panel's" });
   });
 
+  it.each(["ENOSPC", "EDQUOT"])("says a disk that filled up while it was written to (%s) as such, for a later try", async (code) => {
+    const full = Object.assign(new Error(`${code}: no space left on device, write`), { code, errno: -28, syscall: "write" });
+    const res = errorResponse(full);
+
+    // A 5xx: an upload's piece is sent again, and nothing of it is let go of.
+    expect(res.status).toBe(507);
+    expect(await res.json()).toEqual({ error: "The disk has no room left for this", code: "DISK_FULL" });
+  });
+
+  it("says a node's disk that filled up the same way, whatever protocol its runner speaks", async () => {
+    const { NodeError } = await import("@/lib/nodes/remote-host");
+    const res = errorResponse(new NodeError("ENOSPC", "ENOSPC: no space left on device, write"));
+
+    expect(res.status).toBe(507);
+    expect(await res.json()).toEqual({ error: "The disk has no room left for this", code: "DISK_FULL" });
+  });
+
   it("names a place in a server's folder that holds no plain file", async () => {
     const { NotAPlainFileError } = await import("@/host/local/contained-file");
     const res = errorResponse(new NotAPlainFileError());

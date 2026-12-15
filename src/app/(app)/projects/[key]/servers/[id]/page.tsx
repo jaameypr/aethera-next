@@ -105,6 +105,7 @@ export default async function ServerDetailPage({ params }: Props) {
     version: server.version,
     modLoader: server.modLoader,
     serverType: server.serverType,
+    resolvedLoader: server.resolvedLoader,
     port: server.port,
     rconPort: server.rconPort,
     memory: server.memory,

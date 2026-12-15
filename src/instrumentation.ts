@@ -16,6 +16,31 @@ export async function register() {
       console.error("[instrumentation] server hardening log failed:", error);
     }
 
+    // The panel is one process per database: the lease is taken before
+    // anything starts, and a second process exits here (panel-lease.ts). Not
+    // while the app is built.
+    if (process.env.NEXT_PHASE !== "phase-production-build") {
+      try {
+        const { enforceOneProcess } = await import("@/lib/services/panel-lease");
+        await enforceOneProcess({
+          // A stop (a restart, a self-update) gives the lease back at once, so
+          // the process that comes next does not wait for it to run out.
+          onStop: (stop) => {
+            for (const signal of ["SIGTERM", "SIGINT"] as const) {
+              process.once(signal, () => {
+                // Next's own handler ends the process; without one, this does.
+                void stop().finally(() => {
+                  if (process.listenerCount(signal) === 0) process.exit(0);
+                });
+              });
+            }
+          },
+        });
+      } catch (error) {
+        console.error("[instrumentation] one-process lease failed:", error);
+      }
+    }
+
     try {
       const { seed } = await import("@/lib/db/seed");
       await seed();

@@ -26,8 +26,9 @@ export { PORT_IN_USE };
  *     its settings, as its game port or its RCON port? This is what sees a
  *     server stored before reservations, whose keys are not written yet.
  *   - the host: does a container publish the port, or does something listen
- *     on it? This is what sees everything the panel knows nothing of. Only
- *     over TCP: a port over UDP is not asked of the host (its start says).
+ *     on it? This is what sees everything the panel knows nothing of. A node
+ *     whose runner is older than protocol 5 cannot say it over UDP: that is
+ *     "unknown", and the start says it.
  *
  * A server reached by name (hostname routing) has no game port of its own:
  * its `port` is not counted, its RCON port is. On a host with a players'
@@ -117,10 +118,10 @@ export async function findPortUse(question: PortQuestion): Promise<PortUse | nul
   if (other) return { port: other, protocol: "tcp", by: "server" };
 
   const onHost = hostFor({ host });
-  for (const { port } of asked.filter((p) => p.protocol === "tcp")) {
+  for (const { port, protocol } of asked) {
     let answer;
     try {
-      answer = await onHost.ports.check(port, { ignoreContainerId, quick });
+      answer = await onHost.ports.check(port, { ignoreContainerId, quick, protocol });
     } catch (err) {
       // The page's check while the user types: a node that is away says
       // nothing about the port, as "unknown" does. The create asks in full.
@@ -129,7 +130,7 @@ export async function findPortUse(question: PortQuestion): Promise<PortUse | nul
     }
     // "unknown": the host could not be asked. That says nothing about the
     // port; the start of the container will.
-    if (answer.status === "taken") return { port, protocol: "tcp", by: answer.by };
+    if (answer.status === "taken") return { port, protocol, by: answer.by };
   }
   return null;
 }
@@ -178,14 +179,15 @@ async function settingsHolder(
 export async function assertPortsFree(question: PortQuestion): Promise<void> {
   const use = await findPortUse(question);
   if (!use) return;
+  const port = use.protocol === "udp" ? `Port ${use.port} (UDP)` : `Port ${use.port}`;
 
   throw new HttpError(
     409,
     use.by === "server"
-      ? `Port ${use.port} is already used by another server`
+      ? `${port} is already used by another server`
       : use.by === "router"
-        ? `Port ${use.port} belongs to the router of this host, which reaches servers by name`
-        : `Port ${use.port} is already in use on the host`,
+        ? `${port} belongs to the router of this host, which reaches servers by name`
+        : `${port} is already in use on the host`,
     PORT_IN_USE,
   );
 }

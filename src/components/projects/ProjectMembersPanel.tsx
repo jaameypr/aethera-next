@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useTransition } from "react";
+import { useEffect, useState, useTransition } from "react";
 import { toast } from "sonner";
 import {
   UserPlus, Crown, Shield, Wrench, Eye, ChevronDown,
@@ -29,6 +29,7 @@ import {
   updateProjectMemberRoleAction,
 } from "@/app/(app)/actions/projects";
 import {
+  grantServerAccessAction,
   updateServerAccessAction,
   removeServerMemberAction,
 } from "@/app/(app)/actions/servers";
@@ -61,6 +62,8 @@ interface ProjectMembersPanelProps {
   isAdmin: boolean;
   /** The owner: also makes, changes and removes admins. */
   isOwner: boolean;
+  /** Who looks at the page: what they hold on each server is all they may give there (the owner: everything). */
+  selfId?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -97,6 +100,7 @@ function MemberRow({
   projectKey,
   canManage,
   canGrantAdmin,
+  held,
   onRemoved,
   onRoleChanged,
 }: {
@@ -106,6 +110,8 @@ function MemberRow({
   canManage: boolean;
   /** May make someone an admin: the owner. */
   canGrantAdmin: boolean;
+  /** What the user holds themselves, by server; null for the owner, who holds everything. */
+  held: ReadonlyMap<string, string[]> | null;
   onRemoved: (userId: string) => void;
   onRoleChanged: (userId: string, role: ProjectMemberRole) => void;
 }) {
@@ -117,8 +123,31 @@ function MemberRow({
   const Icon = meta.icon;
   const { t } = useLocale();
 
+  // A change of the role changes the access on every server: the page is sent
+  // anew, and what it says now counts. A server the member has nothing on any
+  // more keeps its row, so that a switch turned off can be turned on again.
+  useEffect(() => {
+    setServerAccess((prev) => [
+      ...member.serverAccess,
+      ...prev
+        .filter((row) => !member.serverAccess.some((s) => s.serverId === row.serverId))
+        .map((row) => ({ ...row, permissions: [] })),
+    ]);
+  }, [member.serverAccess]);
+
+  // As the server allows it (assertMayChangeServerAccess): who is not the
+  // owner needs server.settings on the server, gives and takes only what they
+  // hold there, and only from who holds no more.
+  const mayToggle = (srv: ServerPermEntry, perm: string) => {
+    if (!canManage) return false;
+    if (!held) return true;
+    const mine = held.get(srv.serverId) ?? [];
+    return mine.includes("server.settings") && mine.includes(perm) && srv.permissions.every((p) => mine.includes(p));
+  };
+
   const SERVER_PERM_OPTIONS = [
     { value: "server.start",    label: t("projects.members.permStart") },
+    { value: "server.stop",     label: t("projects.members.permStop") },
     { value: "server.console",  label: t("projects.members.permConsole") },
     { value: "server.files",    label: t("projects.members.permFiles") },
     { value: "server.backups",  label: t("projects.members.permBackups") },
@@ -170,7 +199,9 @@ function MemberRow({
         const result =
           newPerms.length === 0
             ? await removeServerMemberAction({ serverId, userId: member.userId })
-            : await updateServerAccessAction({ serverId, userId: member.userId, permissions: newPerms });
+            : entry.permissions.length === 0
+              ? await grantServerAccessAction({ serverId, userId: member.userId, permissions: newPerms })
+              : await updateServerAccessAction({ serverId, userId: member.userId, permissions: newPerms });
         if (isAccessRefusal(result)) {
           toast.error(accessRefusalText(t, result));
           return;
@@ -264,9 +295,11 @@ function MemberRow({
                         return (
                           <button
                             key={opt.value}
-                            disabled={isPending || !canManage}
+                            type="button"
+                            disabled={isPending || !mayToggle(srv, opt.value)}
                             onClick={() => handleTogglePerm(srv.serverId, opt.value)}
-                            className={`flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors ${
+                            aria-pressed={active}
+                            className={`flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors disabled:opacity-60 ${
                               active
                                 ? "bg-brand-muted text-brand"
                                 : "bg-muted text-muted-foreground"
@@ -320,10 +353,20 @@ export function ProjectMembersPanel({
   members: initialMembers,
   isAdmin,
   isOwner,
+  selfId,
 }: ProjectMembersPanelProps) {
   const [members, setMembers] = useState(initialMembers);
   const [inviteOpen, setInviteOpen] = useState(false);
   const { t } = useLocale();
+
+  // The page is sent anew after a change: someone added, a role's new access.
+  useEffect(() => {
+    setMembers(initialMembers);
+  }, [initialMembers]);
+
+  const held = isOwner
+    ? null
+    : new Map(members.find((m) => m.userId === selfId)?.serverAccess.map((s) => [s.serverId, s.permissions]));
 
   function handleRemoved(userId: string) {
     setMembers((prev) => prev.filter((m) => m.userId !== userId));
@@ -378,6 +421,7 @@ export function ProjectMembersPanel({
             // An admin manages the members below them; an admin is the owner's.
             canManage={isOwner || (isAdmin && m.role !== "admin")}
             canGrantAdmin={isOwner}
+            held={held}
             onRemoved={handleRemoved}
             onRoleChanged={handleRoleChanged}
           />

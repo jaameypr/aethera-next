@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
+import { landing } from "../helpers/landing";
 
 // Who may change a server's access list (the server's Access tab, the
 // per-server switches of the project's members). It takes server.settings on
@@ -346,6 +347,28 @@ describe("a change goes through only to what was checked", () => {
   });
 });
 
+// Whose access it is to change depends on the project (its admins' is the
+// owner's), and the write asks only the server: so a change of the project's
+// members waits for it.
+describe("someone the owner makes an admin between the check and the write", () => {
+  it.each([
+    ["is not lowered", MANAGER, () => update(ADMIN, MANAGER, ["server.console"])],
+    ["keeps their access", MANAGER, () => remove(ADMIN, MANAGER)],
+    ["is not given less", VIEWER, () => grant(ADMIN, VIEWER, ["server.console"])],
+  ])("%s by another admin", async (_what, target, call) => {
+    const { updateMemberRole } = await import("@/lib/services/project.service");
+    const { hold, landed } = landing(`members:${KEY}`, () => updateMemberRole(KEY, target, "admin"));
+    const restore = meanwhile(hold);
+    try {
+      await call();
+      await landed();
+    } finally {
+      restore();
+    }
+    expect([...(await permissionsOf(target))!].sort()).toEqual([...ALL].sort());
+  });
+});
+
 describe("the owner's change goes through whatever the one it is about sends meanwhile", () => {
   const BOTH = ["server.settings", "server.console"];
 
@@ -405,5 +428,56 @@ describe("the owner's change goes through whatever the one it is about sends mea
       expect(await permissionsOf(KEEPER), `round ${round}`).toBeUndefined();
     }
     expect(answers).toEqual(Array(88).fill(undefined));
+  });
+});
+
+// Someone with server.settings may set their own permissions to what they hold
+// already, as often as they like. A check that goes by the list as it was read
+// would refuse every change of it meanwhile.
+describe("who is not the owner is not held off either, by someone who re-sends their own permissions", () => {
+  const BOTH = ["server.settings", "server.console"];
+  const again = () => setPermissions(KEEPER, [...BOTH].reverse());
+
+  it.each([
+    ["removes them", () => remove(ADMIN, KEEPER), undefined],
+    ["changes them", () => update(ADMIN, KEEPER, ["server.console"]), ["server.console"]],
+  ])("%s, whatever order they come in meanwhile", async (_what, call, after) => {
+    const restore = meanwhile(again);
+    try {
+      expect(await call()).toBeUndefined();
+    } finally {
+      restore();
+    }
+    expect(await permissionsOf(KEEPER)).toEqual(after);
+  });
+
+  it("changes someone who takes something off themselves meanwhile", async () => {
+    const restore = meanwhile(() => setPermissions(KEEPER, ["server.settings"]));
+    try {
+      expect(await update(ADMIN, KEEPER, ["server.console"])).toBeUndefined();
+    } finally {
+      restore();
+    }
+    expect(await permissionsOf(KEEPER)).toEqual(["server.console"]);
+  });
+
+  it("gives what they hold while their own list changes its order", async () => {
+    const restore = meanwhile(again);
+    try {
+      expect(await grant(KEEPER, TARGET, ["server.console"])).toBeUndefined();
+    } finally {
+      restore();
+    }
+    expect(await permissionsOf(TARGET)).toEqual(["server.console"]);
+  });
+
+  it("is refused once they lost something they were to give, though not server.settings", async () => {
+    const restore = meanwhile(() => setPermissions(KEEPER, ["server.settings"]));
+    try {
+      expect(await grant(KEEPER, TARGET, ["server.console"])).toMatchObject({ refusal: "CHANGED_MEANWHILE" });
+    } finally {
+      restore();
+    }
+    expect(await permissionsOf(TARGET)).toBeUndefined();
   });
 });

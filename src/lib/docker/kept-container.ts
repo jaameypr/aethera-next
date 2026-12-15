@@ -7,6 +7,7 @@ import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { holdLifecycleOp, isLifecycleOpActive, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-ops";
 import { droppedEnvKeys } from "@/lib/docker/reserved-env";
 import { isContainerNotFound, syncServerStatusChanged } from "@/lib/docker/status-sync";
+import { CONTAINER_RUNNING_TEXT, isHostError } from "@/host/errors";
 import { fingerprintDataDir, hostFor, LOCAL_HOST_ID, onHost } from "@/lib/hosts";
 import { hostHardens } from "@/lib/servers/hardening";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
@@ -121,6 +122,31 @@ export async function isCurrentContainer(server: IServer, containerId: string): 
   return !(await containerHoldsDroppedEnv(server, containerId));
 }
 
+/**
+ * Removes the container of a server that is stopped on the record, only if
+ * Docker has it stopped too: false when it runs (a start since the last look,
+ * which the removal's own refusal found: no round trip is left between a look
+ * and the removal). A runner of before this way to remove removes it as it
+ * always did, after the look the caller made last.
+ */
+async function removeKeptIfStopped(server: IServer, containerId: string): Promise<boolean> {
+  try {
+    await hostFor(server).containers.remove(containerId, { mode: "stopped" });
+    return true;
+  } catch (err) {
+    if (isContainerNotFound(err)) return true;
+    if (isHostError(err) && err.code === "REFUSED") {
+      if (err.message === CONTAINER_RUNNING_TEXT) return false;
+      // An older runner does not know the way: it is removed as before.
+      if (/Not a way to remove a container/.test(err.message)) {
+        await removeKept(server, containerId);
+        return true;
+      }
+    }
+    throw err;
+  }
+}
+
 /** Removes a container that is not to be kept. One that is gone counts as removed. */
 async function removeKept(server: IServer, containerId: string): Promise<void> {
   try {
@@ -223,6 +249,11 @@ async function removeIfOutdated(hostId: string, _id: IServer["_id"], containerId
   // Taken first, and only while it is still stopped with this container: a
   // start that claimed the server in the meantime got it with the container,
   // and judges it itself (it reuses one that is current by its own record).
+  // The server's page shows "stopping" for the moment the container is
+  // removed (seconds, once per outdated container, when its node connects),
+  // and its actions are refused then. That is intended (#121, 5): a state of
+  // its own would need a place in every page and in the runner's list, and
+  // "stopping" is what keeps the starts off. The README says so.
   // "stopping" keeps every later start off it until the container is gone, a
   // user's and the node's boot start alike, and keeps the container on the
   // record: a panel that ends meanwhile leaves it where the next compare and
@@ -240,7 +271,8 @@ async function removeIfOutdated(hostId: string, _id: IServer["_id"], containerId
     // the pass judged it.
     const seen = await hostFor(server).containers.inspect(containerId);
     if (seen && isUp(seen)) return true;
-    await removeKept(server, containerId);
+    // A start after that look is found by the removal itself (Docker refuses a running container).
+    if (!(await removeKeptIfStopped(server, containerId))) return true;
     removed = true;
     return false;
   } finally {

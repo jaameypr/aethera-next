@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { verifyAccessToken } from "@/lib/auth/jwt";
+import { PANEL_ANSWER_HEADER, PANEL_ANSWER_VALUE } from "@/lib/api/panel-answer";
 import {
   buildAccessCookieOptions,
   buildAccessExpCookieOptions,
@@ -134,7 +135,14 @@ function refuseForeignWrite(request: NextRequest): NextResponse {
   return NextResponse.json({ error: CROSS_ORIGIN_TEXT, code: CROSS_ORIGIN }, { status: 403 });
 }
 
+/** Every answer of the API says that it is the panel's own (see PANEL_ANSWER_HEADER). */
 export async function middleware(request: NextRequest) {
+  const response = await handle(request);
+  if (request.nextUrl.pathname.startsWith("/api/")) response.headers.set(PANEL_ANSWER_HEADER, PANEL_ANSWER_VALUE);
+  return response;
+}
+
+async function handle(request: NextRequest): Promise<NextResponse> {
   // Before anything else, and whether or not there is a session: the login
   // and the first setup take none, and another site must not sign the user in
   // as somebody else or set the panel up. For pages too, not only /api/: a

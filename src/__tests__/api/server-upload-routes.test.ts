@@ -791,6 +791,17 @@ describe("a server upload in pieces", () => {
     expect((await piece(BOB, serverA, id, 0, randomBytes(4), 10)).status).toBe(200);
   });
 
+  it("still refuses a first piece of a cancelled upload after the panel restarted (#134)", async () => {
+    const id = randomUUID();
+    expect((await cancel(ALICE, serverA, id)).status).toBe(404);
+    // A restart: what the process remembered is gone, the database has it.
+    (await import("@/lib/services/upload-tombstones")).forgetCancelsInMemory();
+
+    const res = await piece(ALICE, serverA, id, 0, randomBytes(4), 10);
+    expect(res.status).toBe(410);
+    expect(await stagedOf(ALICE, id)).toEqual([]);
+  });
+
   it("remembers a user's cancels whatever another user cancels: theirs make only their own forgotten", async () => {
     const alices = randomUUID();
     expect((await cancel(ALICE, serverA, alices)).status).toBe(404);
@@ -1171,7 +1182,25 @@ describe("mods, plugins and datapacks in pieces", () => {
     expect(sha(await readFile(path.join(folderB, "mods", "two.jar")))).toBe(sha(dataB));
   });
 
-  it("puts the add-ons of a node's servers in place one at a time: its runner holds each whole", async () => {
+  it("puts the add-ons of a node's servers in place at once when its runner writes them as they arrive", async () => {
+    const { noteRunner, forgetRunner } = await import("@/lib/nodes/runner-support");
+    const a = { _id: serverA, host: NODE };
+    const b = { _id: serverB, host: NODE };
+    try {
+      noteRunner(NODE, { version: "1.4.0", protocol: 5 });
+      expect(uploads.addonGateKey(a)).not.toBe(uploads.addonGateKey(b));
+      expect(uploads.addonGateKey(a)).toBe(uploads.addonGateKey({ _id: serverA, host: NODE }));
+      // A runner of before collects an add-on whole: one at a time for the node.
+      noteRunner(NODE, { version: "1.3.0", protocol: 2 });
+      expect(uploads.addonGateKey(a)).toBe(uploads.addonGateKey(b));
+    } finally {
+      forgetRunner(NODE);
+    }
+    // One that has not said what it is is taken for one of before.
+    expect(uploads.addonGateKey(a)).toBe(uploads.addonGateKey(b));
+  });
+
+  it("puts the add-ons of a node's servers in place one at a time: its runner, one of before, holds each whole", async () => {
     await loader("fabric");
     await ServerModel.updateOne({ _id: serverB }, { $set: { modLoader: "fabric" } });
     await ServerModel.updateMany({ _id: { $in: [serverA, serverB] } }, { $set: { host: NODE } });

@@ -76,8 +76,14 @@ const fakeDocker = {
       if (!c.running) throw Object.assign(new Error("container is not running"), { statusCode: 409 });
       await mockStopSignal(fakeDocker, id, signal);
     },
-    remove: async () => {
+    remove: async (options?: { force?: boolean }) => {
       mockRemove(id);
+      // As Docker: a running container is removed only by force.
+      if (containers.get(id)?.running && !options?.force) {
+        throw Object.assign(new Error("You cannot remove a running container. Stop the container before attempting removal or force remove"), {
+          statusCode: 409,
+        });
+      }
       if (!containers.delete(id)) throw notFound();
     },
   }),
@@ -910,6 +916,17 @@ describe("changing a server's settings", () => {
     expect(await ServerModel.findById(serverId).lean()).toEqual(before);
   });
 
+  it("takes a loader of a modpack only as a plain loader name, and stores it (#138)", async () => {
+    const server = await createTestServer();
+    const serverId = server._id.toString();
+
+    for (const bad of ["fabric; rm -rf /", "FABRIC\nX=1", "", "a".repeat(40), 5]) {
+      await expect(update(serverId, { resolvedLoader: bad }), String(bad)).rejects.toThrow(/loader/i);
+    }
+    await update(serverId, { resolvedLoader: "neoforge" });
+    expect((await ServerModel.findById(serverId).lean())!.resolvedLoader).toBe("neoforge");
+  });
+
   it("refuses database operators", async () => {
     const server = await createTestServer();
     const serverId = server._id.toString();
@@ -1356,6 +1373,24 @@ describe("the pass over the kept containers, while a server is started", () => {
     expect(started!.status).toBe("running");
     expect(started!.containerId).toBe(containerId);
     expect(containers.get(containerId)?.running).toBe(true);
+  });
+
+  it("leaves a container that the node's runner started after the pass looked at it, and stores the server running (#121)", async () => {
+    const { serverId, containerId } = await keptServer(1);
+    await setMemory(serverId, 4096);
+    const removal = holdNext("remove");
+
+    const passing = kept.removeOutdatedKeptContainers(localHost);
+    expect(await removal.reached).toBe(containerId);
+    // The runner starts it after its boot, between the pass's look and its removal.
+    containers.get(containerId)!.running = true;
+    removal.release();
+    await passing;
+
+    expect(containers.get(containerId)?.running).toBe(true);
+    const after = await serverService.getServer(serverId);
+    expect(after!.containerId).toBe(containerId);
+    expect(after!.status).toBe("running");
   });
 
   it("refuses a start while the pass removes the server's container, and starts it anew after", async () => {
