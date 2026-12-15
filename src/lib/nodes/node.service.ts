@@ -17,8 +17,10 @@ import { NODES_LOG_KEY } from "@/lib/constants/nodes";
 import { badRequest, conflict, HttpError, notFound } from "@/lib/api/errors";
 import { HostError } from "@/host/errors";
 import { ProjectModel } from "@/lib/db/models/project";
+import { canonicalObjectId } from "@/lib/db/object-id";
 import { ServerModel } from "@/lib/db/models/server";
 import { BackupModel } from "@/lib/db/models/backup";
+import { RESTORE_COPY_SWEPT_MS, RestoreCopyModel, type IRestoreCopy } from "@/lib/db/models/restore-copy";
 import { b64url, sha256Hex } from "@/host/protocol/codec";
 import { fingerprint, signBytes, verifyBytes } from "@/host/protocol/keys";
 import { parseEnrollRequest, statement, type NodeRole } from "@/host/protocol/messages";
@@ -31,7 +33,7 @@ import { GatewayError } from "./limits";
 import { endSessions } from "./sessions";
 import { dropNode } from "./outbox";
 import { closeTransfersOf } from "./bulk";
-import { forgetNode, isConnected, isOnline } from "./presence";
+import { forgetNode, isConnected, isOnline, lastSeen } from "./presence";
 import { getLocalHost, LOCAL_HOST_ID, localHostOff } from "@/lib/hosts";
 import { panelUrl, scriptCommand } from "./setup";
 import { recordedSupport, settleRunnerUpdates, updatesItself } from "./node-update.service";
@@ -373,6 +375,8 @@ export async function revokeNode(nodeId: string, actorId: string): Promise<void>
     { new: true },
   ).lean<INode>();
   if (!node) throw notFound("Node not found");
+  // As its record has it, however the caller wrote it: all that follows goes by the id's text.
+  nodeId = node._id.toString();
 
   await InstallTokenModel.updateMany(
     { node: node._id, usedAt: { $exists: false }, expiresAt: { $gt: now } },
@@ -394,15 +398,60 @@ export async function revokeNode(nodeId: string, actorId: string): Promise<void>
 // Removing
 // ---------------------------------------------------------------------------
 
-/** What is left on a node: its servers, and backups kept there. */
-export async function leftOnNode(nodeId: string): Promise<{ servers: number; backups: number }> {
+/** A copy a restore put on the node that the panel did not see removed (RestoreCopy). */
+export interface LeftRestoreCopy {
+  location: string;
+  size: number;
+  serverName: string | null;
+  createdAt: string;
+}
+
+/** What is left on a node: its servers, backups kept there, and copies restores left there. */
+export async function leftOnNode(
+  nodeId: string,
+): Promise<{ servers: number; backups: number; restoreCopies: LeftRestoreCopy[] }> {
   if (!mongoose.Types.ObjectId.isValid(nodeId)) throw notFound("Node not found");
+  // A record names its host by the id's text: one in another spelling would find nothing on the node.
+  nodeId = canonicalObjectId(nodeId) ?? nodeId;
   await connectDB();
-  const [servers, backups] = await Promise.all([
+  const [servers, backups, restoreCopies] = await Promise.all([
     ServerModel.countDocuments({ host: nodeId }),
     BackupModel.countDocuments({ $or: [{ host: nodeId }, { "copies.host": nodeId }] }),
+    restoreCopiesLeft(nodeId),
   ]);
-  return { servers, backups };
+  return { servers, backups, restoreCopies };
+}
+
+/**
+ * The restore copies that may still be on the node: what its runner has not
+ * removed by itself yet (it does after a day while it runs). Its runner
+ * sweeps only while it runs: on a node that is away, revoked or removed, all
+ * it may have had when it was last seen (also days before). Only listed: the
+ * panel removes none of them.
+ */
+async function restoreCopiesLeft(nodeId: string): Promise<LeftRestoreCopy[]> {
+  const node = await NodeModel.findById(nodeId).select("state lastSeenAt").lean<Pick<INode, "state" | "lastSeenAt">>();
+  const runs = node?.state === "active" && isConnected(nodeId, node.lastSeenAt);
+  const seen = runs ? Date.now() : lastSeen(nodeId, node?.lastSeenAt);
+  const copies = await RestoreCopyModel.find({
+    host: nodeId,
+    // Never seen: none of them was swept.
+    ...(seen === null ? {} : { createdAt: { $gt: new Date(seen - RESTORE_COPY_SWEPT_MS) } }),
+  })
+    .sort({ createdAt: 1 })
+    .lean<IRestoreCopy[]>();
+  const ids = copies.map((c) => c.serverId).filter((id): id is mongoose.Types.ObjectId => !!id);
+  const names = new Map(
+    (await ServerModel.find({ _id: { $in: ids } }).select("name").lean<{ _id: mongoose.Types.ObjectId; name: string }[]>()).map(
+      (s) => [s._id.toString(), s.name],
+    ),
+  );
+  return copies.map((c) => ({
+    location: c.location,
+    size: c.size,
+    serverName: c.serverId ? (names.get(c.serverId.toString()) ?? null) : null,
+    createdAt: c.createdAt.toISOString(),
+  }));
 }
 
 export interface NodeRemoval {
@@ -430,8 +479,9 @@ export async function removeNode(
   const left = await leftOnNode(nodeId);
   const node = await NodeModel.findById(nodeId)
     .select("name state role")
-    .lean<Pick<INode, "name" | "state" | "role">>();
+    .lean<Pick<INode, "_id" | "name" | "state" | "role">>();
   if (!node || node.state === "removed") throw notFound("Node not found");
+  nodeId = node._id.toString();
   if ((left.servers > 0 || left.backups > 0) && !options.leaveData) {
     throw new HttpError(
       409,
@@ -704,19 +754,20 @@ export async function placementFor(
     }
     return undefined;
   }
-  if (typeof host !== "string" || !/^[a-f0-9]{24}$/.test(host)) throw badRequest("Not a host");
+  const nodeId = canonicalObjectId(host);
+  if (!nodeId) throw badRequest("Not a host");
   await connectDB();
-  const node = await NodeModel.findOne({ _id: host, state: "active", ...roleFilter("servers") })
+  const node = await NodeModel.findOne({ _id: nodeId, state: "active", ...roleFilter("servers") })
     .select("allowedProjects")
     .lean<INode>();
   if (!node) throw badRequest("No such node");
   if (!isOpenTo(node, projectKey)) {
     throw new HttpError(403, "This node is not open to the project", NODE_NOT_OPEN);
   }
-  if (options.mustBeOnline !== false && !isOnline(host)) {
+  if (options.mustBeOnline !== false && !isOnline(nodeId)) {
     throw new HostError("HOST_UNREACHABLE", "The node cannot be reached right now");
   }
-  return host;
+  return nodeId;
 }
 
 // ---------------------------------------------------------------------------

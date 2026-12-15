@@ -48,6 +48,12 @@ export const PROJECT_LOG_ACTIONS = [
   "SERVER_MOVE_SOURCE_DELETED",
   /** An admin marked a server's folder for its move again, so going back went on (who, server, host, move). */
   "SERVER_MOVE_MARKED_AGAIN",
+  /** An admin stopped waiting for a host a move's cleanup waited for; what it would have done is left there (who, server, host, cleanup). */
+  "SERVER_MOVE_WAIT_GIVEN_UP",
+  /** Backups made on a move's target before it went back were copied back to the source (who, server, from, to, count). */
+  "SERVER_MOVE_BACKUPS_BACK",
+  /** A user kept the backups made on a move's target before it went back where they are (who, server, host, count). */
+  "SERVER_MOVE_BACKUPS_KEPT",
   /** A run of "empty this host" ended (in the nodes log). */
   "HOST_EMPTIED",
   /** An admin set or cleared the players' domain of the panel's own machine (in the nodes log). */

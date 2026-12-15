@@ -247,6 +247,7 @@ describe("updating and removing a node", () => {
     expect(await (await remove.GET(req(`/api/nodes/${id}/remove`, "GET", manager), ctx({ id }))).json()).toEqual({
       servers: 1,
       backups: 0,
+      restoreCopies: [],
     });
     const refused = await remove.POST(req(`/api/nodes/${id}/remove`, "POST", manager, {}), ctx({ id }));
     expect(refused.status).toBe(409);

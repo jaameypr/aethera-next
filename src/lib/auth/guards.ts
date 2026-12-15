@@ -6,6 +6,7 @@ import { UserModel } from "../db/models/user";
 import { RoleModel } from "../db/models/role";
 import { hasPermission } from "../permissions";
 import { unauthorized, forbidden, HttpError, errorResponse } from "../api/errors";
+import { canonicalParams } from "../api/object-id";
 import { maintenanceResponse } from "../services/maintenance";
 import type { NextRequest } from "next/server";
 
@@ -113,7 +114,8 @@ export function withAuth<P extends RouteParams = Record<string, string>>(
       if (refused) return refused;
     }
 
-    const params = await segmentData.params;
+    // The ids among them in their one text: what the panel keeps by an id's text is not got around by another.
+    const params = canonicalParams(await segmentData.params);
     try {
       return await handler(req, { session, params });
     } catch (error) {

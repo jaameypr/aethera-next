@@ -74,7 +74,8 @@ export function ServerMoveProvider({
     };
   }, [serverId, show]);
 
-  const going = !!move && MOVE_BUSY.has(move.state);
+  // Followed too while backups made on the target are moved back.
+  const going = !!move && (MOVE_BUSY.has(move.state) || !!move.targetBackups?.moving);
   useEffect(() => {
     if (!going) return;
     const timer = setInterval(() => void reload(), pollMs);

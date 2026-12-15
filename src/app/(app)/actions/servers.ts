@@ -102,6 +102,10 @@ export async function createServerAction(data: {
 
 // ---------------------------------------------------------------------------
 // Lifecycle
+//
+// What follows the lookup goes by the server's own id, not by the one that was
+// sent: an operation is held by the id's text, and the database also finds a
+// server by its id in upper-case hex, or in a list.
 // ---------------------------------------------------------------------------
 
 export async function startServerAction(data: {
@@ -113,10 +117,11 @@ export async function startServerAction(data: {
   try {
     const server = await getServer(data.serverId);
     if (!server) throw new Error("Server not found");
+    const serverId = String(server._id);
     await assertServerPermission(server, session.userId, "server.start");
 
-    const result = await startServer(data.serverId, session.userId);
-    revalidateServer(data.serverId, server.projectKey);
+    const result = await startServer(serverId, session.userId);
+    revalidateServer(serverId, server.projectKey);
     return result;
   } catch (err) {
     throw new Error(
@@ -134,9 +139,10 @@ export async function stopServerAction(data: {
   try {
     const server = await getServer(data.serverId);
     if (!server) throw new Error("Server not found");
+    const serverId = String(server._id);
     await assertServerPermission(server, session.userId, "server.stop");
-    await stopServer(data.serverId, session.userId);
-    revalidateServer(data.serverId, server?.projectKey);
+    await stopServer(serverId, session.userId);
+    revalidateServer(serverId, server?.projectKey);
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to stop server"),
@@ -153,9 +159,10 @@ export async function recreateServerAction(data: {
   try {
     const server = await getServer(data.serverId);
     if (!server) throw new Error("Server not found");
+    const serverId = String(server._id);
     await assertServerPermission(server, session.userId, "server.start");
-    await recreateServer(data.serverId, session.userId);
-    revalidateServer(data.serverId, server?.projectKey);
+    await recreateServer(serverId, session.userId);
+    revalidateServer(serverId, server?.projectKey);
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to recreate server"),
@@ -176,9 +183,10 @@ export async function deleteServerAction(data: {
   try {
     const server = await getServer(data.serverId);
     if (!server) throw new Error("Server not found");
+    const serverId = String(server._id);
     await assertServerPermission(server, session.userId, "server.settings");
-    await deleteServer(data.serverId, session.userId);
-    revalidateServer(data.serverId, server.projectKey);
+    await deleteServer(serverId, session.userId);
+    revalidateServer(serverId, server.projectKey);
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to delete server"),
@@ -196,9 +204,10 @@ export async function updateServerAction(data: {
   try {
     const server = await getServer(data.serverId);
     if (!server) throw new Error("Server not found");
+    const serverId = String(server._id);
     await assertServerPermission(server, session.userId, "server.settings");
-    const updated = await updateServer(data.serverId, data.patch);
-    revalidateServer(data.serverId, updated.projectKey);
+    const updated = await updateServer(serverId, data.patch);
+    revalidateServer(serverId, updated.projectKey);
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to update server"),
@@ -220,8 +229,9 @@ export async function sendConsoleCommandAction(data: {
   try {
     const server = await getServer(data.serverId);
     if (!server) throw new Error("Server not found");
+    const serverId = String(server._id);
     await assertServerPermission(server, session.userId, "server.console");
-    await sendConsoleCommand(data.serverId, data.command);
+    await sendConsoleCommand(serverId, data.command);
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to send command"),
@@ -239,10 +249,11 @@ export async function fetchLogsAction(data: {
     // Same gate as GET /api/servers/[id]/logs and the log stream.
     const server = await getServer(data.serverId);
     if (!server) throw new Error("Server not found");
+    const serverId = String(server._id);
     if (!(await canAccessServer(server, session.userId))) {
       throw new Error("Permission denied");
     }
-    return await fetchLogs(data.serverId, data.lines);
+    return await fetchLogs(serverId, data.lines);
   } catch (err) {
     throw new Error(
       publicErrorMessage(err, "Failed to fetch logs"),

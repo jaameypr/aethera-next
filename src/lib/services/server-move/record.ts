@@ -2,7 +2,7 @@ import "server-only";
 
 import mongoose from "mongoose";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
-import { ServerMoveModel, type IServerMove } from "@/lib/db/models/server-move";
+import { ServerMoveModel, type IServerMove, type MoveCleanup } from "@/lib/db/models/server-move";
 import { onHost } from "@/lib/hosts";
 import { keyedAs, unmark } from "@/lib/services/port-reservations";
 import { resolveProjectRole } from "@/lib/services/project-access";
@@ -11,7 +11,7 @@ import { logAction } from "@/lib/services/project.service";
 import { holdRouteName } from "@/lib/routing/server-routing.service";
 import { ACTIVE, PRE_SWITCH, moves } from "./state";
 import { Abandoned, messageOf, MOVE_MARK_MISSING } from "./failures";
-import { hostName } from "./hosts";
+import { hostName, reachable } from "./hosts";
 import { addressChange } from "./routing";
 
 /** The move's record: its writes, its end in the audit log, and what it says about the move. */
@@ -93,6 +93,37 @@ export async function audit(
     ...(error ? { error } : {}),
     ...(move.runId ? { runId: move.runId.toString() } : {}),
   }).catch((err) => console.error("[move] Could not write the audit log:", err));
+}
+
+/**
+ * The cleanups an admin may stop waiting for (giveUpWait), and the host each
+ * waits for: each would only set a folder aside or remove a copy there, so
+ * stopping leaves that where it is (listed) and loses nothing. Never one that
+ * keeps the server marked (HOLDS_MARK): a container of it that may still run
+ * on the target, or its own folder set aside on the source, is seen to first
+ * (a start meanwhile could run it twice, or over an empty folder); nor its
+ * start on the source again (an admin starts it by hand then).
+ */
+const WAITS_FOR: Partial<Record<MoveCleanup, "from" | "to">> = {
+  discardStaging: "to",
+  setAsideOnTarget: "to",
+  removeCopies: "to",
+  setAside: "from",
+};
+
+/** The host a cleanup that may be given up waits for (its id); none for one that is never given up. */
+export function waitedFor(move: Pick<IServerMove, "from" | "to">, cleanup: MoveCleanup): string | undefined {
+  const side = WAITS_FOR[cleanup];
+  return side === undefined ? undefined : move[side];
+}
+
+/** The cleanups of a move that is over which wait for a host that cannot be reached, and may be given up. */
+export function waitGivable(move: Pick<IServerMove, "state" | "pending" | "from" | "to">): MoveCleanup[] {
+  if ((ACTIVE as readonly string[]).includes(move.state)) return [];
+  return move.pending.filter((cleanup) => {
+    const side = WAITS_FOR[cleanup];
+    return side !== undefined && !reachable(move[side]);
+  });
 }
 
 /** Moves whose copy left behind waits for a confirmation. */

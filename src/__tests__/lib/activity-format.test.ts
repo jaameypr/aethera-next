@@ -181,6 +181,40 @@ describe("formatActivityLabel for hostname routing", () => {
   });
 });
 
+describe("formatActivityLabel for the follow-ups of a move (#69)", () => {
+  const tde = buildT(de);
+
+  it("says one backup, not one backups, in both languages (beh 8)", () => {
+    const back = { name: "mc-1", from: "berlin", to: "local", count: 1 };
+    expect(formatActivityLabel(t, "SERVER_MOVE_BACKUPS_BACK", "alice", back)).toBe(
+      "alice moved 1 backup of server mc-1 made on berlin back to This machine",
+    );
+    expect(formatActivityLabel(tde, "SERVER_MOVE_BACKUPS_BACK", "alice", back)).toBe(
+      "alice hat 1 Backup des Servers mc-1 von berlin zurück nach Diese Maschine verschoben",
+    );
+    expect(formatActivityLabel(t, "SERVER_MOVE_BACKUPS_BACK", "alice", { ...back, count: 2 })).toBe(
+      "alice moved 2 backups of server mc-1 made on berlin back to This machine",
+    );
+    const kept = { name: "mc-1", host: "berlin", count: 1 };
+    expect(formatActivityLabel(t, "SERVER_MOVE_BACKUPS_KEPT", "alice", kept)).toBe(
+      "alice kept 1 backup of server mc-1 made on berlin there",
+    );
+    expect(formatActivityLabel(tde, "SERVER_MOVE_BACKUPS_KEPT", "alice", kept)).toBe(
+      "alice hat 1 Backup des Servers mc-1 auf berlin gelassen",
+    );
+  });
+
+  it("says what stayed on a host when a confirmation left it (sec 4)", () => {
+    const details = { name: "mc-1", host: "berlin", bytes: null, stayed: ["proj-mc-1"] };
+    expect(formatActivityLabel(t, "SERVER_MOVE_SOURCE_DELETED", "alice", details)).toBe(
+      "alice deleted what a move left on berlin; what an admin stopped waiting for stayed there: proj-mc-1",
+    );
+    expect(formatActivityLabel(tde, "SERVER_MOVE_SOURCE_DELETED", "alice", details)).toBe(
+      "alice hat gelöscht, was ein Umzug auf berlin gelassen hat; was ein Admin nicht mehr abgewartet hat, blieb dort: proj-mc-1",
+    );
+  });
+});
+
 describe("formatActivityLabel for CloudNet", () => {
   const tde = buildT(de);
   const port = { nodeId: "n1", nodeName: "lobby", port: 25570, proto: "tcp" };

@@ -827,6 +827,8 @@ describe("a restore with a node", () => {
     expect(job.status).toBe("done");
     expect(await readFile(path.join(onNode.dir, "world", "level.dat"), "utf-8")).toBe("from the panel");
     expect(await filesIn(path.join(r.backups, "restores"))).toEqual([]);
+    // Its copy was removed: nothing of it is listed with the node (#69).
+    expect((await nodes.leftOnNode(r.nodeId)).restoreCopies).toEqual([]);
   }, 60_000);
 
   it("restores a backup of one node into a server on another", async () => {
@@ -1362,6 +1364,79 @@ describe("a node that goes away while a job runs on it", () => {
     expect((await ServerModel.findById(id).lean())?.restoringSince).toBeTruthy();
     open();
     await until(async () => !(await ServerModel.findById(id).lean())?.restoringSince, 15_000);
+  }, 60_000);
+
+  it("says on the server's page the last progress it saw of a restore it lost sight of in a restart, until it has ended (#69)", async () => {
+    const { r, open, entered } = await nodeWithGate("backup:restore");
+    const { id } = await serverRecord(r, { "world/level.dat": "level" });
+    const backup = await madeBackup(id);
+    const job = await strategy.restoreBackupViaWorker(backup._id.toString(), id, ["world"], OWNER);
+    await until(() => entered());
+    const server = async () => (await ServerModel.findById(id).lean())!;
+    // Followed by this panel: nothing to say.
+    expect(await restores.restoreLeftToNode(await server())).toBeNull();
+    // The last the panel saw of it.
+    await AsyncJobModel.updateOne({ _id: job._id }, { $set: { progress: 63, message: "Extracting world" } });
+    const seen = (await AsyncJobModel.findById(job._id).lean())!;
+
+    // The panel stops.
+    outbox.dropAll();
+    await jobEnded(job._id.toString());
+    restores.forgetHeldRestores();
+    await AsyncJobModel.updateOne(
+      { _id: job._id },
+      { $set: { status: "running", progress: 63, message: "Extracting world" }, $unset: { error: 1 } },
+    );
+    await jobsRunner.resetStuckJobs();
+
+    const left = await restores.restoreLeftToNode(await server());
+    expect(left).toMatchObject({
+      since: (await server()).restoringSince!.toISOString(),
+      percent: 63,
+      message: "Extracting world",
+    });
+    expect(Date.parse(left!.at!)).toBeGreaterThanOrEqual(seen.updatedAt.getTime());
+    // Who may not see the server's backups hears only that it runs (sec 5).
+    expect(await restores.restoreLeftToNode(await server(), false)).toEqual({
+      since: left!.since,
+      percent: null,
+      message: null,
+      at: null,
+      detailed: false,
+    });
+
+    open();
+    await until(async () => !(await server()).restoringSince, 15_000);
+    expect(await restores.restoreLeftToNode(await server())).toBeNull();
+  }, 60_000);
+
+  it("lists a restore copy the panel did not see removed with what is left on its node, also once that is revoked (#69)", async () => {
+    const { r, entered } = await nodeWithGate("backup:restore");
+    const local = await serverRecord(null, { "world/level.dat": "from the panel" });
+    const onNode = await serverRecord(r, { "world/level.dat": "node" });
+    const backup = await madeBackup(local.id);
+    const { RestoreCopyModel } = await import("@/lib/db/models/restore-copy");
+    const job = await strategy.restoreBackupViaWorker(backup._id.toString(), onNode.id, ["world"], OWNER);
+    await until(() => entered());
+    // Copied there, and recorded before it was.
+    const [copy] = await filesIn(path.join(r.backups, "restores"));
+    expect(copy).toBeDefined();
+    const recorded = await RestoreCopyModel.findOne({ host: r.nodeId }).lean();
+    expect(recorded).toMatchObject({ location: `restores/${copy}` });
+
+    // The node goes away during the restore: the copy cannot be removed, and stays listed.
+    goAway(r.nodeId);
+    await jobEnded(job._id.toString());
+    expect((await nodes.leftOnNode(r.nodeId)).restoreCopies).toEqual([
+      expect.objectContaining({ location: `restores/${copy}`, serverName: onNode.server.name }),
+    ]);
+
+    // Revoked: still listed, and never removed by the panel.
+    await nodes.revokeNode(r.nodeId, OWNER);
+    const left = await nodes.leftOnNode(r.nodeId);
+    expect(left.restoreCopies.map((c) => c.location)).toEqual([`restores/${copy}`]);
+    expect(left.restoreCopies[0].size).toBeGreaterThan(0);
+    expect(await filesIn(path.join(r.backups, "restores"))).toEqual([copy]);
   }, 60_000);
 
   it("keeps autosave's mark during a backup of a running server, sends save-on when the node is back, and removes what the job left", async () => {
