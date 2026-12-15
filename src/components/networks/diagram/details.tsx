@@ -65,7 +65,7 @@ export function Details({ subject, context }: { subject: Subject; context: Detai
 /** Facts, one below the other; one without a value is left out. */
 function Facts({ rows }: { rows: [name: string, value: ReactNode][] }) {
   return (
-    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-sm">
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-baseline gap-x-4 gap-y-1.5 text-sm">
       {rows
         .filter(([, value]) => value !== null && value !== "")
         .map(([name, value]) => (
@@ -162,7 +162,7 @@ function ServiceDetails({ service, context }: { service: ShownService; context: 
       />
       {reported.length > 0 && (
         <section className="space-y-1.5">
-          <h4 className="text-xs font-medium text-muted-foreground">{t(`${K}.reported`)}</h4>
+          <h3 className="text-xs font-medium text-muted-foreground">{t(`${K}.reported`)}</h3>
           <Facts rows={reported} />
           <p className="text-xs text-muted-foreground">{t(`${K}.reportedHint`)}</p>
         </section>
@@ -331,7 +331,7 @@ function LastLines({ networkKey, name }: { networkKey: string; name: string }) {
 
   return (
     <section className="space-y-1.5">
-      <h4 className="text-xs font-medium text-muted-foreground">{t(`${K}.log.title`)}</h4>
+      <h3 className="text-xs font-medium text-muted-foreground">{t(`${K}.log.title`)}</h3>
       {typeof lines === "string" || lines.length === 0 ? (
         <p className="text-sm text-muted-foreground">{t(`${K}.log.${typeof lines === "string" ? lines : "empty"}`)}</p>
       ) : (

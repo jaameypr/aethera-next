@@ -968,7 +968,8 @@ export const en = {
   networks: {
     list: {
       title: "Networks",
-      subtitle: "{count} network(s)",
+      subtitleOne: "1 network",
+      subtitle: "{count} networks",
       noNetworksDesc: "You are in no network yet",
       noNetworksHint: "A network is a group of CloudNet nodes that work together. Create one, or ask its owner to add you.",
       noNetworksHintNoCreate: "A network is a group of CloudNet nodes that work together. Ask its owner to add you.",
@@ -1002,7 +1003,7 @@ export const en = {
       networkNotFound: "This network does not exist, or you are not in it.",
       networkForbidden: "Your role in this network does not allow this.",
       forbidden: "You may not do this.",
-      badKey: "A key has 2 to 32 lower-case letters and digits, in groups joined by single dashes.",
+      badKey: "A key has 2 to 32 characters: lower-case letters, digits and single dashes between them.",
       badName: "A name has 1 to 40 characters.",
       badDescription: "A description has at most 500 characters.",
       nothingToChange: "There is nothing to change.",
@@ -1026,7 +1027,7 @@ export const en = {
       key: "Key",
       keyPlaceholder: "lobby-network",
       keyHint: "Used in the address of the network's pages. It cannot be changed.",
-      keyRule: "A key has 2 to 32 lower-case letters and digits, in groups joined by single dashes.",
+      keyRule: "A key has 2 to 32 characters: lower-case letters, digits and single dashes between them.",
       keyReserved: "“{key}” is reserved for a page of the panel. Pick another key.",
       stepAnnounce: "Step {n} of {total}: {name}",
       openExisting: "Open the network {key}",
@@ -1041,7 +1042,7 @@ export const en = {
       nodeNameHint: "1 to 40 lower-case letters, digits and dashes; no dash at either end.",
       proxyPort: "Proxy port",
       proxyPortHint: "The port players reach the proxy on. 25565 is Minecraft's own.",
-      portRule: "A port from 1024 to 65535, and none of 1410, 2812 and 51820.",
+      portRule: "A port from 1024 to 65535, but not 1410, 2812 or 51820: the node needs those itself.",
       createCommand: "Create command",
       later: "Add a node later",
       askNodeAdmin:
@@ -1054,7 +1055,7 @@ export const en = {
       title: "Run this on the new machine",
       copy: "Copy",
       copied: "Copied",
-      hint: "Shown only now. It works once, for 15 minutes (until {time}).",
+      hint: "The command is shown only now. It works once, for 15 minutes (until {time}).",
       eula: "The install asks you to accept the Minecraft EULA.",
       rootWarning:
         "The install runs as root on that machine and sets up CloudNet and a runner for the panel there. Use only a machine meant for this.",
@@ -1093,7 +1094,7 @@ export const en = {
       cancel: "Cancel",
       remove: "Remove",
       roleDesc: {
-        admin: "Everything, including members, settings and the node console",
+        admin: "Everything, including members, settings and the CloudNet console",
         manager: "Services, console, files, templates, backups and players",
         viewer: "Can see the network, its nodes and its members",
       },
@@ -1128,7 +1129,7 @@ export const en = {
       key: "Key",
       cloudnetVersion: "CloudNet version",
       versionUnknown: "not pinned",
-      readOnlyHint: "The key and the CloudNet version are set when the network is made and cannot be changed here.",
+      readOnlyHint: "The key cannot be changed. The CloudNet version changes with an update of CloudNet in the Nodes tab.",
       errors: { save: "The settings could not be saved." },
     },
     nodes: {
@@ -2819,7 +2820,7 @@ export const en = {
         NETWORK_MEMBER_ADDED: "Network member added",
         NETWORK_MEMBER_ROLE_CHANGED: "Network role changed",
         NETWORK_MEMBER_REMOVED: "Network member removed",
-        NETWORK_CONSOLE_COMMAND: "Node console command",
+        NETWORK_CONSOLE_COMMAND: "CloudNet console command",
         NETWORK_PLAYER_KICKED: "Player kicked",
         NETWORK_PLAYER_SENT: "Player sent",
         NETWORK_TEMPLATE_CREATED: "Template created",
@@ -3194,7 +3195,7 @@ export const en = {
       commandLimit: "Too many commands in a short time. Wait a minute, then try again.",
       commandLines: "A command is one plain line, without line breaks or invisible characters.",
       commandCloudnet:
-        "This would be a command for CloudNet itself, not for this service. CloudNet's commands belong into the Console tab of the network.",
+        "This would be a command for CloudNet itself, not for this service. CloudNet's commands belong in the network's CloudNet console tab.",
     },
   },
   networkPlayers: {
@@ -3699,7 +3700,7 @@ export const en = {
       failed: "Restoring failed {when}: {why}",
       unknown: "Nobody saw how the restore ended that was started {when}. Look at the service before you try again.",
       leftStart: "The files are in place, but CloudNet did not start the service again. Start it yourself.",
-      leftMaintenance: "{mode} was put in maintenance for this, and CloudNet did not take it out again. An admin of the network can, in the Console tab: tasks task {mode} set maintenance false",
+      leftMaintenance: "{mode} was put in maintenance for this, and CloudNet did not take it out again. An admin of the network can do it in the CloudNet console tab: tasks task {mode} set maintenance false",
     },
     download: "Download the backup of {name} from {when}",
     restore: "Restore the backup of {name} from {when}",

@@ -346,7 +346,7 @@ export function NetworkTemplates({ networkKey, nodes }: { networkKey: string; no
                           onDelete={() => setDeleting(at(storage.name, one))}
                         />
                       ) : (
-                        <div key={i} data-testid="template-row" className="flex min-w-0 flex-col px-4 py-3 opacity-60">
+                        <div key={i} data-testid="template-row" className="flex min-w-0 flex-col px-4 py-3 text-muted-foreground">
                           <TemplateNameText {...one} />
                           <span className="text-xs text-muted-foreground">{t("networkTemplates.unusable")}</span>
                         </div>

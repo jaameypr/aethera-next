@@ -977,7 +977,8 @@ export const de = {
   networks: {
     list: {
       title: "Netzwerke",
-      subtitle: "{count} Netzwerk(e)",
+      subtitleOne: "1 Netzwerk",
+      subtitle: "{count} Netzwerke",
       noNetworksDesc: "Du bist noch in keinem Netzwerk",
       noNetworksHint: "Ein Netzwerk ist eine Gruppe von CloudNet-Nodes, die zusammenarbeiten. Erstelle eines oder bitte seinen Eigentümer, dich hinzuzufügen.",
       noNetworksHintNoCreate: "Ein Netzwerk ist eine Gruppe von CloudNet-Nodes, die zusammenarbeiten. Bitte seinen Eigentümer, dich hinzuzufügen.",
@@ -1011,7 +1012,7 @@ export const de = {
       networkNotFound: "Dieses Netzwerk gibt es nicht, oder du bist nicht darin.",
       networkForbidden: "Deine Rolle in diesem Netzwerk erlaubt das nicht.",
       forbidden: "Das darfst du nicht.",
-      badKey: "Ein Key hat 2 bis 32 Kleinbuchstaben und Ziffern, in Gruppen, die einzelne Bindestriche verbinden.",
+      badKey: "Ein Key hat 2 bis 32 Zeichen: Kleinbuchstaben, Ziffern und dazwischen einzelne Bindestriche.",
       badName: "Ein Name hat 1 bis 40 Zeichen.",
       badDescription: "Eine Beschreibung hat höchstens 500 Zeichen.",
       nothingToChange: "Es gibt nichts zu ändern.",
@@ -1035,7 +1036,7 @@ export const de = {
       key: "Key",
       keyPlaceholder: "lobby-netzwerk",
       keyHint: "Steht in der Adresse der Seiten des Netzwerks. Er lässt sich nicht ändern.",
-      keyRule: "Ein Key hat 2 bis 32 Kleinbuchstaben und Ziffern, in Gruppen, die einzelne Bindestriche verbinden.",
+      keyRule: "Ein Key hat 2 bis 32 Zeichen: Kleinbuchstaben, Ziffern und dazwischen einzelne Bindestriche.",
       keyReserved: "„{key}“ ist für eine Seite des Panels reserviert. Wähl einen anderen Key.",
       stepAnnounce: "Schritt {n} von {total}: {name}",
       openExisting: "Das Netzwerk {key} öffnen",
@@ -1050,7 +1051,7 @@ export const de = {
       nodeNameHint: "1 bis 40 Kleinbuchstaben, Ziffern und Bindestriche; kein Bindestrich am Anfang oder Ende.",
       proxyPort: "Proxy-Port",
       proxyPortHint: "Der Port, auf dem Spieler den Proxy erreichen. 25565 ist der von Minecraft.",
-      portRule: "Ein Port von 1024 bis 65535, und keiner von 1410, 2812 und 51820.",
+      portRule: "Ein Port von 1024 bis 65535, aber nicht 1410, 2812 oder 51820: Die braucht der Node selbst.",
       createCommand: "Befehl erstellen",
       later: "Einen Node später hinzufügen",
       askNodeAdmin:
@@ -1063,7 +1064,7 @@ export const de = {
       title: "Führe das auf dem neuen Rechner aus",
       copy: "Kopieren",
       copied: "Kopiert",
-      hint: "Wird nur jetzt angezeigt. Er funktioniert einmal, 15 Minuten lang (bis {time}).",
+      hint: "Der Befehl wird nur jetzt angezeigt. Er funktioniert einmal, 15 Minuten lang (bis {time}).",
       eula: "Die Installation fragt dich, ob du die Minecraft-EULA akzeptierst.",
       rootWarning:
         "Die Installation läuft dort als root und richtet CloudNet und einen Runner für das Panel ein. Nimm nur einen Rechner, der dafür gedacht ist.",
@@ -1102,7 +1103,7 @@ export const de = {
       cancel: "Abbrechen",
       remove: "Entfernen",
       roleDesc: {
-        admin: "Alles, auch Mitglieder, Einstellungen und die Node-Konsole",
+        admin: "Alles, auch Mitglieder, Einstellungen und die CloudNet-Konsole",
         manager: "Services, Konsole, Dateien, Templates, Backups und Spieler",
         viewer: "Sieht das Netzwerk, seine Nodes und seine Mitglieder",
       },
@@ -1137,7 +1138,7 @@ export const de = {
       key: "Key",
       cloudnetVersion: "CloudNet-Version",
       versionUnknown: "nicht festgelegt",
-      readOnlyHint: "Key und CloudNet-Version werden beim Erstellen des Netzwerks festgelegt und lassen sich hier nicht ändern.",
+      readOnlyHint: "Der Key lässt sich nicht ändern. Die CloudNet-Version ändert sich mit einem Update von CloudNet im Tab Nodes.",
       errors: { save: "Die Einstellungen konnten nicht gespeichert werden." },
     },
     nodes: {
@@ -2844,7 +2845,7 @@ export const de = {
         NETWORK_MEMBER_ADDED: "Netzwerkmitglied hinzugefügt",
         NETWORK_MEMBER_ROLE_CHANGED: "Netzwerkrolle geändert",
         NETWORK_MEMBER_REMOVED: "Netzwerkmitglied entfernt",
-        NETWORK_CONSOLE_COMMAND: "Node-Konsolenbefehl",
+        NETWORK_CONSOLE_COMMAND: "Befehl in der CloudNet-Konsole",
         NETWORK_PLAYER_KICKED: "Spieler geworfen",
         NETWORK_PLAYER_SENT: "Spieler geschickt",
         NETWORK_TEMPLATE_CREATED: "Template angelegt",
@@ -3016,7 +3017,7 @@ export const de = {
     insert: "Einfügen",
     insertCommand: "{command} einfügen",
     pasteOneLine: "Nur die erste der {count} eingefügten Zeilen wurde übernommen: Die Konsole nimmt einen Befehl auf einmal.",
-    accessLost: "Du hast keinen Zugriff mehr auf diese Konsole. Frage einen Admin dieses Netzwerks.",
+    accessLost: "Du hast keinen Zugriff mehr auf diese Konsole. Frag einen Admin dieses Netzwerks.",
     loginEnded: "Deine Anmeldung ist abgelaufen. Melde dich neu an und verbinde dich dann noch einmal.",
     nodeRemoved: "Dieser Node wurde aus diesem Netzwerk entfernt oder widerrufen, deshalb ist seine Konsole beendet.",
     replaced:
@@ -3195,7 +3196,7 @@ export const de = {
     },
     logs: {
       label: "Letzte Zeilen von {name}",
-      hint: "CloudNet behält nur die letzten Zeilen eines Service. Das ganze Log eines statischen Service liegt in seinen Dateien.",
+      hint: "CloudNet behält nur die letzten Zeilen eines Services. Das ganze Log eines statischen Services liegt in seinen Dateien.",
       refresh: "Aktualisieren",
       none: "CloudNet hat keine Zeilen von diesem Service.",
       failed: "Die Zeilen waren nicht lesbar.",
@@ -3223,7 +3224,7 @@ export const de = {
       commandLimit: "Zu viele Befehle in kurzer Zeit. Warte eine Minute und versuch es dann noch einmal.",
       commandLines: "Ein Befehl ist eine einfache Zeile ohne Zeilenumbrüche und unsichtbare Zeichen.",
       commandCloudnet:
-        "Das wäre ein Befehl für CloudNet selbst, nicht für diesen Service. Befehle für CloudNet gehören in den Konsolen-Tab des Netzwerks.",
+        "Das wäre ein Befehl für CloudNet selbst, nicht für diesen Service. Befehle für CloudNet gehören in den Tab CloudNet-Konsole des Netzwerks.",
     },
   },
   networkPlayers: {
@@ -3272,7 +3273,7 @@ export const de = {
     sent: "Der Auftrag, {name} zu {server} zu schicken, wurde gegeben.",
     errors: {
       load: "Die Spielerliste konnte nicht geladen werden.",
-      generic: "Das hat nicht geklappt. Versuche es noch einmal.",
+      generic: "Das hat nicht geklappt. Versuch es noch einmal.",
       cloudnet: "CloudNet hat es abgelehnt.",
       playerNotFound: "Dieser Spieler ist nicht mehr online.",
       noBridge: "Das Bridge-Modul von CloudNet ist nicht installiert, darum gibt es keine Spieler.",
@@ -3733,7 +3734,7 @@ export const de = {
       failed: "Wiederherstellen fehlgeschlagen, {when}: {why}",
       unknown: "Wie das Wiederherstellen von {when} ausging, hat niemand gesehen. Sieh dir den Service an, bevor du es noch einmal versuchst.",
       leftStart: "Die Dateien sind an ihrem Platz, aber CloudNet hat den Service nicht wieder gestartet. Starte ihn selbst.",
-      leftMaintenance: "{mode} wurde dafür in Wartung gesetzt, und CloudNet hat die Wartung nicht wieder beendet. Ein Admin des Netzwerks kann es im Tab Konsole: tasks task {mode} set maintenance false",
+      leftMaintenance: "{mode} wurde dafür in Wartung gesetzt, und CloudNet hat die Wartung nicht wieder beendet. Ein Admin des Netzwerks kann es im Tab CloudNet-Konsole: tasks task {mode} set maintenance false",
     },
     download: "Backup von {name} vom {when} herunterladen",
     restore: "Backup von {name} vom {when} wiederherstellen",

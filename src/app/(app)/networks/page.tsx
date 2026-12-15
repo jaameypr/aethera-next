@@ -39,7 +39,13 @@ export default async function NetworksPage() {
     <div className="space-y-8">
       <PageHeader
         title={t("networks.list.title")}
-        description={networks.length === 0 ? undefined : t("networks.list.subtitle", { count: networks.length })}
+        description={
+          networks.length === 0
+            ? undefined
+            : networks.length === 1
+              ? t("networks.list.subtitleOne")
+              : t("networks.list.subtitle", { count: networks.length })
+        }
         actions={create}
       />
 

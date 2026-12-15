@@ -317,7 +317,7 @@ function SidePanel({ open, context, onClose }: { open: string; context: DetailsC
       className="glass-thick absolute inset-y-3 right-3 z-10 flex w-80 animate-fade-in flex-col gap-4 overflow-y-auto rounded-xl p-4 outline-none"
     >
       <div className="flex items-start justify-between gap-2">
-        <h3 className="min-w-0 break-words font-semibold">{subject ? subjectTitle(subject, t) : t(`${K}.gone`)}</h3>
+        <h2 className="min-w-0 break-words font-semibold">{subject ? subjectTitle(subject, t) : t(`${K}.gone`)}</h2>
         <Button type="button" variant="ghost" size="icon" aria-label={t(`${K}.close`)} onClick={onClose} className="-mr-1.5 -mt-1.5 h-8 w-8 shrink-0">
           <X className="h-4 w-4" />
         </Button>

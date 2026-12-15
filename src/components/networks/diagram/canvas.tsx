@@ -79,7 +79,8 @@ const BoxView = memo(function BoxView({ box, chosen, onOpen }: { box: PictureBox
     LOOK[box.kind],
     box.tone === "starting" && "border-info bg-linear-to-r from-info-muted to-info-muted",
     box.tone === "stopped" && "border-dashed",
-    box.old && "border-dashed border-muted-foreground/50 opacity-55 grayscale",
+    // Grey, but as easy to read as the rest.
+    box.old && "border-dashed border-muted-foreground/50 bg-muted bg-none text-muted-foreground grayscale",
     chosen && "ring-2 ring-ring",
   );
   const inside = (
