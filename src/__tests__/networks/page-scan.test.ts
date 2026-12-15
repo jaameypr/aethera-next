@@ -22,6 +22,8 @@ const EXPECTED: Record<string, string> = {
   "layout.tsx": "network.view",
   "page.tsx": "network.view",
   "nodes/page.tsx": "network.view",
+  "members/page.tsx": "network.view",
+  "settings/page.tsx": "network.settings",
 };
 
 describe("the pages of a network", () => {
