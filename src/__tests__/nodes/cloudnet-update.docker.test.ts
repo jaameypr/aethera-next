@@ -8,7 +8,7 @@ import mongoose from "mongoose";
 import { CLOUDNET_CURRENT, placedFiles, placedName } from "@/host/protocol/cloudnet-releases";
 import { MANIFEST_NAME, SIGNATURE_NAME, cloudnetAsset, manifestText } from "@/host/protocol/release";
 import { installScript } from "@/lib/nodes/install-script";
-import { CA_FILE, NODE1, PANEL_PORT, cloudnetRunnerBinary, exec, execAsync, machine, removeMachine, up, version, type Harness, type Run } from "./harness/harness";
+import { CA_FILE, DEBIAN_FULL_IMAGE, JAMMY_IMAGE, NODE1, PANEL_PORT, UBUNTU_IMAGE, cloudnetRunnerBinary, exec, execAsync, machine, removeMachine, up, version, type Harness, type Run } from "./harness/harness";
 import { TestPanel, installScriptWith, runnerRoutes, serveFiles } from "./harness/test-panel";
 import { nodeMaker } from "./maker";
 
@@ -36,9 +36,9 @@ await vi.hoisted(async () => {
 
 const ENABLED = process.env.NODES_TEST_CLOUDNET_UPDATE === "1";
 const MACHINES = [
-  { name: "nodes-test-cnu-debian", image: "debian:12", ip: "172.31.250.36" },
-  { name: "nodes-test-cnu-jammy", image: "ubuntu:22.04", ip: "172.31.250.38" },
-  { name: "nodes-test-cnu-noble", image: "ubuntu:24.04", ip: "172.31.250.37" },
+  { name: "nodes-test-cnu-debian", image: DEBIAN_FULL_IMAGE, ip: "172.31.250.36" },
+  { name: "nodes-test-cnu-jammy", image: JAMMY_IMAGE, ip: "172.31.250.38" },
+  { name: "nodes-test-cnu-noble", image: UBUNTU_IMAGE, ip: "172.31.250.37" },
 ];
 /** Where the runner puts CloudNet's files for the helper. */
 const DOWNLOADS = "/var/lib/aethera-runner/cloudnet";
@@ -357,7 +357,7 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
       broken(false);
     }, 30 * MINUTE);
 
-    it.runIf(m.image === "debian:12")("4b: a way back that cannot come to its end loses nothing, says so, and is gone again by its unit", async ({ onTestFailed }) => {
+    it.runIf(m.image === DEBIAN_FULL_IMAGE)("4b: a way back that cannot come to its end loses nothing, says so, and is gone again by its unit", async ({ onTestFailed }) => {
       onTestFailed(() => void exec(m.name, `systemctl stop cloudnet; umount ${database}; systemctl start cloudnet`, { timeoutMs: 5 * MINUTE }));
       broken(true);
       // What something is mounted on can be copied, but not be moved aside.
@@ -465,7 +465,7 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
       nothingLeft();
     }, 10 * MINUTE);
 
-    it.runIf(m.image === "debian:12")("9: an install that was cut short is uninstalled with its data", async () => {
+    it.runIf(m.image === DEBIAN_FULL_IMAGE)("9: an install that was cut short is uninstalled with its data", async () => {
       const added = await add();
       const run = execAsync(m.name, added.command, { timeoutMs: 20 * MINUTE });
       // In the middle: its users and CloudNet's folder are there, its units not all; a power cut asks no undo.

@@ -91,6 +91,12 @@ describe("the nodes test harness", () => {
     "src/__tests__/nodes/harness/vm.ts",
     "src/__tests__/nodes/firewall.docker.test.ts",
     "src/__tests__/nodes/install-distros.docker.test.ts",
+    "src/__tests__/nodes/harness/live-network.ts",
+    "src/__tests__/nodes/harness/panel-host.ts",
+    "src/__tests__/nodes/cloudnet.docker.test.ts",
+    "src/__tests__/nodes/cloudnet-cluster.docker.test.ts",
+    "src/__tests__/nodes/cloudnet-update.docker.test.ts",
+    "src/__tests__/nodes/local-node.docker.test.ts",
   ];
   /** Every Docker in Docker, registry, Debian or Ubuntu image a file names in a string. */
   const harnessImages = (text: string) =>

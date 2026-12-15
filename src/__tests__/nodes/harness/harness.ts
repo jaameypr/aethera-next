@@ -33,11 +33,21 @@ export const NODE1 = { name: "nodes-test-node1", ip: "172.31.250.21", volume: "n
 export const REGISTRY_ADDRESS = `${REGISTRY.ip}:5000`;
 /** Another one for each run of Docker rows beside another. */
 export const PANEL_PORT = Number(process.env.NODES_TEST_PANEL_PORT ?? 8443);
+// Every image below is pinned by digest, as every image the panel's own builds
+// take: they run privileged, and a tag can be moved to other bytes.
+/** The plain machines (and those that boot systemd, privileged) of the opt-in tests. */
+export const DEBIAN_IMAGE =
+  "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e";
+export const UBUNTU_IMAGE = "ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391";
+/** Debian as a provider installs it, not cut down for a container. */
+export const DEBIAN_FULL_IMAGE = "debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75";
+/** The oldest Ubuntu a CloudNet node may have. */
+export const JAMMY_IMAGE = "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb";
 /** Stand-ins for the machine the panel runs on (panel-host.ts), each with a Docker of its own. */
 export const PANEL_HOSTS = [
-  { name: "nodes-test-cn-panel", image: "debian:12", ip: "172.31.250.33", volume: "nodes-test-cn-panel-docker" },
-  { name: "nodes-test-cn-panel-jammy", image: "ubuntu:22.04", ip: "172.31.250.35", volume: "nodes-test-cn-panel-jammy-docker" },
-  { name: "nodes-test-cn-panel-noble", image: "ubuntu:24.04", ip: "172.31.250.34", volume: "nodes-test-cn-panel-noble-docker" },
+  { name: "nodes-test-cn-panel", image: DEBIAN_FULL_IMAGE, ip: "172.31.250.33", volume: "nodes-test-cn-panel-docker" },
+  { name: "nodes-test-cn-panel-jammy", image: JAMMY_IMAGE, ip: "172.31.250.35", volume: "nodes-test-cn-panel-jammy-docker" },
+  { name: "nodes-test-cn-panel-noble", image: UBUNTU_IMAGE, ip: "172.31.250.34", volume: "nodes-test-cn-panel-noble-docker" },
 ] as const;
 /** The second node of a network whose first is on such a machine: a machine of CloudNet's own. */
 export const PANEL_HOSTS_REMOTE = { name: "nodes-test-cn-panel-remote", ip: "172.31.250.45" } as const;
@@ -46,15 +56,9 @@ export const NEIGHBOUR = "nodes-test-cn-neighbour";
 /** Where the stand-ins keep what the harness gives them. */
 export const CA_FILE = "/harness/tls/ca.pem";
 
-// Pinned by digest, as every image the panel's own builds take: they run
-// privileged, and a tag can be moved to other bytes.
 export const DIND_IMAGE =
   "docker:29.10.1-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679";
 const REGISTRY_IMAGE = "registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373";
-/** The plain machines (and those that boot systemd, privileged) of the opt-in tests. */
-export const DEBIAN_IMAGE =
-  "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e";
-export const UBUNTU_IMAGE = "ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391";
 const REPO = path.resolve(__dirname, "../../../..");
 
 export interface Harness {

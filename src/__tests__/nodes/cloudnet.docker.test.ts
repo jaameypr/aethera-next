@@ -10,6 +10,8 @@ import { MANIFEST_NAME, SIGNATURE_NAME, cloudnetAsset, manifestText } from "@/ho
 import type { CloudnetInstall } from "@/lib/nodes/install-script";
 import {
   CA_FILE,
+  DEBIAN_FULL_IMAGE,
+  JAMMY_IMAGE,
   NODE1,
   PANEL_PORT,
   cloudnetRunnerBinary,
@@ -22,6 +24,7 @@ import {
   version,
   type Harness,
   type Run,
+  UBUNTU_IMAGE,
 } from "./harness/harness";
 import { TestPanel, installScriptWith, runnerRoutes, serveFiles } from "./harness/test-panel";
 import { madeZip } from "../host/made-zip";
@@ -52,11 +55,11 @@ import { nodeMaker } from "./maker";
 const ENABLED = process.env.NODES_TEST_CLOUDNET === "1";
 const LOOP = Number(process.env.NODES_TEST_CLOUDNET_LOOP ?? "0");
 const MACHINES = [
-  { name: "nodes-test-cn-debian", image: "debian:12", ip: "172.31.250.26" },
-  { name: "nodes-test-cn-jammy", image: "ubuntu:22.04", ip: "172.31.250.28" },
-  { name: "nodes-test-cn-ubuntu", image: "ubuntu:24.04", ip: "172.31.250.27" },
+  { name: "nodes-test-cn-debian", image: DEBIAN_FULL_IMAGE, ip: "172.31.250.26" },
+  { name: "nodes-test-cn-jammy", image: JAMMY_IMAGE, ip: "172.31.250.28" },
+  { name: "nodes-test-cn-ubuntu", image: UBUNTU_IMAGE, ip: "172.31.250.27" },
 ];
-const LOOP_MACHINE = { name: "nodes-test-cn-loop", image: "debian:12", ip: "172.31.250.29" };
+const LOOP_MACHINE = { name: "nodes-test-cn-loop", image: DEBIAN_FULL_IMAGE, ip: "172.31.250.29" };
 const RELEASE_PATH = "/test/cloudnet/";
 /** The releases a runner updates itself from: <path>v<version>/<asset>. */
 const UPDATES_PATH = "/test/releases/";

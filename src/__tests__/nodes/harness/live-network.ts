@@ -6,7 +6,7 @@ import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { MANIFEST_NAME, SIGNATURE_NAME, cloudnetAsset, manifestText } from "@/host/protocol/release";
 import { nodeMaker } from "../maker";
-import { CA_FILE, PANEL_PORT, cloudnetRunnerBinary, exec, execAsync, machine, removeMachine, running, up, version, type Harness, type Run } from "./harness";
+import { CA_FILE, DEBIAN_FULL_IMAGE, PANEL_PORT, cloudnetRunnerBinary, exec, execAsync, machine, removeMachine, running, up, version, type Harness, type Run } from "./harness";
 import { TestPanel, installScriptWith, runnerRoutes, serveFiles } from "./test-panel";
 
 /**
@@ -26,7 +26,7 @@ import { TestPanel, installScriptWith, runnerRoutes, serveFiles } from "./test-p
  * goes on from there. Whoever sets it removes both.
  */
 
-export const LIVE_MACHINE = { name: "nodes-test-live", image: "debian:12", ip: "172.31.250.46" };
+export const LIVE_MACHINE = { name: "nodes-test-live", image: DEBIAN_FULL_IMAGE, ip: "172.31.250.46" };
 /** The last Paper the rows' player can join (mineflayer), which still runs on the node's Java 25. */
 export const LIVE_PAPER = "1.21.8";
 const KEEP = process.env.NODES_TEST_LIVE_KEEP || null;
