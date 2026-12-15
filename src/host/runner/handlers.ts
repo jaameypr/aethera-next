@@ -139,30 +139,6 @@ function atMost(source: ReadableStream<Uint8Array>, limit: number): ReadableStre
   });
 }
 
-/** All of a stream, at most `max` bytes. */
-async function whole(source: ReadableStream<Uint8Array>, max: number): Promise<Uint8Array> {
-  const parts: Uint8Array[] = [];
-  let total = 0;
-  const reader = source.getReader();
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    total += value.byteLength;
-    if (total > max) {
-      await reader.cancel().catch(() => {});
-      throw new HostError("TOO_LARGE", "More than may be taken at once");
-    }
-    parts.push(value);
-  }
-  const out = new Uint8Array(total);
-  let at = 0;
-  for (const part of parts) {
-    out.set(part, at);
-    at += part.byteLength;
-  }
-  return out;
-}
-
 /**
  * A file tree as an answer may hold it: at most `maxNodes` entries and
  * about `maxBytes` of JSON, the levels nearest the top first. Each path is
@@ -594,10 +570,10 @@ export function createHandlers(ctx: {
       const id = transfer(o.transfer);
       // What it is to be, before anything of it arrives; and no more than the panel takes.
       checkAddonUpload(o.kind, o.filename);
-      const bytes = await receiving(id, { maxBytes: ADDON_MAX_BYTES, ...size(o.size) }, (stream) =>
-        whole(stream, ADDON_MAX_BYTES),
+      // Written to a new file and put in place once all of it arrived whole.
+      return receiving(id, { maxBytes: ADDON_MAX_BYTES, ...size(o.size) }, (stream) =>
+        host.addons.uploadStream(o.server as never, o.kind as never, o.filename as string, stream),
       );
-      return host.addons.upload(o.server as never, o.kind as never, o.filename as string, bytes);
     },
     "addons.remove": async (a) => {
       const o = args(a, ["server", "kind", "filename"]);

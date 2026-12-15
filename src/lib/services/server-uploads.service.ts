@@ -3,12 +3,14 @@ import "server-only";
 import { isHostError, JobInputError } from "@/host/errors";
 import { FILE_TREE_MAX_ENTRIES, receiveMargin, UPLOAD_IDLE_MS, uploadMaxBytes } from "@/host/limits";
 import { restoreCopyLocation } from "@/host/paths";
+import { ADDON_STREAM_PROTOCOL } from "@/host/protocol/messages";
 import type { BackupJobResult, BackupProgress, FileNode, OpenUploadLimits } from "@/host/types";
 import { badRequest, HttpError, notFound, publicError } from "@/lib/api/errors";
 import { connectDB } from "@/lib/db/connection";
 import { AsyncJobModel, type IAsyncJob } from "@/lib/db/models/async-job";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { getLocalHost, hostFor, isLocalHost, panelStore, serverRef } from "@/lib/hosts";
+import { runnerFactsOf } from "@/lib/nodes/runner-support";
 import { assertHostReachable } from "@/lib/nodes/server-guards";
 import {
   addonKindFits,
@@ -285,13 +287,15 @@ async function takeGate(gate: Gate, atOnce: number, onWait: () => Promise<void>)
 }
 
 /**
- * The gate an add-on of `server` waits at: on this machine the server's own
- * (the add-on goes to the disk as a stream); on a node the node's, whose
- * runner still collects an add-on whole before it writes it: one add-on at
- * a time in a runner's memory, as before add-ons of servers went at once.
+ * The gate an add-on of `server` waits at: the server's own where the add-on
+ * goes to the disk as a stream (this machine, and a node whose runner writes
+ * it as it arrives); the node's for a runner of before, which collects an
+ * add-on whole before it writes it: one at a time in its memory. A runner
+ * that has not said what it is in this process is taken for one of before.
  */
 export function addonGateKey(server: { _id: unknown; host?: string | null }): string {
-  return isLocalHost(server) ? `server:${String(server._id)}` : `node:${server.host}`;
+  const streamed = isLocalHost(server) || (runnerFactsOf(String(server.host))?.protocol ?? 0) >= ADDON_STREAM_PROTOCOL;
+  return streamed ? `server:${String(server._id)}` : `node:${server.host}`;
 }
 
 /** Waits until fewer than ADDON_HANDOVERS_AT_ONCE add-ons go through the gate `key` (addonGateKey; see takeGate). */
@@ -735,8 +739,8 @@ function checkAddonServer(server: IServer, kind: AddonKind): void {
  * Puts an add-on in place: the server must be stopped (a refusal no finish
  * mends) and not moving (one that may pass). The file, at most ADDON_MAX_BYTES
  * (checked before it is read), goes to the host as a stream: never held whole
- * by the panel. One add-on of a server at a time, and of a node's servers one
- * at a time (addonGateKey); another server's of this machine goes at once.
+ * by the panel. One add-on of a server at a time; another server's goes at
+ * once, but on a node whose runner holds it whole (addonGateKey).
  */
 async function handOverAddon(
   run: HandOverRun,
@@ -747,7 +751,7 @@ async function handOverAddon(
   checkAddonServer(server, target.kind);
   if (run.size > ADDON_MAX_BYTES) throw new UploadRefused(addonTooLarge().message, TOO_LARGE_CODE);
 
-  // One add-on of the server at a time (of the node, on a node); the job waits for its turn.
+  // One add-on of the server at a time (of the node, with a runner of before); the job waits for its turn.
   const release = await takeAddonGate(addonGateKey(server), async () => {
     await AsyncJobModel.updateOne({ _id: run.jobId, status: "running" }, { message: WAITING_FOR_ADDON }).catch(() => {});
   });

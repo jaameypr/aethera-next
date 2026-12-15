@@ -97,6 +97,8 @@ export const PROTOCOL_MIN = 2;
 export const ROUTING_PROTOCOL = 3;
 /** The first protocol whose runners take firewall.status. */
 export const FIREWALL_PROTOCOL = 4;
+/** The first protocol whose runners write an add-on as it arrives; one before collects it whole in memory. */
+export const ADDON_STREAM_PROTOCOL = 5;
 /** The protocol of a runner that names none: every runner before PROTOCOL 2. */
 export const PROTOCOL_UNNAMED = 1;
 

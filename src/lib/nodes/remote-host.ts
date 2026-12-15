@@ -452,7 +452,7 @@ export function createRemoteHost(nodeId: string): Host {
       upload: (server, kind, filename, data, by) =>
         sending<AddonFile>("addons.upload", server, { kind, filename }, data, by),
       // The same order: the node fetches the add-on as it fetches the bytes,
-      // a piece at a time from the panel's side.
+      // a piece at a time, and writes each as it arrives (ADDON_STREAM_PROTOCOL).
       uploadStream: (server, kind, filename, data, by) =>
         sending<AddonFile>("addons.upload", server, { kind, filename }, data, by),
       remove: (server, kind, filename) => call<void>("addons.remove", { server: ref(server), kind, filename }),
