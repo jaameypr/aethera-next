@@ -364,7 +364,7 @@ describe("the network's CloudNet", () => {
   it("shows what failed, that the old one runs again, and how to do it by hand, as text only", async () => {
     const update = {
       to: "4.0.0-RC17", from: "4.0.0-RC16", at: new Date().toISOString(), state: "failed",
-      nodes: [{ name: "a1", state: "failed", step: "start", error: "<img src=x onerror=alert(1)>", back: true, missing: [] }],
+      nodes: [{ name: "a1", state: "failed", step: "start", error: "<img src=x onerror=alert(1)>", back: true, missing: [], unread: true }],
     };
     withCloudnet({ update });
     const { container, unmount } = render(<NetworkNodesPanel networkKey="lobby" />);
@@ -372,6 +372,7 @@ describe("the network's CloudNet", () => {
     expect(container.querySelector("img")).toBeNull();
     expect(screen.getByText("sudo /usr/local/bin/aethera-runner update-cloudnet 4.0.0-RC17")).toBeTruthy();
     expect(screen.getByRole("status").textContent).toMatch(/runs there again as the version before/);
+    expect(screen.getByRole("status").textContent).toMatch(/did not say which static services ran/);
     expect(updateButton()).toBeTruthy();
     unmount();
 

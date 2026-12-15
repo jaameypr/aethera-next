@@ -3939,6 +3939,7 @@ export const de = {
       stillBefore: "CloudNet läuft dort wieder in der vorherigen Version.",
       notBack: "CloudNet antwortet dort nicht: Sieh auf der Maschine nach.",
       missing: "Diese statischen Services liefen vorher und sind nicht wieder gestartet. Starte sie selbst: {names}",
+      unread: "CloudNet hat nicht gesagt, welche statischen Services hier vor dem Update liefen. Sieh nach, ob deine wieder laufen.",
       byHand: "Du kannst den Node stattdessen auf seiner Maschine aktualisieren, als root:",
     },
     remove: {

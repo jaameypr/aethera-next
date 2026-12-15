@@ -44,6 +44,8 @@ export interface INetworkUpdateNode {
   back?: boolean;
   /** Static services that ran before it and did not start again: to start by hand. */
   missing?: string[];
+  /** CloudNet did not say which ran before it, so none is named. */
+  unread?: boolean;
 }
 
 /** The network's last update of CloudNet, or the one under way (lib/networks/cloudnet-update.ts). */
@@ -143,6 +145,7 @@ const UpdateNodeSchema = new Schema<INetworkUpdateNode>(
     error: { type: String, maxlength: 500 },
     back: { type: Boolean },
     missing: { type: [String], default: undefined },
+    unread: { type: Boolean },
   },
   { _id: false },
 );
