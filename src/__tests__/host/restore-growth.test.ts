@@ -135,6 +135,31 @@ describe("the growth of a restore", () => {
     });
   });
 
+  it("tells, on a disk that copies on write, what of the total the files it writes over take now", async () => {
+    await writeFile(path.join(serverDir, "same.dat"), "z".repeat(64 * KiB));
+    const file = await archive([entry("same.dat", "x".repeat(64 * KiB)), entry("new.dat", "n")]);
+    const blocks = (await stat(path.join(serverDir, "same.dat"))).blocks;
+    const taken = Number.isFinite(blocks) ? blocks * 512 : 64 * KiB;
+    const asked: Array<[RestoreGrowth, number]> = [];
+    const fits = (growth: RestoreGrowth, writtenOver: number) => {
+      asked.push([{ ...growth }, writtenOver]);
+      return true;
+    };
+
+    await restoreGrowth(file, serverDir, undefined, { block: 4096, gross: true }, fits, refused);
+
+    // Counted whole, less what a disk that frees it would not need.
+    const over = 64 * KiB - Math.max(0, 64 * KiB - taken);
+    expect(asked).toEqual([
+      [{ bytes: 64 * KiB, inodes: 0 }, over],
+      [{ bytes: 64 * KiB + 4096, inodes: 1 }, over],
+    ]);
+    // Where what is written over is freed, there is none.
+    asked.length = 0;
+    await restoreGrowth(file, serverDir, undefined, ext4, fits, refused);
+    expect(asked.map(([, writtenOver]) => writtenOver)).toEqual([0, 0]);
+  });
+
   it("refuses an entry that does not fit from its header, before a byte of it is inflated", async () => {
     // A terabyte said, and 8 MiB of nothing behind it, a few KiB packed:
     // read to its end, it would end the archive first.

@@ -1,5 +1,5 @@
 import { parseReport } from "@/host/protocol/reports";
-import { authenticateRunner, runnerJson, runnerRoute } from "@/lib/nodes/gateway";
+import { authenticateRunner, runnerJson, runnerRoute, serversOnly } from "@/lib/nodes/gateway";
 import { readJson } from "@/lib/nodes/limits";
 import { takeReport } from "@/lib/nodes/alone";
 import { compareNode } from "@/lib/docker/event-listener";
@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
  * touched. Answers the ids it took, which the runner then forgets.
  */
 export const POST = runnerRoute(async (req) => {
-  const { nodeId, session } = await authenticateRunner(req);
+  const { nodeId, session } = serversOnly(await authenticateRunner(req));
   const items = parseReport(await readJson(req, 256 * 1024));
   const taken = await takeReport(
     nodeId,

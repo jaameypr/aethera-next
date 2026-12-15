@@ -14,7 +14,7 @@ export const dynamic = "force-dynamic";
  * one ends the one before with none.
  */
 export const POST = runnerRoute(async (req) => {
-  const { nodeId, session } = await authenticateRunner(req);
+  const { nodeId, session, role } = await authenticateRunner(req);
   const body = (await readJson(req, 1024)) as { after?: unknown };
   const after = body.after ?? 0;
   if (typeof after !== "number" || !Number.isSafeInteger(after) || after < 0) {
@@ -22,7 +22,7 @@ export const POST = runnerRoute(async (req) => {
   }
   // Revoked while the body came: nothing is handed to it.
   if (!isOpen(session)) throw new GatewayError(401, "No session");
-  connected(nodeId);
+  connected(nodeId, role);
   const hold = Math.max(0, Math.min(LONG_POLL_HOLD_MS, session.expiresAt - Date.now()));
   const replaced = new AbortController();
   const release = claimConnection(nodeId, "poll", () => replaced.abort());

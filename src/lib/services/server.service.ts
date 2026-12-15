@@ -31,7 +31,7 @@ import {
 import { toContainerSpec } from "@/host/container-spec";
 import { deployConfigFromDoc } from "@/lib/docker/helpers";
 import { assertServerEnv } from "@/lib/docker/reserved-env";
-import { containerHoldsDroppedEnv, containerLacksHardening, keepIfCurrent } from "@/lib/docker/kept-container";
+import { containerHoldsDroppedEnv, keepIfCurrent } from "@/lib/docker/kept-container";
 import { holdLifecycleOp, STOP_TIMEOUT_SECONDS } from "@/lib/docker/lifecycle-ops";
 import { isContainerNotFound, syncServerStatus } from "@/lib/docker/status-sync";
 import { CRASH_LOOP_LIMIT, CRASH_STREAK_GAP_MS } from "@/lib/docker/server-state";
@@ -82,6 +82,7 @@ import {
   withServerNamesLock,
 } from "@/lib/services/server-folders.service";
 import { assertNotRestoring } from "@/lib/services/server-restore";
+import { takeKeptPack, type TakenPack } from "@/lib/services/pack-uploads.service";
 import { assertNoMoveLeft, assertNotMoving, SERVER_MOVING, SERVER_MOVING_MESSAGE } from "@/lib/services/server-move-gate";
 import { logTailLines } from "@/host/limits";
 import {
@@ -96,6 +97,7 @@ import {
   syncAfterChange,
 } from "@/lib/routing/server-routing.service";
 import { ROUTER_PORT } from "@/host/rules/routing";
+import { HARDENED_LABEL } from "@/host/rules/hardening";
 import { restartPlanInfo, type RestartPlanInfo } from "@/lib/servers/restart-plan";
 
 /** One line from the end of a server's log. */
@@ -409,16 +411,21 @@ export async function createServer(
     const uploadId = data.packReference.mrpackUploadId;
     const packs = panelStore().packs;
     let opened = false;
+    let pack: TakenPack | null = null;
     try {
       // Streamed from the panel's store into the server's folder (on a node:
       // in checked pieces, as work the panel does itself, which may take a
-      // transfer slot kept for it). Only a pack the creating user uploaded.
-      const pack = await packs.open(uploadId, actorId);
+      // transfer slot kept for it). Only a pack the creating user uploaded,
+      // taken in the user's turn: a new upload of theirs meanwhile does not
+      // let go of it.
+      pack = await takeKeptPack(actorId, uploadId);
       if (!pack) throw new Error(`No uploaded .mrpack file with the id ${uploadId}`);
       opened = true;
-      await hostFor(server).files.uploadStream(serverRef(server), "pack.mrpack", pack, { panelWork: true });
+      await hostFor(server).files.uploadStream(serverRef(server), "pack.mrpack", pack.stream, { panelWork: true });
       await packs.remove(uploadId, actorId).catch(() => {});
+      pack.release();
     } catch (err) {
+      pack?.release();
       if (!server.host) {
         // On this machine the server is created all the same, and the
         // panel's copy, which waited for this server only, goes.
@@ -1693,9 +1700,10 @@ export interface ServerStatusInfo {
    */
   autopauseRefused: boolean;
   /**
-   * Its host hardens its servers' containers, and its container was made
+   * Its host hardens its servers' containers, and its container runs, made
    * before (no hardened label): Docker's own restarts start it as it is, the
-   * panel's next start or restart makes it anew, hardened.
+   * panel's next start or restart makes it anew, hardened. False for a
+   * stopped server: its next start makes its kept container anew anyway.
    */
   hardeningPending: boolean;
   /** A restart that is planned for later (see scheduled-restart.service). */
@@ -1773,11 +1781,15 @@ export async function getServerStatus(serverId: string): Promise<ServerStatusInf
         : false,
     // Its container lacks the hardened label while its host hardens: made
     // before. Docker's own restarts (a crash, a reboot) start it as it is;
-    // the panel's next start or restart makes it anew, hardened.
+    // the panel's next start or restart makes it anew, hardened. Told from
+    // the look the sync took (no second inspect), and only while it runs: a
+    // stopped server's kept container is made anew by the panel's next start.
     hardeningPending:
-      hardens && observed.kind === "present" && !!server.containerId
-        ? await containerLacksHardening(server, server.containerId)
-        : false,
+      hardens &&
+      observed.kind === "present" &&
+      observed.running &&
+      !!server.containerId &&
+      observed.labels[HARDENED_LABEL] !== "true",
     autopauseRefused: hardens && serverEnablesAutopause(server),
     scheduledRestart: restartPlanInfo(server.scheduledRestart),
     hostReachable: isHostReachable(server),

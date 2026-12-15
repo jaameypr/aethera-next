@@ -19,6 +19,7 @@ import {
   LOG_TAIL_MAX_LINES,
   TEXT_FILE_MAX_BYTES,
 } from "../limits";
+import { checkFirewallState } from "../firewall/status";
 import { LISTING_PARTS_MAX } from "../paths";
 import { ROUTE_NAME, ROUTES_MAX } from "../rules/routing";
 import type {
@@ -33,6 +34,7 @@ import type {
   ContainerSummary,
   DeployedContainer,
   FileNode,
+  FirewallState,
   FolderListing,
   FoundTextFile,
   LogEntry,
@@ -544,4 +546,9 @@ export function parseRoutingState(value: unknown): RoutingState {
     routes,
     networks: whole(o.networks, 0, 1_000_000, "a count"),
   };
+}
+
+/** What a runner answers to firewall.status: what its node's firewall sync applied last. */
+export function parseFirewallState(value: unknown): FirewallState {
+  return checkFirewallState(value) ?? fail("Not a firewall state");
 }

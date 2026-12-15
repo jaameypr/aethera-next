@@ -24,9 +24,22 @@ const PACK_PURPOSE = "mrpack";
 const UPLOAD_ID = /^[a-f0-9-]{36}$/;
 
 // On globalThis, so that the routes share it where each has its own copy of this module.
-const shared = globalThis as typeof globalThis & { __aetheraPackUploadTurns?: Map<string, Promise<void>> };
+const shared = globalThis as typeof globalThis & {
+  __aetheraPackUploadTurns?: Map<string, Promise<void>>;
+  __aetheraTakenPacks?: Set<string>;
+};
 /** One upload's pieces and finish, one after the other. */
 const turns = (shared.__aetheraPackUploadTurns ??= new Map());
+/** The kept packs a server is being made with, as `owner:uploadId` (see takeKeptPack). */
+const taken = (shared.__aetheraTakenPacks ??= new Set());
+
+const takenKey = (owner: string, uploadId: string) => `${owner}:${uploadId}`;
+
+/** The ids of the user's kept packs a server is being made with. */
+function takenBy(owner: string): string[] {
+  const prefix = `${owner}:`;
+  return [...taken].filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length));
+}
 
 /** Calls with the same key run one after the other; the entry is gone when none is left. */
 function inTurn<T>(key: string, work: () => Promise<T>): Promise<T> {
@@ -54,13 +67,15 @@ function checkId(uploadId: unknown): asserts uploadId is string {
 /**
  * The user's open uploads, and their packs that are kept: each takes a place.
  * A new upload that finds the places taken only by kept packs lets the
- * oldest go: the newest pack is the one the user means to use.
+ * oldest go: the newest pack is the one the user means to use. A pack a
+ * server is being made with counts as open: it takes its place and is never
+ * let go of.
  */
 function limits(owner: string): OpenUploadLimits {
   return {
     maxOpen: OPEN_UPLOADS_PER_USER,
     idleMs: UPLOAD_IDLE_MS,
-    alsoOpen: () => [],
+    alsoOpen: () => takenBy(owner),
     kept: {
       ids: () => panelStore().packs.kept(owner),
       async letGo(uploadId) {
@@ -101,14 +116,64 @@ export function acceptPackPiece(
  * Removes the user's kept pack `uploadId`, one no server took: the wizard
  * lets go of a pack it replaced or no longer uses. Only the user's own: a
  * pack of another user's under the same id is none of theirs (NOT_FOUND).
+ * One a server is being made with is left to it (409).
  */
 export function discardKeptPack(owner: string, uploadId: unknown): Promise<void> {
   checkId(uploadId);
-  return inTurn(`${owner}:${uploadId}`, async () => {
-    const packs = panelStore().packs;
-    if (!(await packs.kept(owner)).includes(uploadId)) throw new HttpError(404, "There is no such pack");
-    await packs.remove(uploadId, owner);
+  return inTurn(`${owner}:${uploadId}`, () =>
+    panelStore().packUploads.inOwnerTurn(owner, async () => {
+      const packs = panelStore().packs;
+      if (!(await packs.kept(owner)).includes(uploadId)) throw new HttpError(404, "There is no such pack");
+      if (taken.has(takenKey(owner, uploadId))) throw new HttpError(409, PACK_IN_USE);
+      await packs.remove(uploadId, owner);
+    }),
+  );
+}
+
+const PACK_IN_USE = "A server is being created with this modpack file";
+
+/** A kept pack a server is being made with: its file, and the call that gives it back. */
+export interface TakenPack {
+  stream: ReadableStream<Uint8Array>;
+  /** Gives the pack back: kept, or removed by whoever took it, it can be let go of again. */
+  release(): void;
+}
+
+/**
+ * Takes the user's kept pack `uploadId` for a server that is being made, in
+ * the user's turn: a new upload of theirs then counts it as open and never
+ * lets go of it, nor does a discard, until it is given back. Says its file,
+ * or null when there is no such pack, or another server is being made with
+ * it.
+ */
+export function takeKeptPack(owner: string, uploadId: string): Promise<TakenPack | null> {
+  checkId(uploadId);
+  return panelStore().packUploads.inOwnerTurn(owner, async () => {
+    const key = takenKey(owner, uploadId);
+    if (taken.has(key)) return null;
+    taken.add(key);
+    let stream: ReadableStream<Uint8Array> | null = null;
+    try {
+      stream = await panelStore().packs.open(uploadId, owner);
+    } finally {
+      if (!stream) taken.delete(key);
+    }
+    if (!stream) return null;
+    let given = false;
+    return {
+      stream,
+      release() {
+        if (given) return;
+        given = true;
+        taken.delete(key);
+      },
+    };
   });
+}
+
+/** Packs taken (for tests: 0 when none is). */
+export function takenPacks(): number {
+  return taken.size;
 }
 
 /**

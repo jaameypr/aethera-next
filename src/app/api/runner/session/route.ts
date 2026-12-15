@@ -8,6 +8,7 @@ import {
   SESSION_RENEW_MS,
   SESSION_TTL_MS,
   statement,
+  type NodeRole,
 } from "@/host/protocol/messages";
 import { activeNodeKey, failedOpening, renewingNode, runnerJson, runnerRoute } from "@/lib/nodes/gateway";
 import { peekPanelIdentity } from "@/lib/nodes/identity";
@@ -46,8 +47,6 @@ export const POST = runnerRoute(async (req) => {
     const { token } = openSession(request.nodeId, key, request.nonce);
     // Online only once the runner calls with the session (heartbeat, channel).
     await connectDB();
-    // What it speaks decides whether the panel gives it work (runner-support.ts).
-    noteRunner(request.nodeId, { version: request.runnerVersion, protocol: request.protocol });
     const set: Record<string, unknown> = { runnerVersion: request.runnerVersion, runnerProtocol: request.protocol };
     if (!renewing) {
       // A new connection: compared once it calls (see presence).
@@ -56,7 +55,15 @@ export const POST = runnerRoute(async (req) => {
       const from = clientAddress(req);
       if (/^[0-9a-f.:]{3,45}$/i.test(from)) set.seenAddress = from;
     }
-    await NodeModel.updateOne({ _id: request.nodeId, state: "active" }, { $set: set });
+    const node = await NodeModel.findOneAndUpdate({ _id: request.nodeId, state: "active" }, { $set: set })
+      .select("role")
+      .lean<{ role?: NodeRole }>();
+    // What it speaks, and what it is for, decide whether the panel gives it work (runner-support.ts).
+    noteRunner(request.nodeId, {
+      version: request.runnerVersion,
+      protocol: request.protocol,
+      role: node?.role ?? "servers",
+    });
     // How long, not until when: the runner's clock need not be the panel's.
     return runnerJson({
       token,

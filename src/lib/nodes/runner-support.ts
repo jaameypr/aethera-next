@@ -1,4 +1,4 @@
-import { PROTOCOL, PROTOCOL_MIN } from "@/host/protocol/messages";
+import { PROTOCOL, PROTOCOL_MIN, type NodeRole } from "@/host/protocol/messages";
 import { APP_VERSION } from "@/lib/version";
 import { runnerImage } from "./setup";
 
@@ -19,6 +19,10 @@ import { runnerImage } from "./setup";
  * reach for work (presence.isOnline): no order but its version, capacity and
  * the update goes to it, its servers keep running and keep their stored
  * status, and the pages say why and show the way out.
+ *
+ * A CloudNet runner has no image: the protocol rules are the same, and it is
+ * current when its version is the panel's, otherwise it has an update
+ * waiting (the CloudNet runner updates itself from PR D on).
  */
 
 export type RunnerSupport = "current" | "update" | "too-old" | "too-new";
@@ -29,6 +33,8 @@ export interface RunnerFacts {
   protocol: number;
   /** The image its container runs, pinned by digest, when it says so. */
   image?: string | null;
+  /** The node's role, as its record says; servers when not said. */
+  role?: NodeRole;
 }
 
 export interface PanelFacts {
@@ -61,6 +67,7 @@ export function imageDigest(reference: string | null | undefined): string | null
 export function runnerSupport(runner: RunnerFacts, panel: PanelFacts): RunnerSupport {
   if (runner.protocol < PROTOCOL_MIN) return "too-old";
   if (runner.protocol > PROTOCOL) return "too-new";
+  if (runner.role === "cloudnet") return runner.version === panel.version ? "current" : "update";
 
   let update = false;
   const r = line(runner.version);
@@ -102,10 +109,17 @@ function facts(): Map<string, RunnerFacts> {
   return (globalThis.aetheraRunnerFacts ??= new Map());
 }
 
-/** What a node's runner said when it opened its session (and later, of its image). */
+/**
+ * What a node's runner said when it opened its session (and later, of its
+ * image). The role is the node's, from its record: kept when not said again.
+ */
 export function noteRunner(nodeId: string, said: RunnerFacts): void {
   const before = facts().get(nodeId);
-  facts().set(nodeId, { ...said, image: said.image ?? (before?.version === said.version ? before?.image : null) });
+  facts().set(nodeId, {
+    ...said,
+    image: said.image ?? (before?.version === said.version ? before?.image : null),
+    role: said.role ?? before?.role ?? "servers",
+  });
 }
 
 export function runnerFactsOf(nodeId: string): RunnerFacts | null {

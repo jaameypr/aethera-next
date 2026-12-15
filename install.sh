@@ -96,20 +96,60 @@ ask_yn() { # ask_yn "prompt" DEFAULT(Y|N) -> 0 = yes
   case "$__a" in [Yy]*) return 0 ;; *) return 1 ;; esac
 }
 
+# .env as Compose reads it (compose-go's dotenv): a line that sets a key may
+# start with blanks and "export ", the key ends at "=" or ":" (blanks before
+# it allowed), the blanks after that are not part of the value, and of several
+# lines that set a key the last one wins. read_env, has_env and set_env all
+# read it through this one awk function: defines(line) says whether the line
+# sets `key`, and leaves its value in `value`.
+ENV_AWK='
+function defines(line,   s, c) {
+  s = line
+  sub(/^[ \t]+/, "", s)
+  if (s ~ /^export[ \t]/) sub(/^export[ \t]+/, "", s)
+  if (substr(s, 1, length(key)) != key) return 0
+  s = substr(s, length(key) + 1)
+  sub(/^[ \t]+/, "", s)
+  c = substr(s, 1, 1)
+  if (c != "=" && c != ":") return 0
+  value = substr(s, 2)
+  sub(/^[ \t]+/, "", value)
+  return 1
+}
+'
+
+# read_env KEY — its value in .env, as Compose reads it: the last line that sets it.
+read_env() {
+  [ -f .env ] || return 0
+  awk -v key="$1" "$ENV_AWK"'defines($0) { last = value; found = 1 } END { if (found) print last }' .env
+}
+
+# has_env KEY — whether .env sets KEY, in any form Compose reads.
+has_env() {
+  [ -f .env ] || return 1
+  awk -v key="$1" "$ENV_AWK"'defines($0) { found = 1 } END { exit !found }' .env
+}
+
+# add_env_line LINE — append a line to .env, on a line of its own.
+add_env_line() {
+  if [ -s .env ] && [ -n "$(tail -c1 .env)" ]; then printf '\n' >> .env; fi
+  printf '%s\n' "$1" >> .env
+}
+
 # set_env KEY VALUE — upsert a key in .env. Writes the value verbatim (no sed
-# replacement metacharacters), preserving position when the key exists.
+# replacement metacharacters). Every line that sets the key, in any form
+# Compose reads, gives way to one KEY=VALUE where the first of them was: none
+# left behind wins over it.
 set_env() {
   local k="$1" v="$2" tmp
-  tmp="$(mktemp)"
-  if grep -q "^${k}=" .env 2>/dev/null; then
-    VAL="$v" awk -v key="$k" 'index($0, key "=")==1 { print key "=" ENVIRON["VAL"]; next } { print }' .env > "$tmp"
+  if has_env "$k"; then
+    tmp="$(mktemp)"
+    VAL="$v" awk -v key="$k" "$ENV_AWK"'defines($0) { if (!done) print key "=" ENVIRON["VAL"]; done = 1; next } { print }' .env > "$tmp"
+    mv "$tmp" .env
   else
-    cp .env "$tmp"
-    printf '%s=%s\n' "$k" "$v" >> "$tmp"
+    add_env_line "${k}=${v}"
   fi
-  mv "$tmp" .env
 }
-read_env() { grep -E "^$1=" .env 2>/dev/null | head -n1 | cut -d= -f2- || true; }
 
 # sync_env_keys — additive .env migration. Appends any KEY present in
 # .env.example but MISSING from .env (verbatim default value); never touches an
@@ -124,8 +164,8 @@ sync_env_keys() {
     case "$line" in ''|\#*) continue ;; esac   # skip blanks + comments
     case "$line" in *=*) : ;; *) continue ;; esac
     local key="${line%%=*}"
-    if ! grep -q "^${key}=" .env 2>/dev/null; then
-      printf '%s\n' "$line" >> .env
+    if ! has_env "$key"; then
+      add_env_line "$line"
       added="${added:+$added }${key}"
     fi
   done < .env.example
@@ -270,10 +310,28 @@ fi
 # ── Options ──────────────────────────────────
 
 # on, off or nothing (word): the way AETHERA_SERVER_HARDENING reads, "?" for a
-# word it does not know (the panel takes that as on).
+# word it does not know (the panel takes that as on). Read as Compose reads it
+# from .env for the panel: a quoted value is what its quotes hold, and anything
+# after the closing one is dropped; an unquoted one ends where a comment begins
+# (" #": a space, then "#"). A quote that is not closed reads "?".
 hardening_word() {
-  local w
-  w="$(printf '%s' "${1:-}" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+  local w="${1:-}" q
+  w="${w#"${w%%[![:space:]]*}"}"
+  case "$w" in
+    \"*|\'*)
+      q="${w:0:1}"
+      w="${w:1}"
+      case "$w" in
+        *"$q"*) w="${w%%"$q"*}" ;;
+        *) echo "?"; return ;;
+      esac
+      ;;
+    *) w="${w%% #*}" ;;
+  esac
+  # Blanks around the word go, as the panel trims them; blanks inside it stay.
+  w="${w#"${w%%[![:space:]]*}"}"
+  w="${w%"${w##*[![:space:]]}"}"
+  w="$(printf '%s' "$w" | tr '[:upper:]' '[:lower:]')"
   case "$w" in
     '') echo "" ;;
     true|1|on|yes|enabled|enable) echo on ;;
@@ -332,10 +390,12 @@ cd "$AETHERA_DIR"
 info "Installing into $(pwd)"
 
 # Turning server hardening on for an installation from before: not while a
-# server's container turns autopause on. Checked before anything is changed.
+# server's container turns autopause on. Checked before anything is changed,
+# unless its .env says on already; over a word this installer does not know
+# too, which Compose may read otherwise than it does, as off.
 HAS_HARDENING=""
 [ -f .env ] && HAS_HARDENING="$(hardening_word "$(read_env AETHERA_SERVER_HARDENING)")"
-if [ -f .env ] && [ "$WANT_HARDENING" = on ] && { [ -z "$HAS_HARDENING" ] || [ "$HAS_HARDENING" = off ]; }; then
+if [ -f .env ] && [ "$WANT_HARDENING" = on ] && [ "$HAS_HARDENING" != on ]; then
   if ! docker info >/dev/null 2>&1; then
     err "❌  Docker does not answer (is it running, and may this user use it?): the servers' containers cannot be checked for ENABLE_AUTOPAUSE, so server hardening is not turned on. Nothing was changed."
     exit 1
@@ -392,8 +452,9 @@ HARDENING_NOTE=""
 if [ "$NEW_ENV" = 1 ]; then
   if [ "$WANT_HARDENING" = off ]; then set_env AETHERA_SERVER_HARDENING false; else set_env AETHERA_SERVER_HARDENING true; fi
 elif [ "$WANT_HARDENING" = on ]; then
+  # A word it does not know is written over too: asked for, it ends on.
   case "$(hardening_word "$(read_env AETHERA_SERVER_HARDENING)")" in
-    on|"?") ;;
+    on) ;;
     *)
       set_env AETHERA_SERVER_HARDENING true
       info "Server hardening turned on (AETHERA_SERVER_HARDENING=true). An existing server gets it at its next start or restart from the panel; Docker's own restarts (after a crash or a reboot) keep its old container until then."
@@ -401,10 +462,10 @@ elif [ "$WANT_HARDENING" = on ]; then
   esac
 elif [ "$WANT_HARDENING" = off ]; then
   case "$(hardening_word "$(read_env AETHERA_SERVER_HARDENING)")" in
-    off) grep -q "^AETHERA_SERVER_HARDENING=" .env || set_env AETHERA_SERVER_HARDENING false ;;
+    off) has_env AETHERA_SERVER_HARDENING || set_env AETHERA_SERVER_HARDENING false ;;
     *) set_env AETHERA_SERVER_HARDENING false; info "Server hardening turned off (AETHERA_SERVER_HARDENING=false)." ;;
   esac
-elif ! grep -q "^AETHERA_SERVER_HARDENING=" .env; then
+elif ! has_env AETHERA_SERVER_HARDENING; then
   set_env AETHERA_SERVER_HARDENING false
   HARDENING_NOTE="Server hardening stays off on this installation, as before (AETHERA_SERVER_HARDENING=false). To turn it on, run this installer again with --server-hardening (it refuses while a server's container has ENABLE_AUTOPAUSE), or set AETHERA_SERVER_HARDENING=true in .env and run: docker compose -f ${COMPOSE_FILE} up -d"
   warn "$HARDENING_NOTE"

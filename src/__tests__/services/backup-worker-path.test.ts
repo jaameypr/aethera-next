@@ -186,6 +186,26 @@ function logged(action: string): unknown[][] {
   return log.logAction.mock.calls.filter((call) => call[1] === action);
 }
 
+/**
+ * Waits until the project's log was given this action as often as expected.
+ * The runner writes a job's log entry after the job reads as ended (and after
+ * a restore gives its server free), with reads of its own first: a test that
+ * looks at once can be there before it.
+ */
+async function loggedAfterEnd(action: string, entries: number): Promise<unknown[][]> {
+  await vi.waitFor(() => expect(logged(action)).toHaveLength(entries), { timeout: 5_000 });
+  return logged(action);
+}
+
+/**
+ * Gives the runner time to write what it writes after a restore's end, so a
+ * test that finds nothing logged has not just looked too early. A restore
+ * has no later sign of its own (a create has its notification, see notified).
+ */
+async function restoreSettled(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 250));
+}
+
 /** A project's log that cannot be written for this action. */
 function logFails(action: string): void {
   log.logAction.mockImplementation(async (_project: string, what: string) => {
@@ -193,7 +213,11 @@ function logFails(action: string): void {
   });
 }
 
-/** Waits until what the panel does after a create job (saves, notification) has happened. */
+/**
+ * Waits until what the panel does after a create job (saves, notification)
+ * has happened: the last of it, after the job's log entry was written, so
+ * what is logged by then is all that is.
+ */
 async function notified() {
   await vi.waitFor(() => expect(discord.sendServerEventToDiscordModule).toHaveBeenCalled(), {
     timeout: 5_000,
@@ -314,7 +338,7 @@ describe("a backup created through the worker", () => {
       expect(saves.issueMinecraftSaveOn).toHaveBeenCalledWith(server.id);
       expect(await exists(started.path)).toBe(false);
       // The project's log says it failed, and why; never that it was made.
-      expect(logged("BACKUP_FAILED")).toEqual([
+      expect(await loggedAfterEnd("BACKUP_FAILED", 1)).toEqual([
         [
           "proj",
           "BACKUP_FAILED",
@@ -346,7 +370,7 @@ describe("a backup created through the worker", () => {
       expect((await jobEnded(started.jobId!)).status).toBe("error");
       await notified();
 
-      const [[, , , logged1]] = logged("BACKUP_FAILED") as [[string, string, string, { error: string }]];
+      const [[, , , logged1]] = (await loggedAfterEnd("BACKUP_FAILED", 1)) as [[string, string, string, { error: string }]];
       expect(logged1.error).toBe(tale.slice(0, 400));
     } finally {
       process.env.AETHERA_WORKER_SCRIPT = SCRIPT;
@@ -365,7 +389,7 @@ describe("a backup created through the worker", () => {
       expect((await jobEnded(started.jobId!)).status).toBe("error");
       await notified();
 
-      const [[, , , entry]] = logged("BACKUP_FAILED") as [[string, string, string, { error: string }]];
+      const [[, , , entry]] = (await loggedAfterEnd("BACKUP_FAILED", 1)) as [[string, string, string, { error: string }]];
       expect(entry.error).toBe("ENOSPC: no space left on device, write '<path>'");
     } finally {
       runJob.mockRestore();
@@ -417,7 +441,7 @@ describe("a backup created through the worker", () => {
     await jobEnded(started.jobId!);
     await notified();
 
-    expect(logged("BACKUP_CREATED")).toEqual([
+    expect(await loggedAfterEnd("BACKUP_CREATED", 1)).toEqual([
       ["proj", "BACKUP_CREATED", ACTOR, { backupId: String(started._id), serverId: server.id, components: ["world"] }],
     ]);
   });
@@ -429,7 +453,7 @@ describe("a backup created through the worker", () => {
     await jobEnded(started.jobId!);
     await notified();
 
-    expect(logged("BACKUP_CREATED")).toEqual([
+    expect(await loggedAfterEnd("BACKUP_CREATED", 1)).toEqual([
       [
         "proj",
         "BACKUP_CREATED",
@@ -458,7 +482,7 @@ describe("a backup created through the worker", () => {
     const job = await jobEnded(started.jobId!);
     await notified();
 
-    expect(logged("BACKUP_CREATED")).toHaveLength(1);
+    expect(await loggedAfterEnd("BACKUP_CREATED", 1)).toHaveLength(1);
     expect(job).toMatchObject({ status: "done", result: { backupId: String(started._id) } });
     expect((await AsyncJobModel.findById(started.jobId).lean())?.status).toBe("done");
     expect((await BackupModel.findById(started._id).lean())?.status).toBe("completed");
@@ -521,7 +545,7 @@ describe("a backup restored through the worker", () => {
     const job = await strategy.restoreBackupViaWorker(String(created._id), server.id, ["world"], RESTORER);
     expect((await restoreEnded(String(job._id), server.id)).status).toBe("done");
 
-    expect(logged("BACKUP_RESTORED")).toEqual([
+    expect(await loggedAfterEnd("BACKUP_RESTORED", 1)).toEqual([
       [
         "proj",
         "BACKUP_RESTORED",
@@ -539,6 +563,7 @@ describe("a backup restored through the worker", () => {
 
     const job = await strategy.restoreBackupViaWorker(String(created._id), server.id, ["world"], RESTORER);
     expect((await restoreEnded(String(job._id), server.id)).status).toBe("error");
+    await restoreSettled();
 
     expect(logged("BACKUP_RESTORED")).toEqual([]);
   });
@@ -553,7 +578,7 @@ describe("a backup restored through the worker", () => {
     const job = await strategy.restoreBackupViaWorker(String(created._id), server.id, ["world"], RESTORER);
     await restoreEnded(String(job._id), server.id);
 
-    expect(logged("BACKUP_RESTORED")).toHaveLength(1);
+    expect(await loggedAfterEnd("BACKUP_RESTORED", 1)).toHaveLength(1);
     expect(await AsyncJobModel.findById(job._id).lean()).toMatchObject({ status: "done", progress: 100, message: "Done" });
     expect(await server.content("world/level.dat")).toBe("level");
   });
@@ -582,6 +607,7 @@ describe("a backup restored through the worker", () => {
       expect(ended).toMatchObject({ status: "error", error: RESTORE_NO_ROOM_TEXT });
       expect(await server.content("world/level.dat")).toBe("mine");
       expect(await server.exists("world/region/r.0.0.mca")).toBe(false);
+      await restoreSettled();
       expect(logged("BACKUP_RESTORED")).toEqual([]);
     } finally {
       for (const [key, value] of [
@@ -713,6 +739,57 @@ describe("after the panel was restarted", () => {
     const other = await AsyncJobModel.findById(backup._id).lean();
     expect(other).toMatchObject({ status: "error", error: "Server restarted while job was in progress" });
     expect(other?.result).toBeUndefined();
+  });
+
+  it("resets every other job when the hand-overs of uploads cannot be reset", async () => {
+    const before = new Date(Date.now() - process.uptime() * 1000 - 1000);
+    const handOver = await AsyncJobModel.create({ type: "upload:finish", status: "running", payload: {} });
+    const restore = await AsyncJobModel.create({ type: "backup:restore", status: "running", payload: {} });
+    const { insertedId: waiting } = await AsyncJobModel.collection.insertOne({
+      type: "backup:create",
+      status: "pending",
+      progress: 0,
+      message: "",
+      payload: {},
+      createdAt: before,
+      updatedAt: before,
+    });
+    // The database refuses whatever is asked of the hand-overs.
+    const ofHandOvers = (filter: unknown) => (filter as { type?: unknown } | null)?.type === "upload:finish";
+    const refused = () => new Error("The database refused");
+    const find = AsyncJobModel.find.bind(AsyncJobModel);
+    const updateMany = AsyncJobModel.updateMany.bind(AsyncJobModel);
+    const finds = vi.spyOn(AsyncJobModel, "find").mockImplementation(((filter: unknown, ...rest: unknown[]) => {
+      if (ofHandOvers(filter)) throw refused();
+      return (find as (...args: unknown[]) => unknown)(filter, ...rest);
+    }) as never);
+    const updates = vi.spyOn(AsyncJobModel, "updateMany").mockImplementation(((filter: unknown, ...rest: unknown[]) => {
+      if (ofHandOvers(filter)) return Promise.reject(refused());
+      return (updateMany as (...args: unknown[]) => unknown)(filter, ...rest);
+    }) as never);
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    let errors = 0;
+    try {
+      await runner.resetStuckJobs();
+    } finally {
+      errors = logged.mock.calls.length;
+      finds.mockRestore();
+      updates.mockRestore();
+      logged.mockRestore();
+    }
+
+    expect(errors).toBeGreaterThan(0);
+    expect(await AsyncJobModel.findById(waiting).lean()).toMatchObject({
+      status: "error",
+      error: "The panel restarted before the job started. Nothing was done.",
+    });
+    expect(await AsyncJobModel.findById(restore._id).lean()).toMatchObject({
+      status: "error",
+      error: "Server restarted while job was in progress",
+    });
+    // Left running, the hand-over is ended as any running job is.
+    expect((await AsyncJobModel.findById(handOver._id).lean())?.status).toBe("error");
   });
 
   it("a backup the worker was making is failed, so the server can be backed up again", async () => {
