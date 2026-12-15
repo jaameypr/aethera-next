@@ -11,7 +11,10 @@ import { enroll } from "../runner/enroll";
 import { OrderHandler } from "../runner/order-handler";
 import { DEFAULT_STATE_DIR, loadKey, stateDir } from "../runner/state";
 import { RUNNER_VERSION } from "../runner/version";
+import { BACKUPS_DIR } from "./backups/store";
 import { CLOUDNET_CONFIG_PATH, loadCloudnetConfig, loadRestCredentials } from "./config";
+import { createDisk } from "./disk";
+import { runFilesHelper } from "./files/main";
 import { createCloudnetHandlers } from "./handlers";
 import { askHelper, type HelperCall } from "./helper-client";
 import { runHelper } from "./helper/main";
@@ -32,6 +35,7 @@ import { clearUpdate, fetchUpdate, releaseBase } from "./update";
  *   run                          keep the connection to the panel and carry out its CloudNet orders
  *   point <url>                  the panel's new address, to try at the next connection attempt
  *   helper <instance>            the root helper (systemd's `helper %i`): one request on stdin, one answer on stdout
+ *   files <instance>             the files helper (systemd's `files %i`), as CloudNet's user: the same, for a service's files
  *
  * It holds no Docker code and runs no program itself: ports and CloudNet's
  * restart go to the root helper, CloudNet's REST API is reached on
@@ -45,7 +49,7 @@ const UPDATE_FOLDER = "update";
 /** The same for the helper: at its fixed place. */
 export const UPDATE_DIR = path.join(DEFAULT_STATE_DIR, UPDATE_FOLDER);
 
-const USAGE = "Usage: aethera-runner enroll --panel <url> | run | point <url> | helper <instance> | version";
+const USAGE = "Usage: aethera-runner enroll --panel <url> | run | point <url> | helper <instance> | files <instance> | version";
 
 /**
  * The runner's own commands never run as root: what root wrote to the state
@@ -96,6 +100,22 @@ export function helperOptions(instance: string | undefined, io: { input: Readabl
 }
 
 /**
+ * The files helper's options for one connection: the peer is checked as the
+ * root helper's is, and CloudNet's folder is the one root's config names.
+ */
+export function filesHelperOptions(
+  instance: string | undefined,
+  io: { input: Readable; output: Writable },
+): Parameters<typeof runFilesHelper>[0] {
+  return {
+    ...io,
+    admit: () => peerProblem(instance, DEFAULT_STATE_DIR),
+    root: async () => (await loadCloudnetConfig(CLOUDNET_CONFIG_PATH)).cloudnetDir,
+    log: (line) => console.error(`[aethera-files] ${line}`),
+  };
+}
+
+/**
  * Ends the helper after HELPER_RUNTIME_MAX_MS, as its unit's RuntimeMaxSec
  * would, unless its request is an update: the unit's limit is an update's
  * (300 s), while the port book's lock and the runner's queue count on every
@@ -136,6 +156,8 @@ export async function runCloudnet(options: {
   configPath?: string;
   /** For tests: the root helper. */
   helper?: (r: HelperRequest, o: { totalMs: number }) => Promise<HelperCall>;
+  /** For tests: where the backups of static services are kept. */
+  backupsDir?: string;
 }): Promise<void> {
   const dir = options.stateDir;
   await runChannel({
@@ -153,8 +175,18 @@ export async function runCloudnet(options: {
       // A download a stop cut short, or that the helper took for this runner.
       await clearUpdate(updateDir).catch(() => {});
       const relay = new RestRelay({ baseUrl: config.restUrl, credentials: () => loadRestCredentials(dir) });
+      const disk = await createDisk({
+        config,
+        backupsDir: options.backupsDir ?? BACKUPS_DIR,
+        credentials: () => loadRestCredentials(dir),
+        client: setup.client,
+        signal: setup.signal,
+        log: setup.log,
+      });
       const handlers = createCloudnetHandlers({
         config,
+        disk: disk.handlers,
+        diskBusy: disk.busy,
         relay,
         helper: options.helper ?? ((r, o) => askHelper(r, o)),
         store: setup.store,
@@ -231,6 +263,12 @@ export async function main(args: string[]): Promise<number> {
     } finally {
       limit.end();
     }
+    return 0;
+  }
+  if (command === "files" && rest.length <= 1) {
+    // As CloudNet's user, for one connection to the files socket (stdin and stdout).
+    if (process.getuid?.() === 0) throw new Error("The files helper does not run as root: its unit runs it as CloudNet's user");
+    await runFilesHelper(filesHelperOptions(rest[0], { input: process.stdin, output: process.stdout }));
     return 0;
   }
   console.error(USAGE);

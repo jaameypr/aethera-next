@@ -47,8 +47,8 @@ describe("the CloudNet runner's bundle", () => {
   it("has no npm package", () => expect(inputs().filter((p) => p.includes("node_modules/"))).toEqual([]));
 
   it("has no servers code", () => {
-    const banned = [/src\/host\/local\/(?!write-whole\.ts$)/, /src\/host\/routing\//, /src\/host\/worker\//,
-      /src\/host\/guard\.ts$/, /src\/host\/runner\/(handlers|runner|autonomy|events|streams|transfer|jobs|self-update)\.ts$/];
+    const banned = [/src\/host\/local\/(?!(write-whole|contained-file)\.ts$)/, /src\/host\/routing\//, /src\/host\/worker\//,
+      /src\/host\/guard\.ts$/, /src\/host\/runner\/(handlers|runner|autonomy|events|streams|jobs|self-update)\.ts$/];
     expect(inputs().filter((p) => banned.some((b) => b.test(p)))).toEqual([]);
   });
 

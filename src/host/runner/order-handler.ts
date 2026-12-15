@@ -72,6 +72,9 @@ const READS = new Set<OrderType>([
   "firewall.status",
   "cloudnet.hostMetrics",
   "cloudnet.ports",
+  "cloudnet.files.list",
+  "cloudnet.files.read",
+  "cloudnet.backups.list",
 ]);
 
 type Kept = { answer: Answer; bytes: number } | { gone: true; bytes: 0 };

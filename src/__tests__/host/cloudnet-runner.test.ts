@@ -26,6 +26,7 @@ import { helperOptions, main, runCloudnet, SESSION_OK_FILE } from "@/host/cloudn
 import { runHelper } from "@/host/cloudnet/helper/main";
 import { DEFAULT_STATE_DIR } from "@/host/runner/state";
 import { PassThrough } from "node:stream";
+import { noDisk } from "./cloudnet-files-stand";
 import { answerError } from "@/host/runner/answer-error";
 import { readPoint } from "@/host/runner/address";
 import { saveState, StateStore, storeKey, type RunnerState } from "@/host/runner/state";
@@ -132,6 +133,8 @@ async function handlers(options: { helper?: Helper; call?: (c: RestCall) => Prom
     store: await store(),
     update: async (_pin, install) => install(),
     lastUpdate: async () => null,
+    disk: noDisk(),
+    diskBusy: () => false,
     log: options.log ?? (() => {}),
   });
   return { h, call };

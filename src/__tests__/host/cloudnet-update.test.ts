@@ -23,6 +23,7 @@ import {
 } from "@/host/cloudnet/helper/request";
 import type { LastUpdate } from "@/host/cloudnet/helper/update";
 import { DOWNLOAD_MAX_MS, fetchUpdate, releaseBase } from "@/host/cloudnet/update";
+import { noDisk } from "./cloudnet-files-stand";
 import { answerError } from "@/host/runner/answer-error";
 import { StateStore, type RunnerState } from "@/host/runner/state";
 import { RUNNER_VERSION } from "@/host/runner/version";
@@ -229,6 +230,7 @@ function handlers(
     answer?: HelperAnswer;
     fetchUpdate?: (pin: typeof PIN, install: () => Promise<void>) => Promise<void>;
     lastUpdate?: () => Promise<LastUpdate | null>;
+    diskBusy?: () => boolean;
   } = {},
 ) {
   const asked: { r: HelperRequest; totalMs: number }[] = [];
@@ -246,6 +248,8 @@ function handlers(
     store: new StateStore(dir, {} as RunnerState),
     update: o.fetchUpdate ?? ((_pin, install) => install()),
     lastUpdate: o.lastUpdate ?? (async () => null),
+    disk: noDisk(),
+    diskBusy: o.diskBusy ?? (() => false),
   });
   return { h, asked };
 }
@@ -258,6 +262,15 @@ describe("the order cloudnet.update", () => {
     const parse = ORDER_RESULTS["cloudnet.update"];
     expect(parse({ state: "updating" })).toEqual({ state: "updating" });
     for (const bad of [{ state: "current" }, {}, { state: "updating", x: 1 }, null]) expect(() => parse(bad)).toThrow();
+  });
+
+  it("waits for another time while a backup is made or restored, which it would cut short", async () => {
+    let busy = true;
+    const { h, asked } = handlers({ diskBusy: () => busy });
+    await expect(h["cloudnet.update"](PIN)).rejects.toMatchObject({ code: "UPDATE_REFUSED", message: expect.stringMatching(/backup/) });
+    expect(asked).toEqual([]);
+    busy = false;
+    expect(await h["cloudnet.update"](PIN)).toEqual({ state: "updating" });
   });
 
   it("names a version and both SHA-256s, and nothing else", async () => {

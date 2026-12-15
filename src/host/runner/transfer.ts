@@ -133,12 +133,15 @@ export class RunnerTransfers {
   private readonly timing: TransferTiming;
   /** The runner's own: once it stops, every transfer does. */
   private readonly stop: AbortSignal | undefined;
+  private readonly max: number;
 
   constructor(
     private readonly client: PanelClient,
-    options: Partial<TransferTiming> & { signal?: AbortSignal } = {},
+    /** `max`: fewer transfers at once than RUNNER_TRANSFERS_MAX, for a runner that may hold less in memory. */
+    options: Partial<TransferTiming> & { signal?: AbortSignal; max?: number } = {},
   ) {
-    const { signal, ...timing } = options;
+    const { signal, max, ...timing } = options;
+    this.max = max ?? RUNNER_TRANSFERS_MAX;
     this.timing = { ...TIMING, ...timing };
     this.stop = signal;
   }
@@ -291,7 +294,7 @@ export class RunnerTransfers {
 
   private take(id: string): () => void {
     if (!TRANSFER_ID.test(id)) throw new HostError("REFUSED", "Not a transfer");
-    if (this.open >= RUNNER_TRANSFERS_MAX) {
+    if (this.open >= this.max) {
       throw new HostError("REFUSED", "The node has too many transfers at once; try again shortly");
     }
     this.open++;

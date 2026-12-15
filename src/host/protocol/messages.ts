@@ -45,6 +45,15 @@ import {
   parseRestartAnswer,
   parseUpdatingAnswer,
 } from "./cloudnet";
+import {
+  CLOUDNET_FILES_ORDERS,
+  parseBackupList,
+  parseBackupMade,
+  parseBackupRestored,
+  parseFolderList,
+  parseTextRead,
+  parseTextWritten,
+} from "./cloudnet-files";
 import type { BackupProgress, ContainerMetrics, HostCapacity, HostContainerEvent, LogLine } from "../types";
 
 export { ProtocolError };
@@ -216,6 +225,9 @@ export const SHARED_ORDERS = ["node.version", "node.capacity", "node.uptime", "n
  *   cloudnet.closePort    a PortSpec → PortList
  *   cloudnet.update       a release's version and SHA-256s (release.ts,
  *                         parseReleasePin) → { state: "updating" }
+ *   cloudnet.files.*      the files of a static service, and
+ *   cloudnet.backups.*    its backups on the node (protocol/cloudnet-files.ts);
+ *                         a runner from before them answers UNKNOWN_ORDER
  */
 export const CLOUDNET_ORDERS = [
   "cloudnet.rest",
@@ -225,6 +237,7 @@ export const CLOUDNET_ORDERS = [
   "cloudnet.openPort",
   "cloudnet.closePort",
   "cloudnet.update",
+  ...CLOUDNET_FILES_ORDERS,
 ] as const;
 export type CloudnetOrderType = (typeof CLOUDNET_ORDERS)[number];
 
@@ -405,6 +418,10 @@ export const LARGE_ANSWERS: Partial<Record<OrderType, number>> = {
   "routing.restartRouter": ROUTING_ANSWER_MAX_BYTES,
   // A body of up to RELAY_BODY_MAX bytes, as JSON text: escaping makes it up to six times as long.
   "cloudnet.rest": ANSWER_MAX_BYTES,
+  // 5000 names of up to 255 characters each, all of them escaped.
+  "cloudnet.files.list": 4 * 1024 * 1024,
+  "cloudnet.files.read": ANSWER_MAX_BYTES,
+  "cloudnet.backups.list": 1024 * 1024,
 };
 
 export function answerMaxBytes(type: OrderType): number {
@@ -506,6 +523,26 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
     //   (HELPER_UPDATE_ASK_MAX_MS);
     case "cloudnet.update":
       return 10 * MINUTE;
+    // - the files of a service: the files helper ends each within 60 s, and a
+    //   remove, which goes file by file, within 10 min (cloudnet/files/client.ts);
+    case "cloudnet.files.list":
+    case "cloudnet.files.read":
+    case "cloudnet.files.write":
+    case "cloudnet.files.mkdir":
+    case "cloudnet.files.rename":
+      return 90_000;
+    case "cloudnet.files.remove":
+      return 11 * MINUTE;
+    case "cloudnet.files.upload":
+    case "cloudnet.files.download":
+    case "cloudnet.backups.download":
+      return TRANSFER_ORDER_TIMEOUT_MS;
+    case "cloudnet.backups.create":
+    case "cloudnet.backups.restore":
+      return BACKUP_JOB_ORDER_TIMEOUT_MS;
+    case "cloudnet.backups.list":
+    case "cloudnet.backups.remove":
+      return 2 * MINUTE;
     // - cloudnet.hostMetrics reads the disk within 10 s
     //   (cloudnet/metrics.ts HOST_METRICS_MAX_MS): the default 30 s below.
     default:
@@ -985,6 +1022,19 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "cloudnet.openPort": parsePortList,
   "cloudnet.closePort": parsePortList,
   "cloudnet.update": parseUpdatingAnswer,
+  "cloudnet.files.list": parseFolderList,
+  "cloudnet.files.read": parseTextRead,
+  "cloudnet.files.write": parseTextWritten,
+  "cloudnet.files.mkdir": nothing,
+  "cloudnet.files.rename": nothing,
+  "cloudnet.files.remove": nothing,
+  "cloudnet.files.upload": nothing,
+  "cloudnet.files.download": nothing,
+  "cloudnet.backups.create": parseBackupMade,
+  "cloudnet.backups.list": parseBackupList,
+  "cloudnet.backups.restore": parseBackupRestored,
+  "cloudnet.backups.remove": nothing,
+  "cloudnet.backups.download": nothing,
   "transfer.markServer": nothing,
   "transfer.unmarkServer": nothing,
   "transfer.listServer": parseFolderListing,
