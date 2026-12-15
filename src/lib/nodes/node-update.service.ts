@@ -269,7 +269,7 @@ export async function startAllRunnerUpdates(
   const skipped: { nodeId: string; reason: string }[] = [];
   for (const node of nodes) {
     const support = recordedSupport(node);
-    if (support === "current" || support === null) continue;
+    if (support === "current" || support === "newer" || support === null) continue;
     const nodeId = node._id.toString();
     try {
       await startRunnerUpdate(nodeId, actorId);

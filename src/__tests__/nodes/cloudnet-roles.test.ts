@@ -282,6 +282,18 @@ describe("the runner's support and its update", () => {
     expect(support.runnerSupport({ version: "1.2.0", protocol: PROTOCOL }, panel)).toBe("too-old");
   });
 
+  it("is newer, and goes on being served, when the runner's version is above the panel's and the panel knows its protocol", () => {
+    const panel = { version: "1.4.0", image: IMAGE };
+    for (const version of ["1.4.1", "1.5.0-rc.1", "2.0.0"]) {
+      expect(support.runnerSupport({ version, protocol: PROTOCOL, role: "cloudnet" }, panel), version).toBe("newer");
+    }
+    expect(support.isServed("newer")).toBe(true);
+    expect(support.runnerSupport({ version: "1.4.0-rc.1", protocol: PROTOCOL, role: "cloudnet" }, panel)).toBe("update");
+    // Not to be told: a panel build that does not know its version, a runner without a readable one.
+    expect(support.runnerSupport({ version: "1.4.0", protocol: PROTOCOL, role: "cloudnet" }, { version: "0.0.0", image: null })).toBe("update");
+    expect(support.runnerSupport({ version: null, protocol: PROTOCOL, role: "cloudnet" }, panel)).toBe("update");
+  });
+
   it("reads the role from the record: a CloudNet node updates itself, and one from before roles does", async () => {
     const cn = await node("cloudnet");
     const legacy = await node("legacy");

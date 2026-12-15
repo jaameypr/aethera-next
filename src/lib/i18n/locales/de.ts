@@ -444,6 +444,7 @@ export const de = {
           "Der Runner auf diesem Node ist zu alt für dieses Panel. Seine Server laufen weiter, aber das Panel tut auf diesem Node nichts, bis sein Runner aktualisiert ist.",
         tooNewHint:
           "Der Runner auf diesem Node ist neuer als dieses Panel. Aktualisiere zuerst das Panel; die Server auf diesem Node laufen so lange weiter.",
+        newerHint: "Der Runner auf diesem Node ist neuer als dieses Panel. Der Node arbeitet weiter; sein nächstes Update kommt mit einem neueren Panel.",
         banner: "Runner auf {count} Nodes brauchen ein Update. Ihre Server laufen weiter, während sie aktualisiert werden.",
         bannerNewer: "Ein Runner ist neuer als dieses Panel: aktualisiere zuerst das Panel.",
         started: "Das Update von Node {name} wurde gestartet",

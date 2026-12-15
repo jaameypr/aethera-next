@@ -469,6 +469,18 @@ describe("a CloudNet node in the list", () => {
     await waitFor(() => expect(calls).toContain("POST /api/nodes/update"));
   });
 
+  it("says that its runner is newer than the panel, and offers no update, which would be refused", () => {
+    render(<NodesPanel initialLocal={LOCAL} initialNodes={[{ ...CN_NODE, online: true, runnerSupport: "newer" as const }]} setup={{ ready: true }} />);
+    const row = screen.getAllByTestId("node-row")[1];
+    expect(within(row).getByText("Newer than this panel")).toBeTruthy();
+    expect(within(row).getByText(/The node keeps working/)).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: "Update lobby" })).toBeNull();
+    // It gets work as before: nothing is wrong, and nothing waits.
+    expect(screen.queryByTestId("runner-banner")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Update all runners" })).toBeNull();
+    expect((within(row).getByRole("button", { name: "Restart CloudNet lobby" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
   it("shows its role, its CloudNet version and network, Ports… and the restart, and none of a servers node's actions", () => {
     render(
       <NodesPanel
