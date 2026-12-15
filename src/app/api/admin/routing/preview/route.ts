@@ -1,5 +1,6 @@
 import { withPermission } from "@/lib/auth/guards";
 import { badRequest, errorResponse } from "@/lib/api/errors";
+import { requestedId } from "@/lib/api/object-id";
 import { previewPlayersDomain } from "@/lib/routing/routing.service";
 
 export const dynamic = "force-dynamic";
@@ -17,7 +18,7 @@ export const POST = withPermission("nodes.manage", async (req) => {
       throw badRequest("Not a change");
     }
     if (typeof body.host !== "string" || body.host.length > 64) throw badRequest("Not a host");
-    return Response.json(await previewPlayersDomain(body.host, body.playersDomain), {
+    return Response.json(await previewPlayersDomain(requestedId(body.host), body.playersDomain), {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (error) {

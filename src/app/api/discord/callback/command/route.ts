@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { getServer, sendConsoleCommand } from "@/lib/services/server.service";
 import { verifyDiscordModuleApiKey } from "@/lib/services/discord-module.service";
 import { badRequest } from "@/lib/api/errors";
+import { requestedId } from "@/lib/api/object-id";
 import { maintenanceResponse } from "@/lib/services/maintenance";
 
 export const dynamic = "force-dynamic";
@@ -40,7 +41,8 @@ export async function POST(req: NextRequest) {
     return Response.json({ error: "Invalid JSON body" }, { status: 400 });
   }
 
-  const { serverId, command } = body;
+  const { command } = body;
+  const serverId = requestedId(body.serverId);
 
   if (!serverId || !command) {
     return Response.json({ error: "serverId and command are required" }, { status: 400 });

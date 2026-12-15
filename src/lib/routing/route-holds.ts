@@ -5,6 +5,7 @@ import { connectDB } from "@/lib/db/connection";
 import { RouteHoldModel } from "@/lib/db/models/route-hold";
 import { NodeModel } from "@/lib/db/models/node";
 import { ProjectLogModel } from "@/lib/db/models/project-log";
+import { canonicalObjectId } from "@/lib/db/object-id";
 import { NODES_LOG_KEY } from "@/lib/constants/nodes";
 import { HttpError } from "@/lib/api/errors";
 import { LOCAL_HOST_ID } from "@/lib/hosts";
@@ -64,7 +65,6 @@ export async function listRouteHolds(): Promise<RouteHoldView[]> {
   }));
 }
 
-const HOST = /^(?:local|[0-9a-f]{24})$/;
 const NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /** `{ host, name }` of a hold, or 400 ROUTE_HOLD_INVALID. */
@@ -73,8 +73,9 @@ function parseHoldRef(value: unknown): { host: string; name: string } {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw invalid();
   const { host, name, ...rest } = value as Record<string, unknown>;
   if (Object.keys(rest).length) throw invalid();
-  if (typeof host !== "string" || !HOST.test(host) || typeof name !== "string" || !NAME.test(name)) throw invalid();
-  return { host, name };
+  const hostId = host === LOCAL_HOST_ID ? LOCAL_HOST_ID : canonicalObjectId(host);
+  if (!hostId || typeof name !== "string" || !NAME.test(name)) throw invalid();
+  return { host: hostId, name };
 }
 
 /**

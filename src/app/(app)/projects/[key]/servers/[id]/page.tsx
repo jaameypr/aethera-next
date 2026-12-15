@@ -19,13 +19,14 @@ import { hostRouting, playersDomainOf } from "@/lib/routing/routes-sync";
 import { serverAddress } from "@/lib/routing/address";
 import { routerIsDown } from "@/lib/services/server.service";
 import { LOCAL_HOST_ID } from "@/lib/hosts";
+import { canonicalParams } from "@/lib/api/object-id";
 
 interface Props {
   params: Promise<{ key: string; id: string }>;
 }
 
 export default async function ServerDetailPage({ params }: Props) {
-  const { key, id } = await params;
+  const { key, id } = canonicalParams(await params);
   const session = await requireSession();
 
   if (!mongoose.isValidObjectId(id)) return notFound();

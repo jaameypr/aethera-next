@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { errorResponse, badRequest } from "@/lib/api/errors";
+import { requestedId } from "@/lib/api/object-id";
 import { completeAsyncBackup } from "@/lib/services/backup-strategy.service";
 
 /**
@@ -26,7 +27,7 @@ export async function POST(req: NextRequest) {
 
     const backup = await completeAsyncBackup(
       {
-        backupId: String(body.backupId),
+        backupId: requestedId(String(body.backupId)),
         jobId: String(body.jobId),
         status: body.status,
         filename: typeof body.filename === "string" ? body.filename : undefined,

@@ -4,6 +4,7 @@ import { getServer } from "@/lib/services/server.service";
 import { hostFor } from "@/lib/hosts";
 import { canAccessServer } from "@/lib/services/server-access";
 import { errorResponse } from "@/lib/api/errors";
+import { canonicalParams } from "@/lib/api/object-id";
 
 export const dynamic = "force-dynamic";
 
@@ -24,7 +25,7 @@ export async function GET(
     return Response.json({ error: "Unauthorized" }, { status: 401 });
   }
 
-  const params = await segmentData.params;
+  const params = canonicalParams(await segmentData.params);
   const serverId = params.id;
 
   const server = await getServer(serverId);

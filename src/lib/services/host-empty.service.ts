@@ -14,6 +14,7 @@ import {
 import { NodeModel, type INode } from "@/lib/db/models/node";
 import { ServerModel, type IServer } from "@/lib/db/models/server";
 import { ServerMoveModel, type IServerMove } from "@/lib/db/models/server-move";
+import { canonicalObjectId } from "@/lib/db/object-id";
 import { NODES_LOG_KEY } from "@/lib/constants/nodes";
 import { HttpError, RouteNameHeldError, RouteQuotaError, badRequest, publicErrorMessage } from "@/lib/api/errors";
 import { isHostError } from "@/host/errors";
@@ -115,15 +116,9 @@ async function hostName(id: string): Promise<string> {
 /** "local" or the id of a servers node that is not revoked (a CloudNet node has no servers). */
 async function knownHost(value: unknown, what: string): Promise<string> {
   if (value === LOCAL_HOST_ID) return LOCAL_HOST_ID;
-  if (
-    typeof value !== "string" ||
-    !/^[a-f0-9]{24}$/.test(value) ||
-    (await isRemovedNode(value)) ||
-    !(await isServersNode(value))
-  ) {
-    throw badRequest(`${what} is not a host`);
-  }
-  return value;
+  const id = canonicalObjectId(value);
+  if (!id || (await isRemovedNode(id)) || !(await isServersNode(id))) throw badRequest(`${what} is not a host`);
+  return id;
 }
 
 const RUNNING = ["running", "stopping", "confirming"] as const;
