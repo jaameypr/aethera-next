@@ -21,7 +21,7 @@ import { parseCloudnetConfig } from "@/host/cloudnet/config";
 import { MANIFEST_NAME, SIGNATURE_NAME, cloudnetAsset, manifestText } from "@/host/protocol/release";
 import { ADOPTIUM_FINGERPRINT, ADOPTIUM_KEY, CLOUDNET_FILES } from "@/lib/nodes/cloudnet-pins";
 import { installScript, type CloudnetInstall } from "@/lib/nodes/install-script";
-import { CLOUDNET_FUNCTIONS, cloudnetFunctions } from "@/lib/nodes/install-cloudnet";
+import { CLOUDNET_FUNCTIONS, CLOUDNET_STOP_SECONDS, SERVICE_STOP_SECONDS, cloudnetFunctions } from "@/lib/nodes/install-cloudnet";
 
 // The install script's CloudNet part (--role cloudnet), run by `sh` with its
 // system paths under a temp folder and the tools it asks on PATH as stubs:
@@ -108,12 +108,13 @@ WorkingDirectory=/opt/cloudnet
 RuntimeDirectory=cloudnet
 RuntimeDirectoryMode=0700
 Environment=CLOUDNET_CONFIG_LISTENERS=127.0.0.1%%1410 CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1 CLOUDNET_CONFIG_IPWHITELIST=127.0.0.1 CLOUDNET_CONFIG_JVMCOMMAND=${java}
+Environment=CLOUDNET_CONFIG_IPALIASES=public;0.0.0.0 CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS=60
 ExecStartPre=/usr/bin/mkfifo -m 0600 /run/cloudnet/console
 ExecStart=/bin/sh -c 'exec 3<>/run/cloudnet/console; exec "$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' ${java}
 Restart=on-failure
 RestartSec=10
 SuccessExitStatus=143
-TimeoutStopSec=90
+TimeoutStopSec=900
 LimitNOFILE=65535
 NoNewPrivileges=yes
 ProtectSystem=strict
@@ -634,6 +635,26 @@ describe("the CloudNet part's values", () => {
         .join("\n"),
     );
     expect(rest).not.toMatch(/(^|[\s"'=(-])\/[a-z]/m);
+  });
+
+  it("gives CloudNet one name for the address a proxy is reached at, and keeps the node and all else on 127.0.0.1", () => {
+    // One value, in one place: a node on the panel's machine gets another.
+    expect(CLOUDNET_FUNCTIONS.split("0.0.0.0")).toHaveLength(2);
+    expect(CLOUDNET_FUNCTIONS).toContain("\nCN_PUBLIC_ADDRESS=0.0.0.0\n");
+    const set = [...CLOUDNET_FUNCTIONS.matchAll(/^Environment=(CLOUDNET_CONFIG_.*)$/gm)].flatMap((line) => line[1].split(" "));
+    expect(set).toContain("CLOUDNET_CONFIG_IPALIASES=public;$CN_PUBLIC_ADDRESS");
+    expect(set).toContain("CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1");
+    expect(set.filter((one) => /PUBLIC_ADDRESS|0\.0\.0\.0/.test(one))).toHaveLength(1);
+  });
+
+  it("gives a service the time to save its world, CloudNet the time for all of them, and a reboot its end", () => {
+    expect(SERVICE_STOP_SECONDS).toBeGreaterThanOrEqual(60);
+    expect(CLOUDNET_FUNCTIONS).toContain(`CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS=${SERVICE_STOP_SECONDS}\n`);
+    // CloudNet waits for one service after the other.
+    expect(CLOUDNET_STOP_SECONDS).toBeGreaterThanOrEqual(10 * SERVICE_STOP_SECONDS);
+    // reboot.target's JobTimeoutSec.
+    expect(CLOUDNET_STOP_SECONDS).toBeLessThan(30 * 60);
+    expect(CLOUDNET_FUNCTIONS).toContain(`\nTimeoutStopSec=${CLOUDNET_STOP_SECONDS}\n`);
   });
 });
 
