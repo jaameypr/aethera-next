@@ -28,6 +28,12 @@ export const CLUSTER_PEERS_MAX = CLUSTER_NODES_MAX - 1;
 export const CLUSTER_HOST_MAX = 254;
 /** Networks a machine says it is in or routes to, at most. */
 export const USED_RANGES_MAX = 128;
+/**
+ * The TCP ports a service may listen on and be reached at from the network's
+ * other nodes. CloudNet's own start port for servers is the first, and it
+ * counts upwards. A node's root-owned config can name others.
+ */
+export const SERVICE_PORTS: readonly [number, number] = [44955, 65535];
 /** A range a machine uses that is at least this small is never covered by a cluster's. */
 const USED_PREFIX_MIN = 16;
 
@@ -96,7 +102,9 @@ export function inRange(address: string, range: string): boolean {
  * Whether the range `range` would cover what a machine uses already (`used`:
  * the networks it is in or has a route to). A network larger than a /16
  * around it (a provider's 10.0.0.0/8) does not count: the cluster's /24 is
- * the closer route and takes 254 addresses of it, no more.
+ * the closer route and takes 254 addresses of it, no more. So `used` also
+ * names, as /32, each address in there the machine is known to talk to: one
+ * of them in the range, and it is taken.
  */
 export function rangeTaken(range: string, used: readonly string[]): boolean {
   const s = span(range);

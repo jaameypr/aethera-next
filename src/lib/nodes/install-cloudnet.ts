@@ -1,4 +1,5 @@
 import { CLOUDNET_NODE_PORT, CLOUDNET_REST_PORT, PORT_MIN, PROXY_PORT_DEFAULT, WIREGUARD_PORT } from "@/host/protocol/cloudnet";
+import { SERVICE_PORTS } from "@/host/protocol/cluster";
 import { isVersion } from "@/host/protocol/messages";
 import { MANIFEST_NAME, SIGNATURE_NAME } from "@/host/protocol/release";
 import {
@@ -910,7 +911,7 @@ AETHERA_UNIT
   # it has had a session with the panel.
   cn_step=9
   cn_ssh_json=$(printf '%s' "$SSH_PORTS" | tr ' ' ',')
-  (umask 077 && printf '{"cloudnetDir":"%s","restUrl":"http://127.0.0.1:%s","cloudnetVersion":"%s","proxyPort":%s,"sshPorts":[%s],"nodePort":%s,"restPort":%s,"wireguardPort":%s,"eulaAcceptedAt":"%s"}\\n' \\
+  (umask 077 && printf '{"cloudnetDir":"%s","restUrl":"http://127.0.0.1:%s","cloudnetVersion":"%s","proxyPort":%s,"sshPorts":[%s],"nodePort":%s,"restPort":%s,"wireguardPort":%s,"servicePorts":[${SERVICE_PORTS.join(",")}],"eulaAcceptedAt":"%s"}\\n' \\
     "$CN_DIR" "$CN_REST_PORT" "$CLOUDNET_VERSION" "$PROXY_PORT" "$cn_ssh_json" "$CN_NODE_PORT" "$CN_REST_PORT" "$CN_WIREGUARD_PORT" "$CN_EULA_AT" > "$CN_TMP/cloudnet.json") ||
     fail "$CN_FAILED"
   install -m 0644 -o root -g root "$CN_TMP/cloudnet.json" "$CN_ETC/cloudnet.json" || fail "$CN_FAILED"

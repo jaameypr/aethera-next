@@ -3,10 +3,14 @@ import { mkdir, unlink } from "node:fs/promises";
 import path from "node:path";
 import { HostError } from "../../errors";
 import { writeWhole } from "../../local/write-whole";
-import { object, ProtocolError } from "../../protocol/check";
+import { list, object, ProtocolError, whole } from "../../protocol/check";
 import {
+  CLUSTER_BLOCK,
   parseWireguardSpec,
   rangeTaken,
+  rangeTouches,
+  SERVICE_PORTS,
+  USED_RANGES_MAX,
   WIREGUARD_KEY,
   type ClusterConfigSpec,
   type ClusterStatus,
@@ -16,7 +20,7 @@ import { CLUSTER_FILE, CLUSTER_FOLDER, readClusterFile, type ClusterFile } from 
 import { readSmall, type CloudnetConfig } from "../config";
 import { takeLock } from "./lock";
 import { HELPER_RUNTIME_MAX_MS } from "./request";
-import type { PeerRule, WireguardSystem } from "./wireguard-system";
+import { RULE_PORTS_MAX, type PeerRule, type WireguardSystem } from "./wireguard-system";
 
 /**
  * A cluster's part of the root helper (#63): the node's WireGuard key, its
@@ -32,13 +36,16 @@ import type { PeerRule, WireguardSystem } from "./wireguard-system";
  * What someone who has taken over the runner or the panel gets from it.
  * Neither is trusted: each field is checked here again, and none is free
  * text. At most 15 peers, each with one address of one /24 inside
- * 10.64.0.0/10, a /24 this machine does not use otherwise. So such a person
- * can let a machine of theirs talk to this node inside that net, where
- * CloudNet's listener is, and open UDP 51820 to addresses they choose, on
- * which WireGuard answers nobody without a key it knows. They can stop
- * CloudNet, as they could before. They cannot have the private key, route
- * any other address (the internet, another network's range, this machine's
- * own nets) into the tunnel, name a program, or open another port. That
+ * 10.64.0.0/10, a /24 that holds nothing this machine is known to use (its
+ * own addresses, small nets, gateways, name servers and neighbours). So such
+ * a person can let a machine of theirs reach, over TCP, CloudNet's node port
+ * and the ports of its services at this node's address in that net, and
+ * nothing else there: not SSH, not REST (peerPorts, from root's config).
+ * They can open UDP 51820 to addresses they choose, on which WireGuard
+ * answers nobody without a key it knows. They can stop CloudNet, as they
+ * could before. They cannot have the private key, route any other address
+ * (the internet, another network's range, this machine's own nets) into the
+ * tunnel, name a program, or open another port. That
  * person ran CloudNet already: the relay is CloudNet admin
  * (protocol/cloudnet.ts).
  *
@@ -59,11 +66,23 @@ const STATE_MAX_BYTES = 32 * 1024;
 /** Often enough for a NAT between two nodes to keep its way open. */
 const KEEPALIVE_SECONDS = 25;
 
-interface State {
-  current: WireguardSpec | null;
-  /** Wanted by a change that has not ended; `undefined` when there is none. */
-  next?: WireguardSpec | null;
+/** Peers, with the ports their rules were made with: the config may say others by the next change. */
+interface Placed {
+  spec: WireguardSpec;
+  /** WireGuard's own. */
+  port: number;
+  /** What a peer may reach here, one entry for each rule (peerPorts). */
+  open: string[];
 }
+
+interface State {
+  current: Placed | null;
+  /** Wanted by a change that has not ended; `undefined` when there is none. */
+  next?: Placed | null;
+}
+
+/** The ports of root's config that a cluster's rules are made of. */
+export type ClusterPorts = Pick<CloudnetConfig, "wireguardPort" | "nodePort" | "restPort" | "sshPorts" | "servicePorts">;
 
 export interface ClusterDeps {
   /** The helper's state folder. */
@@ -79,14 +98,47 @@ const refused = (message: string) => new HostError("REFUSED", message);
 
 const said = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-/** The rules the peers of `spec` need: each one's endpoint on WireGuard's port, and its address inside. */
-export function rulesOf(spec: WireguardSpec | null, port: number): PeerRule[] {
-  if (!spec) return [];
+/**
+ * The TCP ports a peer may reach at this node's address, as ufw takes them,
+ * one entry for each rule: CloudNet's node port, and those its services
+ * listen on, without any of SSH's, CloudNet's REST port and WireGuard's own,
+ * also where they lie between them.
+ */
+export function peerPorts(c: ClusterPorts): string[] {
+  const [first, last] = c.servicePorts ?? SERVICE_PORTS;
+  const apart = [...new Set([...c.sshPorts, c.restPort, c.wireguardPort, c.nodePort])].sort((a, b) => a - b);
+  const parts = [String(c.nodePort)];
+  let from = first;
+  for (const port of [...apart, last + 1]) {
+    if (port < from || port > last + 1) continue;
+    if (port - 1 >= from) parts.push(port - 1 === from ? String(from) : `${from}:${port - 1}`);
+    from = port + 1;
+  }
+  const rules: string[][] = [[]];
+  let count = 0;
+  for (const part of parts) {
+    const takes = part.includes(":") ? 2 : 1;
+    if (count + takes > RULE_PORTS_MAX) {
+      rules.push([]);
+      count = 0;
+    }
+    rules[rules.length - 1].push(part);
+    count += takes;
+  }
+  return rules.map((rule) => rule.join(","));
+}
+
+/** The rules the peers need: each one's endpoint on WireGuard's port, and its address inside for the ports a peer may reach. */
+export function rulesOf(placed: Placed | null): PeerRule[] {
+  if (!placed) return [];
+  const { spec, port, open } = placed;
   // Two nodes behind one address share its endpoint rule.
   const hosts = [...new Set(spec.peers.map((p) => p.host))];
   return [
     ...hosts.map((host): PeerRule => ({ kind: "endpoint", host, port })),
-    ...spec.peers.map((p): PeerRule => ({ kind: "peer", address: p.address, own: spec.address })),
+    ...spec.peers.flatMap((p) =>
+      open.map((ports): PeerRule => ({ kind: "peer", address: p.address, own: spec.address, ports })),
+    ),
   ];
 }
 
@@ -196,8 +248,13 @@ export class ClusterKeeper {
     if (text === null) return { current: null };
     try {
       const o = object(JSON.parse(text), ["current"], ["next"]);
-      const spec = (value: unknown) => (value === null ? null : parseWireguardSpec(value));
-      return { current: spec(o.current), ...("next" in o ? { next: spec(o.next) } : {}) };
+      const placed = (value: unknown): Placed | null => {
+        if (value === null) return null;
+        const p = object(value, ["spec", "port", "open"]);
+        const open = list(p.open, 16, "rules").map((one) => (typeof one === "string" ? one : ""));
+        return { spec: parseWireguardSpec(p.spec), port: whole(p.port, 1, 65535, "a port"), open };
+      };
+      return { current: placed(o.current), ...("next" in o ? { next: placed(o.next) } : {}) };
     } catch (err) {
       throw new Error(`The helper's WireGuard state is not one it wrote: ${err instanceof ProtocolError ? err.message : "Not JSON"}`);
     }
@@ -216,7 +273,7 @@ export class ClusterKeeper {
     const { system } = this.d;
     let wireguard: ClusterStatus["wireguard"] = null;
     if (state.current) {
-      const spec = state.current;
+      const { spec } = state.current;
       const up = (await system.linkExists()) && system.interfaceAddresses().includes(spec.address);
       const seen = up ? await system.handshakes() : new Map<string, number>();
       const now = Math.floor((this.d.now?.() ?? Date.now()) / 1000);
@@ -236,41 +293,47 @@ export class ClusterKeeper {
       wireguard,
       // Without the cluster's id: the panel has it, and no page needs it.
       config: file?.mode === "cluster" ? { mode: "cluster", self: file.self, nodes: file.nodes } : { mode: "local" },
-      used: await system.usedNetworks(),
+      // Only what a range could meet, and only here cut to what an answer holds: the check below sees it whole.
+      used: (await system.usedNetworks()).filter((one) => rangeTouches(CLUSTER_BLOCK, [one])).slice(0, USED_RANGES_MAX),
     };
   }
 
   /** Puts `spec`'s peers in place of those before, or takes WireGuard away (null). */
-  async wireguard(spec: WireguardSpec | null, c: Pick<CloudnetConfig, "wireguardPort">): Promise<ClusterStatus> {
+  async wireguard(spec: WireguardSpec | null, c: ClusterPorts): Promise<ClusterStatus> {
     return this.locked(async () => {
       const key = await this.privateKey();
       const { system } = this.d;
+      const { current, next: left } = await this.state();
       const file = await readClusterFile(this.configDir);
       if (file?.mode === "cluster" && file.address !== spec?.address) {
-        throw refused("CloudNet listens at this node's address in the cluster: its config comes first");
+        // Off is fine once CloudNet is stopped, as on a node that was removed.
+        const stopped = spec === null && ["inactive", "failed"].includes(await system.cloudnetState());
+        if (!stopped) throw refused("CloudNet listens at this node's address in the cluster: its config comes first");
+        // Started by hand after that, it is alone on 127.0.0.1.
+        await this.writeConfig({ mode: "local" });
       }
       if (spec) {
         if (spec.peers.some((p) => p.publicKey === publicKeyOf(key))) throw refused("A peer has this node's own key");
-        if (rangeTaken(spec.range, await system.usedNetworks())) {
-          throw refused(`${spec.range} is in use on this machine already`);
+        // The range it has was checked when it came: taking a peer away never fails over a net that is new here.
+        if (spec.range !== current?.spec.range && rangeTaken(spec.range, await system.usedNetworks())) {
+          throw new HostError("RANGE_TAKEN", `${spec.range} holds addresses this machine uses already`);
         }
       }
-      const { current, next: left } = await this.state();
-      const port = c.wireguardPort;
-      await this.save({ current, next: spec });
-      const want = rulesOf(spec, port);
-      const had = rulesOf(current, port);
-      const perhaps = rulesOf(left ?? null, port);
+      const wish: Placed | null = spec && { spec, port: c.wireguardPort, open: peerPorts(c) };
+      await this.save({ current, next: wish });
+      const want = rulesOf(wish);
+      const had = rulesOf(current);
+      const perhaps = rulesOf(left ?? null);
       try {
         // After a change that was cut short no rule is sure to be there.
         for (const rule of left === undefined ? without(want, had) : want) await system.allow(rule);
-        await this.putInterface(spec, key, port);
+        await this.putInterface(wish, key, [current, left]);
         for (const rule of without([...had, ...without(perhaps, had)], want)) await system.unallow(rule);
-        await this.save({ current: spec });
+        await this.save({ current: wish });
       } catch (err) {
         try {
           for (const rule of had) await system.allow(rule);
-          await this.putInterface(current, key, port);
+          await this.putInterface(current, key, [wish, left]);
           for (const rule of without([...want, ...without(perhaps, want)], had)) await system.unallow(rule);
           await this.save({ current });
         } catch (undo) {
@@ -282,17 +345,24 @@ export class ClusterKeeper {
     });
   }
 
-  /** The interface as `spec` has it, or none; every step can be done again. */
-  private async putInterface(spec: WireguardSpec | null, key: string, port: number): Promise<void> {
+  /**
+   * The interface as `placed` has it, or none; every step can be done again.
+   * The fallback routes of the ranges of `others` go, as they are no longer
+   * the node's.
+   */
+  private async putInterface(placed: Placed | null, key: string, others: (Placed | null | undefined)[]): Promise<void> {
     const { system } = this.d;
     const there = await system.linkExists();
-    if (!spec) {
-      const before = (await this.state()).current ?? (await this.state()).next ?? null;
-      if (there) await system.linkDelete();
+    const clear = async () => {
+      const ranges = new Set(others.flatMap((one) => (one && one.spec.range !== placed?.spec.range ? [one.spec.range] : [])));
       // Gone already, or never set: nothing to take away.
-      if (before) await system.fallbackRoute(before.range, false).catch(() => {});
-      return;
+      for (const range of ranges) await system.fallbackRoute(range, false).catch(() => {});
+    };
+    if (!placed) {
+      if (there) await system.linkDelete();
+      return clear();
     }
+    const { spec, port } = placed;
     // First, so that nothing for the range ever leaves by the machine's own routes.
     await system.fallbackRoute(spec.range, true);
     const other = there && system.interfaceAddresses().some((one) => one !== spec.address);
@@ -306,15 +376,16 @@ export class ClusterKeeper {
     }
     await system.setAddress(spec.address);
     await system.linkUp();
+    await clear();
   }
 
   /** At boot, before CloudNet starts: the interface as it was. ufw keeps its own rules. */
-  async up(c: Pick<CloudnetConfig, "wireguardPort">): Promise<string> {
+  async up(): Promise<string> {
     return this.locked(async () => {
       const { current } = await this.state();
       if (!current) return "This node has no WireGuard peers.";
-      await this.putInterface(current, await this.privateKey(), c.wireguardPort);
-      return `WireGuard is up: ${current.address}, ${current.peers.length} peer(s).`;
+      await this.putInterface(current, await this.privateKey(), []);
+      return `WireGuard is up: ${current.spec.address}, ${current.spec.peers.length} peer(s).`;
     });
   }
 
@@ -329,7 +400,7 @@ export class ClusterKeeper {
       const before = await readClusterFile(this.configDir);
       let file: ClusterFile;
       if (spec) {
-        const { current } = await this.state();
+        const current = (await this.state()).current?.spec;
         if (!current) throw refused("This node has no WireGuard address yet");
         const { system } = this.d;
         if (!(await system.linkExists()) || !system.interfaceAddresses().includes(current.address)) {

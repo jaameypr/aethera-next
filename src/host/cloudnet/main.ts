@@ -249,7 +249,7 @@ export async function main(args: string[]): Promise<number> {
     return 0;
   }
   if (command === "wireguard" && rest.length === 0) {
-    console.error(`[aethera-helper] ${await clusterKeeper().up(await loadCloudnetConfig(CLOUDNET_CONFIG_PATH))}`);
+    console.error(`[aethera-helper] ${await clusterKeeper().up()}`);
     return 0;
   }
   if (command === "cloudnet-config" && rest.length === 0) {

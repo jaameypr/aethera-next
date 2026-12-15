@@ -427,6 +427,7 @@ describe("a node's answer with a CloudNet code", () => {
       "HELPER_UNREACHABLE",
       "CLOUDNET_UNREACHABLE",
       "REST_AUTH_FAILED",
+      "RANGE_TAKEN",
     ]) {
       const call = hostFor({ host: servers.id }).containers.list();
       await vi.waitFor(() => expect(outbox.pendingCount(servers.id)).toBe(1));
@@ -455,6 +456,7 @@ describe("the new codes as HTTP statuses (M5)", () => {
       "HELPER_UNREACHABLE",
       "CLOUDNET_UNREACHABLE",
       "REST_AUTH_FAILED",
+      "RANGE_TAKEN",
     ]) {
       expect([code, status(code)]).toEqual([code, 409]);
     }

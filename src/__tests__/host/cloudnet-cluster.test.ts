@@ -3,8 +3,9 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
-import type { WireguardPeer, WireguardSpec } from "@/host/protocol/cluster";
+import { rangeTaken, type CloudnetUnitState, type WireguardPeer, type WireguardSpec } from "@/host/protocol/cluster";
 import type { CloudnetConfig } from "@/host/cloudnet/config";
+import type { ClusterPorts } from "@/host/cloudnet/helper/cluster";
 import type { PeerRule, WireguardSystem } from "@/host/cloudnet/helper/wireguard-system";
 
 // The root helper's part of a network over several machines (#63): the
@@ -24,8 +25,8 @@ vi.mock("node:child_process", async (importOriginal) => {
   };
 });
 
-const { ClusterKeeper, publicKeyOf, rulesOf, wireguardConfig } = await import("@/host/cloudnet/helper/cluster");
-const { realWireguardSystem, routedNetworks, WIREGUARD_INTERFACE } = await import("@/host/cloudnet/helper/wireguard-system");
+const { ClusterKeeper, peerPorts, publicKeyOf, rulesOf, wireguardConfig } = await import("@/host/cloudnet/helper/cluster");
+const { neighbours, realWireguardSystem, resolvers, routedNetworks, usedBy, WIREGUARD_INTERFACE } = await import("@/host/cloudnet/helper/wireguard-system");
 const { parseHelperRequest, HELPER_LINE_MAX } = await import("@/host/cloudnet/helper/request");
 const { runHelper } = await import("@/host/cloudnet/helper/main");
 const { applyClusterFile, mergeCluster, parseClusterFile } = await import("@/host/cloudnet/cluster-file");
@@ -41,7 +42,10 @@ const peer = (n: number, more: Partial<WireguardPeer> = {}): WireguardPeer => ({
   ...more,
 });
 const spec = (...peers: WireguardPeer[]): WireguardSpec => ({ address: "10.80.3.1", range: RANGE, peers });
-const PORTS = { wireguardPort: 51820 };
+const PORTS: ClusterPorts = { wireguardPort: 51820, nodePort: 1410, restPort: 2812, sshPorts: [22] };
+/** What a peer may reach with these: CloudNet's node port and its services, without WireGuard's own port between them. */
+const OPEN = "1410,44955:51819,51821:65535";
+const placed = (one: WireguardSpec) => ({ spec: one, port: 51820, open: [OPEN] });
 const linux = process.platform === "linux";
 
 let dir: string;
@@ -61,12 +65,14 @@ function machine() {
     link: false,
     addresses: [] as string[],
     config: "",
-    route: null as string | null,
+    routes: new Set<string>(),
+    unreadable: false,
     rules,
     used: ["172.17.0.0/16"],
     handshakes: new Map<string, number>(),
     calls: [] as string[],
     fail: null as string | null,
+    cloudnet: "active" as CloudnetUnitState,
     restarted: 0,
     stopped: 0,
   };
@@ -101,7 +107,8 @@ function machine() {
     linkUp: async () => step("linkUp"),
     fallbackRoute: async (range, on) => {
       step("fallbackRoute");
-      m.route = on ? range : null;
+      if (on) m.routes.add(range);
+      else m.routes.delete(range);
     },
     allow: async (rule) => {
       step("allow");
@@ -112,8 +119,11 @@ function machine() {
       rules.delete(JSON.stringify(rule));
     },
     handshakes: async () => m.handshakes,
-    usedNetworks: async () => m.used,
-    cloudnetState: async () => "active",
+    usedNetworks: async () => {
+      if (m.unreadable) throw new Error("/proc/net/route cannot be read");
+      return m.used;
+    },
+    cloudnetState: async () => m.cloudnet,
     stopCloudnet: async () => {
       m.stopped++;
     },
@@ -189,12 +199,12 @@ describe("WireGuard's configuration", () => {
   });
 
   it("lets in WireGuard's port from each peer's address alone, and a peer's address on the interface alone", () => {
-    expect(rulesOf(spec(peer(2), peer(3, { host: "203.0.113.2" })), 51820)).toEqual([
+    expect(rulesOf(placed(spec(peer(2), peer(3, { host: "203.0.113.2" }))))).toEqual([
       { kind: "endpoint", host: "203.0.113.2", port: 51820 },
-      { kind: "peer", address: "10.80.3.2", own: "10.80.3.1" },
-      { kind: "peer", address: "10.80.3.3", own: "10.80.3.1" },
+      { kind: "peer", address: "10.80.3.2", own: "10.80.3.1", ports: OPEN },
+      { kind: "peer", address: "10.80.3.3", own: "10.80.3.1", ports: OPEN },
     ]);
-    expect(rulesOf(null, 51820)).toEqual([]);
+    expect(rulesOf(null)).toEqual([]);
   });
 });
 
@@ -202,7 +212,7 @@ describe("setting a node's peers", () => {
   it("sets up the interface, the rules and the way back, and can be done again", async () => {
     const { m, keeper } = machine();
     const status = await keeper.wireguard(spec(peer(2)), PORTS);
-    expect(m).toMatchObject({ link: true, addresses: ["10.80.3.1"], route: RANGE });
+    expect(m).toMatchObject({ link: true, addresses: ["10.80.3.1"], routes: new Set([RANGE]) });
     expect(m.config).toContain("AllowedIPs = 10.80.3.2/32");
     expect(hosts(m.rules.values())).toEqual(["10.80.3.2", "203.0.113.2"]);
     expect(status.wireguard).toEqual({
@@ -227,7 +237,7 @@ describe("setting a node's peers", () => {
     expect(m.config).not.toContain(KEY(2));
     const status = await keeper.wireguard(null, PORTS);
     expect(status.wireguard).toBeNull();
-    expect(m).toMatchObject({ link: false, route: null });
+    expect(m).toMatchObject({ link: false, routes: new Set() });
     expect(m.rules.size).toBe(0);
   });
 
@@ -245,7 +255,7 @@ describe("setting a node's peers", () => {
       m.fail = fail;
       await expect(keeper.wireguard(spec(peer(2)), PORTS)).rejects.toThrow(/as it was: .* failed/);
       expect(m.rules.size).toBe(0);
-      expect(m).toMatchObject({ link: false, route: null });
+      expect(m).toMatchObject({ link: false, routes: new Set() });
       expect((await keeper.status()).wireguard).toBeNull();
       // And it can be tried again.
       expect((await keeper.wireguard(spec(peer(2)), PORTS)).wireguard?.up).toBe(true);
@@ -269,10 +279,10 @@ describe("setting a node's peers", () => {
     // Killed after its rules were added and before it was done.
     await writeFile(
       path.join(dir, "wireguard", "state.json"),
-      JSON.stringify({ current: spec(peer(2)), next: spec(peer(2), peer(4)) }),
+      JSON.stringify({ current: placed(spec(peer(2))), next: placed(spec(peer(2), peer(4))) }),
       { mode: 0o600 },
     );
-    for (const rule of rulesOf(spec(peer(4)), 51820)) m.rules.set(JSON.stringify(rule), rule);
+    for (const rule of rulesOf(placed(spec(peer(4))))) m.rules.set(JSON.stringify(rule), rule);
     expect((await keeper.status()).wireguard?.peers).toHaveLength(1);
     await keeper.wireguard(spec(peer(2)), PORTS);
     expect(hosts(m.rules.values())).toEqual(["10.80.3.2", "203.0.113.2"]);
@@ -281,8 +291,65 @@ describe("setting a node's peers", () => {
   it("is refused for a range this machine uses already, before anything changes", async () => {
     const { m, keeper } = machine();
     m.used = ["10.80.0.0/16"];
-    await expect(keeper.wireguard(spec(peer(2)), PORTS)).rejects.toMatchObject({ code: "REFUSED" });
+    await expect(keeper.wireguard(spec(peer(2)), PORTS)).rejects.toMatchObject({ code: "RANGE_TAKEN" });
     expect(m.calls).toEqual([]);
+  });
+
+  it("is refused for a range with one address this machine uses, also inside a network too large to count", async () => {
+    const { m, keeper } = machine();
+    for (const used of ["10.80.3.1/32", "10.80.3.254/32"]) {
+      m.used = ["10.0.0.0/8", used];
+      await expect(keeper.wireguard(spec(peer(2)), PORTS), used).rejects.toMatchObject({ code: "RANGE_TAKEN" });
+    }
+    // A provider's net around it alone does not stand in the way.
+    m.used = ["10.0.0.0/8", "10.80.4.1/32"];
+    expect((await keeper.wireguard(spec(peer(2)), PORTS)).wireguard?.up).toBe(true);
+  });
+
+  it("is refused for a network far down the list, which an answer to the panel does not hold", async () => {
+    const { m, keeper } = machine();
+    m.used = [...Array.from({ length: 300 }, (_, i) => `10.${64 + (i % 8)}.${i % 250}.0/24`), "192.168.1.0/24", RANGE];
+    await expect(keeper.wireguard(spec(peer(2)), PORTS)).rejects.toMatchObject({ code: "RANGE_TAKEN" });
+    expect(m.calls).toEqual([]);
+    const { used } = await keeper.status();
+    expect(used).toHaveLength(128);
+    // Nor what no range could meet: the panel has no use for it.
+    expect(used).not.toContain("192.168.1.0/24");
+  });
+
+  it("is refused while the machine cannot say what it uses", async () => {
+    const { m, keeper } = machine();
+    m.unreadable = true;
+    await expect(keeper.wireguard(spec(peer(2)), PORTS)).rejects.toThrow(/cannot be read/);
+    expect(m.calls).toEqual([]);
+  });
+
+  it("takes a peer away also when a net of this range came up since", async () => {
+    const { m, keeper } = machine();
+    await keeper.wireguard(spec(peer(2), peer(3)), PORTS);
+    m.used = [RANGE];
+    await keeper.wireguard(spec(peer(3)), PORTS);
+    expect(m.config).not.toContain(KEY(2));
+  });
+
+  it("leaves no route of the range before when it gets another", async () => {
+    const { m, keeper } = machine();
+    await keeper.wireguard(spec(peer(2)), PORTS);
+    const other: WireguardSpec = { address: "10.90.7.1", range: "10.90.7.0/24", peers: [peer(2, { address: "10.90.7.2" })] };
+    m.fail = "linkUp";
+    await expect(keeper.wireguard(other, PORTS)).rejects.toThrow(/as it was/);
+    expect([...m.routes]).toEqual([RANGE]);
+    await keeper.wireguard(other, PORTS);
+    expect([...m.routes]).toEqual(["10.90.7.0/24"]);
+    await keeper.wireguard(null, PORTS);
+    expect([...m.routes]).toEqual([]);
+  });
+
+  it("puts new rules in place of those made with other ports", async () => {
+    const { m, keeper } = machine();
+    await keeper.wireguard(spec(peer(2)), PORTS);
+    await keeper.wireguard(spec(peer(2)), { ...PORTS, servicePorts: [50000, 50010] });
+    expect([...m.rules.values()].flatMap((rule) => (rule.kind === "peer" ? [rule.ports] : []))).toEqual(["1410,50000:50010"]);
   });
 
   it("makes the interface anew when it has another address", async () => {
@@ -304,11 +371,11 @@ describe("setting a node's peers", () => {
 
   it("comes back at boot as it was, without a word to the firewall", async () => {
     const { m, keeper } = machine();
-    expect(await keeper.up(PORTS)).toMatch(/no WireGuard/);
+    expect(await keeper.up()).toMatch(/no WireGuard/);
     await keeper.wireguard(spec(peer(2)), PORTS);
-    Object.assign(m, { link: false, addresses: [], config: "", route: null, calls: [] });
-    expect(await keeper.up(PORTS)).toMatch(/10\.80\.3\.1, 1 peer/);
-    expect(m).toMatchObject({ link: true, addresses: ["10.80.3.1"], route: RANGE });
+    Object.assign(m, { link: false, addresses: [], config: "", routes: new Set(), calls: [] });
+    expect(await keeper.up()).toMatch(/10\.80\.3\.1, 1 peer/);
+    expect(m).toMatchObject({ link: true, addresses: ["10.80.3.1"], routes: new Set([RANGE]) });
     expect(m.calls).not.toContain("allow");
   });
 });
@@ -364,6 +431,20 @@ describe("CloudNet's config of a cluster", () => {
     expect(await keeper.config(null)).toBe("restarting");
     expect(await clusterFile()).toEqual({ mode: "local" });
     expect((await keeper.wireguard(null, PORTS)).wireguard).toBeNull();
+  });
+
+  it("lets WireGuard go once CloudNet is stopped, which is alone should it start again", async () => {
+    const { m, keeper } = machine();
+    await keeper.wireguard(spec(peer(2)), PORTS);
+    await keeper.config(clusterSpec());
+    m.cloudnet = "changing";
+    await expect(keeper.wireguard(null, PORTS)).rejects.toMatchObject({ code: "REFUSED" });
+    m.cloudnet = "inactive";
+    // Never to another address, stopped or not.
+    await expect(keeper.wireguard({ ...spec(peer(2)), address: "10.80.3.8" }, PORTS)).rejects.toMatchObject({ code: "REFUSED" });
+    expect((await keeper.wireguard(null, PORTS)).wireguard).toBeNull();
+    expect(await clusterFile()).toEqual({ mode: "local" });
+    expect(m.link).toBe(false);
   });
 
   it("does not restart a node that was in no cluster", async () => {
@@ -581,8 +662,8 @@ describe("the programs", () => {
     await sys.fallbackRoute(RANGE, true);
     await sys.fallbackRoute(RANGE, false);
     await sys.allow({ kind: "endpoint", host: "203.0.113.2", port: 51820 });
-    await sys.allow({ kind: "peer", address: "10.80.3.2", own: "10.80.3.1" });
-    await sys.unallow({ kind: "peer", address: "10.80.3.2", own: "10.80.3.1" });
+    await sys.allow({ kind: "peer", address: "10.80.3.2", own: "10.80.3.1", ports: OPEN });
+    await sys.unallow({ kind: "peer", address: "10.80.3.2", own: "10.80.3.1", ports: OPEN });
     await sys.linkDelete();
     await sys.stopCloudnet();
     const on = WIREGUARD_INTERFACE;
@@ -594,8 +675,8 @@ describe("the programs", () => {
       "/usr/bin/ip route replace unreachable 10.80.3.0/24 metric 4294967294",
       "/usr/bin/ip route delete unreachable 10.80.3.0/24 metric 4294967294",
       "/usr/sbin/ufw allow proto udp from 203.0.113.2 to any port 51820 comment aethera-wireguard",
-      `/usr/sbin/ufw allow in on ${on} from 10.80.3.2 to 10.80.3.1 comment aethera-cluster`,
-      `/usr/sbin/ufw delete allow in on ${on} from 10.80.3.2 to 10.80.3.1`,
+      `/usr/sbin/ufw allow in on ${on} proto tcp from 10.80.3.2 to 10.80.3.1 port ${OPEN} comment aethera-cluster`,
+      `/usr/sbin/ufw delete allow in on ${on} proto tcp from 10.80.3.2 to 10.80.3.1 port ${OPEN}`,
       `/usr/bin/ip link delete dev ${on}`,
       "/usr/bin/systemctl disable --now --no-block cloudnet.service",
     ]);
@@ -608,8 +689,11 @@ describe("the programs", () => {
       await expect(sys.allow({ kind: "endpoint", host, port: 51820 }), host).rejects.toThrow();
     }
     await expect(sys.allow({ kind: "endpoint", host: "203.0.113.2", port: 0 })).rejects.toThrow();
-    await expect(sys.allow({ kind: "peer", address: "any", own: "10.80.3.1" })).rejects.toThrow();
-    await expect(sys.allow({ kind: "peer", address: "10.80.3.2", own: "0.0.0.0/0" })).rejects.toThrow();
+    await expect(sys.allow({ kind: "peer", address: "any", own: "10.80.3.1", ports: OPEN })).rejects.toThrow();
+    await expect(sys.allow({ kind: "peer", address: "10.80.3.2", own: "0.0.0.0/0", ports: OPEN })).rejects.toThrow();
+    for (const ports of ["", "any", "22", "1:65535", "1023", "65536", "2000:1999", "1410 comment x", "1410,", Array(16).fill("2000").join(",")]) {
+      await expect(sys.allow({ kind: "peer", address: "10.80.3.2", own: "10.80.3.1", ports }), ports).rejects.toThrow();
+    }
     await expect(sys.setAddress("10.80.3.1/8")).rejects.toThrow();
     await expect(sys.fallbackRoute("0.0.0.0/0", true)).rejects.toThrow();
     expect(exec.calls).toEqual([]);
@@ -636,17 +720,134 @@ describe("the programs", () => {
     expect(await realWireguardSystem().cloudnetState()).toBe(state);
   });
 
-  it("read the machine's routes, without the default one and the cluster's own", () => {
-    const text = [
-      "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT",
-      "eth0\t00000000\t0100000A\t0003\t0\t0\t0\t00000000\t0\t0\t0",
-      "eth0\t0000000A\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0",
-      "docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0",
-      "aethera0\t0003500A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0",
-      "*\t0003500A\t00000000\t0200\t0\t0\t4294967294\t00FFFFFF\t0\t0\t0",
-      "",
-    ].join("\n");
-    expect(routedNetworks(text, "aethera0")).toEqual(["10.0.0.0/8", "172.17.0.0/16"]);
-    expect(routedNetworks("", "aethera0")).toEqual([]);
+  const ROUTE_HEAD = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT";
+  const ROUTE_TABLE = [
+    ROUTE_HEAD,
+    "eth0\t00000000\t0105400A\t0003\t0\t0\t0\t00000000\t0\t0\t0",
+    "eth0\t0000000A\t00000000\t0001\t0\t0\t0\t000000FF\t0\t0\t0",
+    "eth0\t0000A8C0\t0205400A\t0003\t0\t0\t0\t00FFFFFF\t0\t0\t0",
+    "docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0",
+    "aethera0\t0003500A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0",
+    // The helper's fallback, as the kernel writes it, and somebody else's unreachable net.
+    "*\t0003500A\t00000000\t0200\t0\t0\t-2\t00FFFFFF\t0\t0\t0",
+    "*\t00004B0A\t00000000\t0200\t0\t0\t0\t0000FFFF\t0\t0\t0",
+    "",
+  ].join("\n");
+  const ARP_HEAD = "IP address       HW type     Flags       HW address            Mask     Device";
+  const ARP_TABLE = [
+    ARP_HEAD,
+    "10.64.9.9        0x1         0x2         52:54:00:12:35:02     *        eth0",
+    "10.64.9.10       0x1         0x6         52:54:00:12:35:03     *        eth0",
+    "10.64.9.11       0x1         0x0         00:00:00:00:00:00     *        eth0",
+    "10.80.3.2        0x1         0x2         52:54:00:12:35:04     *        aethera0",
+    "",
+  ].join("\n");
+  const missing = (file: string) => Object.assign(new Error(`ENOENT: ${file}`), { code: "ENOENT" });
+  const nic = (address: string, prefix: number) => ({ address, cidr: `${address}/${prefix}`, family: "IPv4" }) as os.NetworkInterfaceInfo;
+  const computer = (files: Record<string, string | Error> = {}, nics: Record<string, os.NetworkInterfaceInfo[]> = {}) => {
+    const all: Record<string, string | Error> = { "/proc/net/route": ROUTE_HEAD, "/proc/net/arp": ARP_HEAD, ...files };
+    return {
+      interfaces: () => nics,
+      read: async (file: string) => {
+        const text = all[file] ?? missing(file);
+        if (text instanceof Error) throw text;
+        return text;
+      },
+    };
+  };
+
+  it("read the machine's routes with every gateway, the default one's too, without the cluster's own", () => {
+    expect(routedNetworks(ROUTE_TABLE, "aethera0")).toEqual([
+      "10.64.5.1/32",
+      "10.0.0.0/8",
+      "192.168.0.0/24",
+      "10.64.5.2/32",
+      "172.17.0.0/16",
+      "10.75.0.0/16",
+    ]);
+  });
+
+  it("read the neighbours that answered, and the name servers", () => {
+    expect(neighbours(ARP_TABLE, "aethera0")).toEqual(["10.64.9.9/32", "10.64.9.10/32"]);
+    const conf = "# nameserver 10.1.1.1\nsearch example.org\nnameserver 10.64.7.53\n nameserver  fe80::1%eth0\nnameserver 127.0.0.53 # x\n";
+    expect(resolvers(conf)).toEqual(["10.64.7.53/32", "127.0.0.53/32"]);
+  });
+
+  it("know every address the machine uses inside a network too large to count", async () => {
+    const files = {
+      "/proc/net/route": ROUTE_TABLE,
+      "/proc/net/arp": ARP_TABLE,
+      "/etc/resolv.conf": "nameserver 127.0.0.53\n",
+      "/run/systemd/resolve/resolv.conf": "nameserver 10.64.7.53\n",
+    };
+    const nics = { eth0: [nic("10.64.5.7", 8)], ppp0: [nic("10.64.6.6", 32)], aethera0: [nic("10.80.3.1", 24)] };
+    const used = await usedBy(computer(files, nics), "aethera0");
+    for (const [what, address, range] of [
+      ["its own address in a /8", "10.64.5.7/32", "10.64.5.0/24"],
+      ["a point-to-point address", "10.64.6.6/32", "10.64.6.0/24"],
+      ["the default route's gateway", "10.64.5.1/32", "10.64.5.0/24"],
+      ["a name server behind resolved", "10.64.7.53/32", "10.64.7.0/24"],
+      ["a neighbour", "10.64.9.9/32", "10.64.9.0/24"],
+    ]) {
+      expect(used, what).toContain(address);
+      expect(rangeTaken(range, used), what).toBe(true);
+    }
+    expect(rangeTaken("10.64.8.0/24", used)).toBe(false);
+    // The cluster's own range is not in its own way.
+    expect(rangeTaken(RANGE, used)).toBe(false);
+    expect(await realWireguardSystem(computer(files, nics)).usedNetworks()).toEqual(used);
+  });
+
+  it("name every network, however many there are", async () => {
+    const nics = Object.fromEntries(Array.from({ length: 300 }, (_, i) => [`br${i}`, [nic(`10.${64 + Math.floor(i / 250)}.${i % 250}.1`, 24)]]));
+    const used = await realWireguardSystem(computer({}, nics)).usedNetworks();
+    expect(used).toContain("10.65.49.0/24");
+    expect(used).toHaveLength(600);
+  });
+
+  it.each([
+    ["the routes", "/proc/net/route"],
+    ["the neighbours", "/proc/net/arp"],
+    ["the resolv.conf", "/etc/resolv.conf"],
+  ])("take nothing for empty that cannot be read: %s", async (_what, file) => {
+    const denied = Object.assign(new Error(`EACCES: ${file}`), { code: "EACCES" });
+    await expect(usedBy(computer({ [file]: denied }), "aethera0")).rejects.toThrow(/EACCES/);
+    // No table at all is not an empty one either; only a resolv.conf may be missing.
+    if (file.startsWith("/proc")) {
+      await expect(usedBy(computer({ [file]: missing(file) }), "aethera0")).rejects.toThrow(/ENOENT/);
+      await expect(usedBy(computer({ [file]: "" }), "aethera0")).rejects.toThrow(/not the kernel's table/);
+      const odd = file.endsWith("arp") ? `${ARP_HEAD}\nnonsense\n` : `${ROUTE_HEAD}\neth0\tzz\n`;
+      await expect(usedBy(computer({ [file]: odd }), "aethera0")).rejects.toThrow(/has a line/);
+    } else {
+      await expect(usedBy(computer({ [file]: "nameserver 10.064.7.53\n" }), "aethera0")).rejects.toThrow(/no plain address/);
+      expect(await usedBy(computer(), "aethera0")).toEqual([]);
+    }
+  });
+});
+
+describe("what a peer may reach on a node", () => {
+  it("is CloudNet's node port and the ports of its services, and none that is something else's", () => {
+    expect(peerPorts(PORTS)).toEqual([OPEN]);
+    expect(peerPorts({ ...PORTS, sshPorts: [22, 50022], restPort: 44955 })).toEqual(["1410,44956:50021,50023:51819,51821:65535"]);
+    expect(peerPorts({ ...PORTS, servicePorts: [30000, 30002], sshPorts: [30001], nodePort: 30000 })).toEqual(["30000,30002"]);
+    const open = (ports: string, port: number) =>
+      ports.split(",").some((one) => {
+        const [from, to = from] = one.split(":").map(Number);
+        return port >= from && port <= to;
+      });
+    const many = { ...PORTS, sshPorts: [22, ...Array.from({ length: 15 }, (_, i) => 45000 + i * 10)] };
+    const rules = peerPorts(many);
+    // More than one rule takes: each is one the kernel takes.
+    expect(rules.length).toBeGreaterThan(1);
+    for (const rule of rules) {
+      expect(rule.split(",").reduce((n, one) => n + (one.includes(":") ? 2 : 1), 0)).toBeLessThanOrEqual(15);
+    }
+    for (const never of [...many.sshPorts, 2812, 51820, 1, 1023, 25565]) expect(rules.some((rule) => open(rule, never)), String(never)).toBe(false);
+    for (const service of [1410, 44955, 45001, 45141, 65535]) expect(rules.some((rule) => open(rule, service)), String(service)).toBe(true);
+  });
+
+  it("is never said by a request: the verb has no field for it", () => {
+    const line = JSON.stringify({ verb: "wireguard", ...spec(peer(2)), open: ["1:65535"] });
+    expect(() => parseHelperRequest(line)).toThrow();
   });
 });

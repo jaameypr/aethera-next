@@ -46,6 +46,7 @@ const HELPER_CODES = new Set<HostErrorCode>([
   "OPEN_OUTSIDE_PANEL",
   "HELPER_UNREACHABLE",
   "UPDATE_REFUSED",
+  "RANGE_TAKEN",
   "REFUSED",
 ]);
 

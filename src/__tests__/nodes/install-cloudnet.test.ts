@@ -1585,6 +1585,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
         nodePort: 1410,
         restPort: 2812,
         wireguardPort: 51820,
+        servicePorts: [44955, 65535],
         eulaAcceptedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/),
       });
       expect(Math.abs(Date.parse(config.eulaAcceptedAt) - Date.now())).toBeLessThan(60_000);

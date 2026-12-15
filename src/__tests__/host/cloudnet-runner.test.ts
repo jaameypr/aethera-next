@@ -259,6 +259,7 @@ describe("the CloudNet runner's orders", () => {
       ["OPEN_OUTSIDE_PANEL", "OPEN_OUTSIDE_PANEL"],
       ["RESERVED_PORT", "RESERVED_PORT"],
       ["HELPER_UNREACHABLE", "HELPER_UNREACHABLE"],
+      ["RANGE_TAKEN", "RANGE_TAKEN"],
       ["HOST_MESSAGE", "HOST_MESSAGE"],
       ["TIMEOUT", "HOST_MESSAGE"],
       ["CONTAINER_NOT_FOUND", "HOST_MESSAGE"],

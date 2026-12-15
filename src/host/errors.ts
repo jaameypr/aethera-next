@@ -48,7 +48,9 @@ export type HostErrorCode =
   /** CloudNet's REST API did not take the runner's credentials. */
   | "REST_AUTH_FAILED"
   /** A build a CloudNet runner is not replaced with: not signed, not newer, not the one ordered, or one is under way. */
-  | "UPDATE_REFUSED";
+  | "UPDATE_REFUSED"
+  /** A cluster's range that holds an address or a network a CloudNet node uses already. */
+  | "RANGE_TAKEN";
 
 /**
  * What a refusal names besides its code, for a page that says it in its
