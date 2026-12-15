@@ -64,7 +64,10 @@ export function ServiceLogs() {
         source={{
           logs,
           label: t("networkServices.logs.label", { name }),
-          empty: !loading && !problem && <span className="text-muted-foreground">{t("networkServices.logs.none")}</span>,
+          unread: lines === null && uniqueId !== null,
+          empty: (loading || !problem) && (
+            <span className="text-muted-foreground">{t(loading ? "servers.console.loadingLogs" : "networkServices.logs.none")}</span>
+          ),
           actions: (
             <Button variant="ghost" size="sm" disabled={loading || uniqueId === null} onClick={() => setAsked((n) => n + 1)}>
               <RefreshCw className={cn("mr-1.5 h-3.5 w-3.5", loading && "animate-spin")} aria-hidden />

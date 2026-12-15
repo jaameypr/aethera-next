@@ -1774,6 +1774,7 @@ export const de = {
       placeholder: "Befehl eingeben…",
       sendFailed: "Befehl konnte nicht gesendet werden",
       networkError: "Netzwerkfehler beim Senden des Befehls",
+      line: "Zeile",
       lines: "Zeilen",
       loadLogs: "Logs laden",
       loadingLogs: "Lade Logs…",
@@ -1781,6 +1782,7 @@ export const de = {
       serverMustRun: "Server muss laufen",
     },
     logs: {
+      linesOne: "{count} Zeile",
       lines: "{count} Zeilen",
       filterAll: "Alle",
       clear: "Leeren",
