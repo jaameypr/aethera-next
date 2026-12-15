@@ -2656,7 +2656,7 @@ export const en = {
       NETWORK_TEMPLATE_FILE_DELETED: "{actor} deleted {path} in template {template} of network {network}",
       NETWORK_TEMPLATE_FILE_DELETED_FOLDER: "{actor} deleted all files in {path} ({count}) in template {template} of network {network}",
       NETWORK_TEMPLATE_FOLDER_CREATED: "{actor} created folder {path} in template {template} of network {network}",
-      NETWORK_TEMPLATE_UNPACKED: "{actor} unpacked {zip} with {count} files into template {template} of network {network}",
+      NETWORK_TEMPLATE_UNPACKED: "{actor} unpacked {zip} into template {template} of network {network} (files: {count})",
       NETWORK_TEMPLATE_COPIED: "{actor} copied template {template} of network {network} from node {node} to {nodes}",
       NETWORK_CLOUDNET_UPDATED: "{actor} updated CloudNet in network {network} from {from} to {to}",
       NETWORK_CLOUDNET_UPDATED_STARTED: "{actor} began to update CloudNet in network {network} from {from} to {to}",
@@ -2708,7 +2708,7 @@ export const en = {
       NETWORK_NODE_STANDALONE_REQUESTED: "{actor} started taking node {node} of network {network} back to running on its own",
       NETWORK_NODE_STANDALONE_FAILED: "Node {node} of network {network} could not be taken back to running on its own (started by {actor})",
       NETWORK_NODE_STANDALONE_CANCELLED: "{actor} stopped taking node {node} of network {network} back to running on its own",
-      NETWORK_NODE_SHUT_OUT: "Node {node} of network {network} lets {revoked} in no more (revoked by {actor})",
+      NETWORK_NODE_SHUT_OUT: "Node {node} of network {network} no longer lets {revoked} in (revoked by {actor})",
       NETWORK_NODE_SHUT_OUT_FAILED:
         "Node {node} of network {network} may still let {revoked} in, as it could not be told yet (revoked by {actor})",
     },
