@@ -51,7 +51,11 @@ export function NetworkServicesPanel({ networkKey, canChange }: { networkKey: st
   const away = stale ? [] : [...new Set(data.services.flatMap((s) => (s.old && s.node ? [s.node.name] : [])))];
   return (
     <div className="space-y-4">
-      <p className="text-sm text-muted-foreground">{t("networkServices.subtitle")}</p>
+      <p className="text-sm text-muted-foreground">
+        {t("networkServices.subtitle")}
+        {/* Who may change a service may open its console and logs as well. */}
+        {canChange && ` ${t("networkServices.subtitleOpen")}`}
+      </p>
       <StateNotice stale={data.stale} problem={data.problem} failed={failed} />
       {away.length > 0 && (
         <p role="status" className="break-words text-sm text-warning">

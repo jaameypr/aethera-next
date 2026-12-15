@@ -3065,7 +3065,8 @@ export const en = {
   },
   networkServices: {
     title: "Services of this network",
-    subtitle: "Everything CloudNet runs in this network. Open one for its console and its logs.",
+    subtitle: "Everything CloudNet runs in this network.",
+    subtitleOpen: "Open one for its console and its logs.",
     loading: "Asking CloudNet for the services…",
     none: "No services",
     noneHint: "CloudNet runs nothing here yet. Services show up here as soon as a game mode has some.",
