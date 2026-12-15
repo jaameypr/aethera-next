@@ -445,6 +445,19 @@ describe("the update", () => {
     expect(end).toMatchObject({ ok: false, back: true, started: ["Survival-1"], missing: [] });
   });
 
+  it("says in one sentence that the new one did not start, so that the way to help oneself is not cut off", async () => {
+    await ready();
+    const m = machine();
+    m.system.startCloudnet.mockImplementationOnce(async () => {
+      throw new Error(`systemctl start cloudnet.service: ${"Job for cloudnet.service failed. ".repeat(20)}`);
+    });
+    m.system.files.swapBack = async () => {
+      throw new Error("local/database: EIO");
+    };
+    const end = await update(m);
+    expect(end?.reason).toMatch(new RegExp(`^CloudNet ${NEW} did not start \\(journalctl -u cloudnet\\)\\. .*local/database.*systemctl start aethera-cloudnet-update$`));
+  });
+
   it("a stop of the machine while the new one is awaited goes back, without waiting any longer", async () => {
     await ready();
     const stop = new AbortController();

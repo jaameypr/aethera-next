@@ -713,9 +713,11 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       const stale = exec(
         m.name,
         [
+          // Before the helper's 5 s run: the copy of 120 MB takes seconds on a busy machine.
+          `cp -p ${BIN} ${BIN}.x`,
           `runuser -u aethera-runner -- perl -MIO::Socket::UNIX -e 'my $s = IO::Socket::UNIX->new(Peer => "/run/aethera-cloudnet-helper.sock") or die $!; sleep 4; print $s "{\\"verb\\":\\"update\\",\\"version\\":\\"${dead.version}\\"}\\n"; $s->flush; print <$s>;' > /tmp/stale &`,
           "sleep 2",
-          `cp -p ${BIN} ${BIN}.x && mv -f ${BIN}.x ${BIN}`,
+          `mv -f ${BIN}.x ${BIN}`,
           "wait",
           "cat /tmp/stale",
         ].join("\n"),

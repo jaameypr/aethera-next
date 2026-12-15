@@ -193,7 +193,7 @@ describe.skipIf(!ENABLED)("CloudNet's update and the uninstall of a CloudNet nod
       installs += 1;
       const { createNetwork } = await import("@/lib/networks/network.service");
       const name = `${m.name.split("-").at(-1)}-${installs}`;
-      const made = await createNetwork(`Update ${m.name} ${installs}`, name, admin);
+      const made = await createNetwork(`Update ${m.name} ${installs}`, name, await nodeMaker(admin));
       const node = await nodes.addNode(name, await nodeMaker(admin), { role: "cloudnet", network: { id: made.id } });
       return { network: made, nodeId: node.nodeId, command: `${setup.cloudnetInstallCommand(harness.panelUrl, node.token, 25565)} --ca-cert ${CA_FILE} --accept-eula` };
     };
