@@ -334,6 +334,28 @@ describe("updating a CloudNet node's runner", () => {
     expect((await record(servers))?.state).toBe("failed");
   });
 
+  it("shows one that went back after the panel had seen the new runner, and logged it as done, as failed", async () => {
+    const nodeId = await cloudnetNode();
+    await updates.startRunnerUpdate(nodeId, admin.toString());
+    await flush();
+    await updates.noteRunnerVersion(nodeId, said("1.5.0"), { runnerVersion: "1.4.0" });
+    expect(await record(nodeId)).toBeUndefined();
+    await ProjectLogModel.deleteMany({});
+
+    // The helper did not see the new runner's session and put the one before back.
+    const error = "The new runner had no session with the panel within 120 s";
+    const back = said("1.4.0", { updateFailed: { version: "1.5.0", error } });
+    await updates.noteRunnerVersion(nodeId, back, { runnerVersion: "1.5.0" });
+    await updates.noteRunnerVersion(nodeId, back, { runnerVersion: "1.4.0" });
+    expect((await nodes.listNodes()).find((n) => n.id === nodeId)?.update).toMatchObject({ state: "failed", error });
+    expect(await record(nodeId)).toMatchObject({ to: "1.5.0", fromVersion: "1.4.0" });
+    // Failed, once; not an update by hand to the older version.
+    expect(await logged()).toEqual([{ by: nodeId, nodeId, nodeName: expect.any(String), result: "failed", from: "1.4.0", to: "1.5.0", error }]);
+    // It can be ordered again.
+    await expect(updates.startRunnerUpdate(nodeId, admin.toString())).resolves.toEqual({ state: "updating" });
+    await flush();
+  });
+
   it("is refused when the panel pins no CloudNet runner, the node's is newer or the same, or the node is away", async () => {
     const start = (nodeId: string) => updates.startRunnerUpdate(nodeId, admin.toString());
     const nodeId = await cloudnetNode();
