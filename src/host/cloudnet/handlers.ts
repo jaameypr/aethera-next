@@ -7,6 +7,7 @@ import {
   type PortList,
   type PortSpec,
   type RestAnswer,
+  type RestCall,
 } from "../protocol/cloudnet";
 import { PROTOCOL, type CloudnetOrderType, type SHARED_ORDERS } from "../protocol/messages";
 import { takeAnnouncement } from "../runner/announce";
@@ -147,6 +148,22 @@ export function createCloudnetHandlers(d: {
     return checked(() => parsePortSpec(a));
   }
 
+  /**
+   * The panel's REST call, checked here as well: a path the relay does not
+   * take, and a console command of the REST module, are refused whatever the
+   * panel let through, and the refusal is in this node's journal: its reason,
+   * as one plain line, and never the command itself.
+   */
+  function restCall(a: unknown): RestCall {
+    try {
+      return checked(() => parseRestCall(a));
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      d.log?.(`Refused a REST call of the panel: ${reason.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "?").slice(0, 200)}`);
+      throw err;
+    }
+  }
+
   return {
     "node.version": async (a) => {
       args(a);
@@ -165,7 +182,7 @@ export function createCloudnetHandlers(d: {
       await takeAnnouncement(d.store, o.announcement, d.log);
     },
 
-    "cloudnet.rest": async (a): Promise<RestAnswer> => d.relay.call(checked(() => parseRestCall(a))),
+    "cloudnet.rest": async (a): Promise<RestAnswer> => d.relay.call(restCall(a)),
     "cloudnet.hostMetrics": async (a) => {
       args(a);
       return hostMetrics(config.cloudnetDir);

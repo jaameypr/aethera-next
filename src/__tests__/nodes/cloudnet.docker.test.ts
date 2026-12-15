@@ -181,11 +181,14 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
     /** The token of row 4's install, used then. */
     let usedToken = "";
     let networkCount = 0;
+    /** The network of the last node added: from row 4 on, the installed node's. */
+    let networkKey = "";
     const command = (token: string, more = "") => `${setup.cloudnetInstallCommand(harness.panelUrl, token, 25565)} --ca-cert ${CA_FILE}${more}`;
     // Networks are made on their own, and a node joins one by its id (#57).
     const addCloudnetNode = async (name: string) => {
       const { createNetwork } = await import("@/lib/networks/network.service");
       const network = await createNetwork(`Network ${m.name} ${++networkCount}`, `n${networkCount}${m.name.slice(-6)}`, admin);
+      networkKey = network.key;
       return nodes.addNode(name, await nodeMaker(admin), { role: "cloudnet", network: { id: network.id } });
     };
     /** Nothing of a CloudNet install is on the machine: no user, unit, folder or rule. */
@@ -392,6 +395,77 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12 and Ubuntu 24.04", 
       }
       expect(lines).not.toMatch(/25571\/(tcp|udp): (?!done)/);
     }, 15 * MINUTE);
+
+    // The node's console from the panel (#57): CloudNet's part is the same on
+    // both distributions, so one is enough.
+    const onDebian = it.runIf(m.name === "nodes-test-cn-debian");
+    /** One command as the network's owner gives it on the console's page, past its route. */
+    const typedInPanel = async (line: string) => {
+      const { resolveNetworkAccess } = await import("@/lib/networks/network-access");
+      const { runConsoleCommand } = await import("@/lib/networks/console.service");
+      const access = await resolveNetworkAccess(networkKey, admin);
+      if (!access) throw new Error(`The owner has no access to ${networkKey}`);
+      return runConsoleCommand(access, admin, nodeId, line);
+    };
+
+    onDebian("15: a task made by single commands on the panel's console, and the node's live log", async () => {
+      const commands = ["tasks create Lobby MINECRAFT_SERVER", "tasks task Lobby set maxHeapMemory 256", "tasks task Lobby"];
+      const answers: string[][] = [];
+      for (const line of commands) {
+        const outcome = await typedInPanel(line);
+        if (outcome.kind !== "lines") throw new Error(`${line}: ${JSON.stringify(outcome)}`);
+        answers.push(outcome.lines);
+      }
+      expect(answers[1].join("\n")).toContain("256");
+      expect(answers[2].join("\n")).toMatch(/Max heap memory: 256/);
+      const task = JSON.parse(ok(exec(m.name, "cat /opt/cloudnet/local/tasks/Lobby.json"), "the task's file"));
+      expect(task.processConfiguration.maxHeapMemorySize).toBe(256);
+      // Each is in the network's log in full.
+      const logged = (await audited("NETWORK_CONSOLE_COMMAND")).filter((d) => d.nodeId === nodeId);
+      expect(logged.map((d) => [d.command, d.outcome])).toEqual(commands.map((line) => [line, "requested"]));
+
+      const { subscribeConsole } = await import("@/lib/networks/console-feed");
+      const events: import("@/lib/networks/console-feed").ConsoleFeedEvent[] = [];
+      const stop = subscribeConsole(nodeId, (event) => events.push(event));
+      try {
+        await until("a snapshot of the console", () => events.length > 0, 5000);
+      } finally {
+        stop();
+      }
+      const [first] = events;
+      if (first.type !== "snapshot") throw new Error(JSON.stringify(first));
+      expect(first.lines.length).toBeGreaterThan(0);
+      // Plain text: CloudNet's colours are gone, its time and level are not.
+      expect(first.lines.join("")).not.toMatch(/\p{Cc}(?<!\t)/u);
+      expect(first.lines.some((line) => /^\[\d\d\.\d\d \d\d:\d\d:\d\d\.\d{3}\] [A-Z]+\s*:/.test(line))).toBe(true);
+    }, 2 * MINUTE);
+
+    onDebian("16: a dialog command gives a hint, and the console goes on", async () => {
+      const since = ok(exec(m.name, "date +%s"), "date").trim();
+      expect(await typedInPanel("tasks setup")).toMatchObject({ kind: "hint", hint: { id: "tasks-setup" } });
+      const asked = Date.now();
+      const outcome = await typedInPanel("tasks list");
+      expect(Date.now() - asked).toBeLessThan(5000);
+      expect(outcome).toMatchObject({ kind: "lines", lines: expect.arrayContaining([expect.stringContaining("Lobby")]) });
+      // No dialog started on the node's own console.
+      expect(ok(exec(m.name, `journalctl -a --no-pager -o cat -u cloudnet --since @${since}`), "journal")).not.toMatch(/setup|please/i);
+    }, 2 * MINUTE);
+
+    onDebian("17: the runner itself refuses CloudNet's rest commands, whatever the panel sends", async () => {
+      const since = ok(exec(m.name, "date +%s"), "date").trim();
+      const { cloudnetIdentity } = await import("@/lib/networks/cloudnet-client");
+      const { consoleCommandPath } = await import("@/host/protocol/cloudnet");
+      const path = consoleCommandPath(await cloudnetIdentity(nodeId));
+      // Past every check of the panel, as a panel taken over would send it. CloudNet itself takes both as `rest`.
+      for (const line of ["REST user aethera", "re\u017ft user aethera"]) {
+        const sent = outbox.sendOrder(nodeId, "cloudnet.rest", { method: "POST", path, query: {}, body: { command: line } });
+        expect(await refusal(sent), line).toBe("REFUSED");
+      }
+      const journal = () => ok(exec(m.name, `journalctl -a --no-pager -o cat -u aethera-runner --since @${since}`), "journal");
+      await until("the refusals in the runner's journal", () => journal().split("Refused a REST call of the panel: ").length === 3, 15_000);
+      expect(journal()).not.toContain("user aethera");
+      expect((await cloudnet.cloudnetRest(nodeId, { method: "GET", path: "/api/v3/node", query: {} })).status).toBe(200);
+    }, 2 * MINUTE);
 
     it("13: a revoked node cannot come back", async () => {
       await nodes.revokeNode(nodeId, admin);

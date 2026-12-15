@@ -2550,4 +2550,52 @@ export const de = {
     worldRatio: "Die Welt würde entpackt viel größer als ihre Zip; sie wird abgelehnt.",
     noRoom: "Auf der Platte des Servers ist nicht genug Platz für diese Welt.",
   },
+  networkConsole: {
+    node: "Node",
+    nodeOffline: "{node} (offline)",
+    log: "Ausgabe von {node}",
+    live: "Live",
+    connecting: "Verbinde…",
+    empty: "Noch keine Ausgabe.",
+    command: "Konsolenbefehl",
+    placeholder: "Gib einen Befehl ein, z. B. tasks list",
+    send: "Senden",
+    sending: "Warte auf die Antwort von CloudNet…",
+    gap: "Hier fehlen einige Zeilen.",
+    noOutput: "CloudNet hat ohne Ausgabe geantwortet.",
+    unknown:
+      "CloudNet hat nicht rechtzeitig geantwortet. Der Befehl läuft vielleicht noch: Prüfe die Ausgabe, bevor du ihn noch einmal sendest.",
+    consoleOnly: "Dieser Befehl geht nur in der eigenen Konsole des Nodes, nicht aus dem Panel.",
+    insert: "Einfügen",
+    insertCommand: "{command} einfügen",
+    pasteOneLine: "Nur die erste der {count} eingefügten Zeilen wurde übernommen: Die Konsole nimmt einen Befehl auf einmal.",
+    accessLost: "Du hast keinen Zugriff mehr auf diese Konsole. Melde dich neu an oder frage einen Admin dieses Netzwerks.",
+    offline: "Der Node ist offline. Sobald er wieder da ist, geht die Ausgabe hier weiter.",
+    cloudnetAway: "CloudNet antwortet auf dem Node nicht. Vielleicht startet es gerade oder ist gestoppt.",
+    runnerTooOld: "Der Runner dieses Nodes kennt die CloudNet-Konsole noch nicht. Aktualisiere ihn unter Admin → Nodes.",
+    unreadable: "Die Konsole kann gerade nicht gelesen werden. Das Panel versucht es weiter.",
+    noNodes: "Dieses Netzwerk hat keinen aktiven Node",
+    noNodesHint: "Die Konsole erscheint hier, sobald ein CloudNet-Node dieses Netzwerks installiert und online ist.",
+    hints: {
+      tasksSetup:
+        "Dieser Befehl stellt Fragen in der eigenen Konsole des Nodes und wurde deshalb nicht gesendet. Lege den Task stattdessen mit einzelnen Befehlen an; ersetze, was in spitzen Klammern steht:",
+      shutdown:
+        "Dieser Befehl würde CloudNet auf dem Node beenden und wurde deshalb nicht gesendet. Zum Neustarten nutze „CloudNet neu starten“ unter Admin → Nodes.",
+      confirm: "Hier wartet nichts auf eine Bestätigung, deshalb wurde der Befehl nicht gesendet.",
+    },
+    notes: {
+      createMany:
+        "CloudNet legt die Services an. Wann es fertig ist, sagt es hier nicht, und seine Fortschrittsanzeige schreibt vielleicht einen Fehler in die Ausgabe; `service list` zeigt das Ergebnis.",
+    },
+    errors: {
+      rest: "Befehle, die die REST-Benutzer von CloudNet verwalten, nimmt das Panel nicht an: Es braucht seinen eigenen Benutzer.",
+      lines: "Ein Befehl ist eine einfache Zeile, ohne Zeilenumbrüche oder unsichtbare Zeichen.",
+      invalid: "Ein Befehl hat 1 bis 1024 Zeichen.",
+      busy: "Dein letzter Befehl wartet noch auf eine Antwort. Versuch es gleich noch einmal.",
+      offline: "Der Node ist offline: Der Befehl wurde nicht gesendet.",
+      nodeGone: "Dieser Node gehört nicht mehr zu diesem Netzwerk. Lade die Seite neu.",
+      failed: "Der Befehl konnte nicht gesendet werden.",
+      network: "Das Panel hat nicht geantwortet. Der Befehl wurde vielleicht gesendet: Prüfe die Ausgabe, bevor du ihn noch einmal sendest.",
+    },
+  },
 } satisfies TranslationDict;

@@ -30,7 +30,7 @@ export interface NetworkTab {
 /** In the order they are shown. */
 export const NETWORK_TABS: readonly NetworkTab[] = Object.freeze([
   { id: "services", permission: "network.view", ready: false },
-  { id: "console", permission: "network.node-console", ready: false },
+  { id: "console", permission: "network.node-console", ready: true },
   { id: "templates", permission: "network.templates", ready: false },
   { id: "players", permission: "network.view", ready: false },
   { id: "backups", permission: "network.backups", ready: false },

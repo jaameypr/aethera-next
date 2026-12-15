@@ -39,6 +39,12 @@ const EXPECTED: Record<string, Record<string, Row>> = {
     POST: VIEW_AND_NODES,
     DELETE: VIEW_AND_NODES,
   },
+  "[key]/console/route.ts": {
+    POST: { permission: "network.node-console" },
+  },
+  "[key]/console/stream/route.ts": {
+    GET: { permission: "network.node-console" },
+  },
 };
 
 /** The one route without a network in its path: a user's own networks, and a new one. Its handlers, as written. */
@@ -54,6 +60,22 @@ const SETTINGS = ["dynamic"];
  * here must ask requireNetworkPage or resolveNetworkAccess first.
  */
 const IMPORTERS: Record<string, string[]> = {
+  // The nav entry: whether the user has any network.
+  "src/app/(app)/layout.tsx": ["network-access"],
+  // The pages: each asks requireNetworkPage first, the list shows only the user's own (page-scan.test.ts).
+  "src/app/(app)/networks/[key]/console/page.tsx": ["network-nodes", "page-guard"],
+  "src/app/(app)/networks/[key]/layout.tsx": ["page-guard", "tabs"],
+  "src/app/(app)/networks/[key]/members/page.tsx": ["page-guard"],
+  "src/app/(app)/networks/[key]/nodes/page.tsx": ["page-guard"],
+  "src/app/(app)/networks/[key]/page.tsx": ["page-guard", "tabs"],
+  "src/app/(app)/networks/[key]/settings/page.tsx": ["network-access", "page-guard"],
+  "src/app/(app)/networks/page.tsx": ["network-access", "network-nodes"],
+  // Names and texts only, in the browser.
+  "src/components/networks/add-network-member-dialog.tsx": ["permissions"],
+  "src/components/networks/network-card.tsx": ["permissions"],
+  "src/components/networks/network-console.tsx": ["console-dialogs", "console-text"],
+  "src/components/networks/network-members-panel.tsx": ["permissions"],
+  "src/components/networks/network-tabs.tsx": ["tabs"],
   // The role names of the record.
   "src/lib/db/models/network.ts": ["permissions"],
   // A CloudNet node joins a network by its id; its token's maker must have an open account and still have access.
