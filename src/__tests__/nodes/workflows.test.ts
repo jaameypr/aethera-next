@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { readFileSync } from "node:fs";
+import { generateKeyPairSync } from "node:crypto";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { manifestText } from "@/host/protocol/release";
 
 // The runner image cannot be published from a test. What a test can hold:
 // the workflows build it next to the panel's, and hand its digest to the
@@ -348,6 +353,78 @@ describe("a release of the CloudNet runner", () => {
     expect(signJob).not.toMatch(/\n {4}permissions:\n(?: {6}.*\n)*? {6}\w+: write\n/);
   });
 
+  it("signs in the release environment, whose reviewers and secret the owner keeps", () => {
+    expect(signJob).toMatch(/(^|\n) {4}environment: release\n/);
+    // The only job in it.
+    expect(release.split("\n").filter((line) => /^\s+environment:/.test(line))).toEqual(["    environment: release"]);
+  });
+
+  it("never traces a command of the signing job, which would print the key", () => {
+    const signing = steps(signJob).find((s) => s.includes("openssl pkeyutl -sign")) ?? "";
+    expect(signing).not.toBe("");
+    for (const text of [signJob, signing]) {
+      expect(text).not.toMatch(/(^|[\s;])set\s+(-[A-Za-z]*x|-o\s+xtrace)/m);
+      expect(text).not.toMatch(/(^|\s)-[A-Za-z]*x[A-Za-z]*(\s|$)/m);
+      expect(text).not.toMatch(/xtrace|bash\s+-\w*x/);
+    }
+    expect(signing).toMatch(/^ +shell: bash$/m);
+  });
+
+  /** The script of a step's `run: |`, as the runner writes it to a file. */
+  function runBlock(step: string): string {
+    const lines = step.split("\n");
+    const start = lines.findIndex((l) => /^ +run: \|$/.test(l));
+    expect(start).toBeGreaterThan(0);
+    const body = lines.slice(start + 1);
+    const indent = /^ */.exec(body[0])![0].length;
+    return `${body.map((l) => l.slice(indent)).join("\n")}\n`;
+  }
+
+  // Bash and OpenSSL 3, as on GitHub's ubuntu-latest: the CI's test job runs it.
+  const tools = process.platform === "linux" && ["bash", "openssl"].every((t) => spawnSync("sh", ["-c", `command -v ${t}`]).status === 0);
+  it.skipIf(!tools)("signs and checks with the steps' own shell: a throwaway key's signature passes the check, another key's does not", () => {
+    const ordered = steps(signJob).filter((s) => s.trim() !== "");
+    const sign = runBlock(ordered.find((s) => s.includes("openssl pkeyutl -sign"))!);
+    const check = runBlock(ordered.find((s) => s.includes("openssl pkeyutl -verify"))!);
+    const work = mkdtempSync(path.join(os.tmpdir(), "aethera-release-sign-"));
+    try {
+      const keys = generateKeyPairSync("ed25519");
+      const secret = keys.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
+      const pub = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
+      mkdirSync(path.join(work, "dist/release"), { recursive: true });
+      mkdirSync(path.join(work, "src/host/protocol"), { recursive: true });
+      writeFileSync(path.join(work, "dist/release/aethera-runner-cloudnet.manifest"), manifestText("1.4.0", { amd64: "a".repeat(64), arm64: "b".repeat(64) }));
+      writeFileSync(path.join(work, "sign.sh"), sign);
+      writeFileSync(path.join(work, "check.sh"), check);
+      // As GitHub runs `shell: bash` and a step without one.
+      const bash = (script: string, env: Record<string, string>) =>
+        spawnSync("bash", ["--noprofile", "--norc", "-eo", "pipefail", script], {
+          cwd: work,
+          env: { PATH: process.env.PATH, ...env } as unknown as NodeJS.ProcessEnv,
+          encoding: "utf-8",
+        });
+      // release.ts with the throwaway key: the check reads it from there.
+      writeFileSync(path.join(work, "src/host/protocol/release.ts"), `export const RELEASE_PUBLIC_KEY_PEM = \`${pub}\`;\n`);
+      // The secret as it may be stored: the PEM with or without its last line break.
+      for (const stored of [secret, secret.replace(/\n$/, "")]) {
+        rmSync(path.join(work, "dist/release/aethera-runner-cloudnet.manifest.sig"), { force: true });
+        const signed = bash("sign.sh", { RUNNER_RELEASE_KEY: stored });
+        expect(signed.status, `${signed.stdout}${signed.stderr}`).toBe(0);
+        // The key is never printed.
+        expect(`${signed.stdout}${signed.stderr}`).not.toContain("PRIVATE KEY");
+        const good = bash("check.sh", {});
+        expect(good.status, `${good.stdout}${good.stderr}`).toBe(0);
+      }
+      const other = generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "pem" }).toString();
+      writeFileSync(path.join(work, "src/host/protocol/release.ts"), `export const RELEASE_PUBLIC_KEY_PEM = \`${other}\`;\n`);
+      expect(bash("check.sh", {}).status).not.toBe(0);
+      // No key, no signature.
+      expect(bash("sign.sh", { RUNNER_RELEASE_KEY: "" }).status).not.toBe(0);
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("publishes the panel only after the signature, with the image pinned to that runner, and both executables, the manifest and its signature as assets", () => {
     const job = all.release ?? "";
     expect(job).toMatch(/(^|\n) {4}needs: \[cloudnet-sign\]\n/);
@@ -358,6 +435,11 @@ describe("a release of the CloudNet runner", () => {
     const publish = ordered.findIndex((s) => s.includes("uses: softprops/action-gh-release@"));
     expect(download).toBeGreaterThan(1);
     expect(publish).toBeGreaterThan(download);
+    // Fetched before any image is pushed: a missing asset fails the release
+    // before a panel pinned to it is in the registry.
+    const firstPush = ordered.findIndex((s) => s.includes("uses: docker/build-push-action") && s.includes("push: true"));
+    expect(firstPush).toBeGreaterThan(0);
+    expect(download).toBeLessThan(firstPush);
     // A release that misses one of them is not published at all.
     expect(ordered[publish]).toContain("fail_on_unmatched_files: true\n");
     const files = ordered[publish].split("\n").map((l) => l.trim());
@@ -368,6 +450,26 @@ describe("a release of the CloudNet runner", () => {
       "dist/release/aethera-runner-cloudnet.manifest.sig",
     ]) {
       expect(files, asset).toContain(asset);
+    }
+  });
+
+  it("keeps the fetched executables out of both images: their folder is not in the build context", () => {
+    // `COPY . .` would take them, and Next's trace of the project folder would
+    // put them (about 300 MB) into the panel's image.
+    const fetched = steps(read(".github/workflows/release.yml"))
+      .filter((s) => s.includes("uses: actions/download-artifact"))
+      .map((s) => /\n\s+path: (\S+)(?=\n|$)/.exec(s)?.[1] ?? "(the project folder)");
+    expect(fetched).toContain("dist/release");
+    for (const at of fetched) expect(at).toMatch(/^dist\//);
+    const ignored = read(".dockerignore").split("\n");
+    expect(ignored).toContain("dist");
+    expect(ignored.filter((line) => line.startsWith("!") && line.includes("dist"))).toEqual([]);
+    // Neither image takes anything of it from the context: what they need of
+    // dist, their own build stage makes.
+    for (const file of ["Dockerfile", "Dockerfile.runner"]) {
+      const copies = read(file).split("\n").filter((line) => /^(COPY|ADD) /.test(line) && !line.includes("--from="));
+      expect(copies.length, file).toBeGreaterThan(0);
+      for (const line of copies) expect(line, file).not.toMatch(/\bdist\b/);
     }
   });
 

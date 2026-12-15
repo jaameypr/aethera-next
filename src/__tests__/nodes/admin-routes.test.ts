@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from "vites
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { NextRequest } from "next/server";
+import { RELEASE_PUBLIC_KEY_PEM } from "@/host/protocol/release";
 
 // The admin side of nodes: list, add (an install command, shown once),
 // revoke, and the install script. Every route checks nodes.manage, except
@@ -214,6 +215,9 @@ describe("the install script", () => {
     expect(script).toContain(`\nCN_RUNNER_SHA256_AMD64='${"a".repeat(64)}'\n`);
     expect(script).toContain(`\nCN_RUNNER_SHA256_ARM64='${"b".repeat(64)}'\n`);
     expect(script).toContain("\nCN_RUNNER_BASE='https://github.com/jaameypr/aethera-next/releases/download/v1.4.0'\n");
+    // The runner's manifest is checked with the owner's release key, and no other.
+    expect(script).toContain(`<<'AETHERA_RELEASE_KEY'\n${RELEASE_PUBLIC_KEY_PEM}AETHERA_RELEASE_KEY\n`);
+    expect(script.split("-----BEGIN PUBLIC KEY-----").length - 1).toBe(1);
   });
 
   it("is not served while nodes cannot be added", async () => {

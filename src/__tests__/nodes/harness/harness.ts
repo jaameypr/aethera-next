@@ -423,6 +423,8 @@ export function down(log: (line: string) => void = console.log): void {
     // The CloudNet install's test, its spike and the runner's build.
     "nodes-test-cn-debian",
     "nodes-test-cn-ubuntu",
+    "nodes-test-cn-jammy",
+    "nodes-test-cn-loop",
     "nodes-test-cn-spike",
     "nodes-test-cn-spike-jammy",
     "nodes-test-cn-sea",
