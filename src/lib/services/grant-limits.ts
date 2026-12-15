@@ -297,19 +297,21 @@ export async function adminOffer(actorId: string): Promise<{
   const roles = byName(records);
   const actor = await readActor(actorId, roles);
 
-  const users = await UserModel.find().select("roles permissions").lean<UserRecord[]>();
-  const mayChange = (u: UserRecord) => String(u._id) === actor.id || !holdsMoreThan(heldBy(u, roles), actor.held);
+  const users = await UserModel.find().select("roles permissions enabled").lean<UserRecord[]>();
+  const changeable = new Set(
+    users.filter((u) => String(u._id) === actor.id || !holdsMoreThan(heldBy(u, roles), actor.held)),
+  );
   const alone = (role: RoleRecord): Held => ({ userPermissions: [], rolePermissions: role.permissions ?? [] });
 
   return {
     selfId: actor.id,
-    users: users.filter(mayChange).map((u) => String(u._id)),
+    users: [...changeable].map((u) => String(u._id)),
     givableRoles: records.filter((r) => gainsNotHeld(actor.held, NOTHING, alone(r)).length === 0).map((r) => r.name),
     roles: records
       .filter(
         (r) =>
           !holdsMoreThan(alone(r), actor.held) &&
-          users.filter((u) => (u.roles ?? []).includes(r.name)).every(mayChange),
+          users.every((u) => changeable.has(u) || !(u.roles ?? []).includes(r.name)),
       )
       .map((r) => String(r._id)),
   };
