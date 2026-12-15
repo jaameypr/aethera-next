@@ -13,6 +13,8 @@ import type { NextRequest } from "next/server";
 export interface Session {
   userId: string;
   roles: string[];
+  /** When the login this came with ends, in ms since 1970: a stream that should end with it waits until then. */
+  expiresAt?: number;
 }
 
 // A token runs on after its account was disabled or deleted, or got a new
@@ -29,6 +31,7 @@ const sessionIn = (payload: AccessTokenPayload): TokenSession => ({
   userId: payload.sub,
   roles: payload.roles,
   epoch: payload.epoch ?? 0,
+  ...(payload.exp === undefined ? {} : { expiresAt: payload.exp * 1000 }),
 });
 
 /** Whose token the request carries. Says nothing of the account: for the guards here only. */
