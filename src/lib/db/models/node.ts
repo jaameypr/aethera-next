@@ -54,6 +54,23 @@ export interface NodeUpdate {
   error?: string;
 }
 
+/**
+ * A CloudNet node on the panel's own machine (#64), as its enrollment proved
+ * it. The mark belongs to the machine: it counts only while the panel runs in
+ * the Docker named here (lib/nodes/local-node.ts), so after a move of the
+ * panel the node is one like any other.
+ */
+export interface NodeLocal {
+  /** The id of the Docker the panel ran in when the node enrolled. */
+  engine: string;
+  /** The panel's names for that machine as a host of servers: "local", and the node id of a servers runner there. */
+  hosts: string[];
+  proxyPort: number;
+  servicePorts: [from: number, to: number];
+  memoryMaxMb: number;
+  at: Date;
+}
+
 export interface INode extends Document {
   _id: mongoose.Types.ObjectId;
   name: string;
@@ -64,6 +81,8 @@ export interface INode extends Document {
   network?: mongoose.Types.ObjectId;
   /** The CloudNet version a CloudNet node's runner says it runs (the one its install pinned). */
   cloudnetVersion?: string;
+  /** Set at the enrollment of a CloudNet node on the panel's own machine, never after. */
+  local?: NodeLocal;
   /** The runner's Ed25519 public key (raw, base64url), bound at enrollment. */
   publicKey?: string;
   keyFingerprint?: string;
@@ -137,6 +156,19 @@ const NodeSchema = new Schema<INode>({
     required: [isCloudnet, "A CloudNet node belongs to a network"],
   },
   cloudnetVersion: { type: String, maxlength: 64 },
+  local: {
+    type: new Schema<NodeLocal>(
+      {
+        engine: { type: String, required: true, maxlength: 128 },
+        hosts: { type: [String], required: true },
+        proxyPort: { type: Number, required: true },
+        servicePorts: { type: [Number], required: true },
+        memoryMaxMb: { type: Number, required: true },
+        at: { type: Date, required: true },
+      },
+      { _id: false },
+    ),
+  },
   publicKey: { type: String },
   keyFingerprint: { type: String },
   runnerVersion: { type: String, maxlength: 64 },
@@ -199,6 +231,14 @@ NodeSchema.index(
   {
     unique: true,
     partialFilterExpression: { state: { $in: ["pending", "active"] }, network: { $type: "objectId" } },
+  },
+);
+// One live CloudNet node beside the panel: one per Docker the panel ran in.
+NodeSchema.index(
+  { "local.engine": 1 },
+  {
+    unique: true,
+    partialFilterExpression: { state: { $in: ["pending", "active"] }, "local.engine": { $type: "string" } },
   },
 );
 // A key belongs to one node, ever.

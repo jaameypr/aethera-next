@@ -1,0 +1,64 @@
+import "server-only";
+
+import { connectDB } from "@/lib/db/connection";
+import { NodeModel, type INode } from "@/lib/db/models/node";
+import { panelEngineId } from "@/lib/hosts";
+import type { LocalPorts } from "@/host/rules/local-node";
+
+/**
+ * The one CloudNet node that may run on the panel's own machine (#64).
+ *
+ * A node is marked at its enrollment, with the id of the Docker the panel ran
+ * in then. It is local only while that is the panel's Docker: a move takes
+ * the database along but not the machine, so the old node is an ordinary one
+ * then, and the new machine's place is free.
+ */
+
+export interface LocalNode extends LocalPorts {
+  id: string;
+  name: string;
+  networkId: string;
+  memoryMaxMb: number;
+  /** The host ids that are the panel's machine: "local", and a servers runner's node there. */
+  hosts: string[];
+}
+
+type Marked = Pick<INode, "_id" | "name" | "network" | "local">;
+
+/**
+ * Whether a node's mark is of the Docker the panel runs in now (`engine`).
+ * When Docker does not say which that is (null), a marked node counts: its
+ * ports stay kept.
+ */
+export function isMarkedLocal(node: Pick<INode, "local">, engine: string | null): boolean {
+  if (!node.local?.engine) return false;
+  return engine === null || node.local.engine === engine;
+}
+
+/** The live node on the panel's machine now, or null. Docker is asked only when a node has a mark at all. */
+export async function localNode(): Promise<LocalNode | null> {
+  await connectDB();
+  const marked = await NodeModel.find({
+    role: "cloudnet",
+    state: { $in: ["pending", "active"] },
+    "local.engine": { $type: "string" },
+  })
+    .select("name network local")
+    // The newest first: which one counts while Docker does not answer, after a move of the panel.
+    .sort({ "local.at": -1 })
+    .lean<Marked[]>();
+  if (marked.length === 0) return null;
+  const engine = await panelEngineId();
+  const node = marked.find((one) => isMarkedLocal(one, engine));
+  if (!node?.local) return null;
+  const { proxyPort, servicePorts, memoryMaxMb, hosts } = node.local;
+  return {
+    id: node._id.toString(),
+    name: node.name,
+    networkId: node.network?.toString() ?? "",
+    proxyPort,
+    servicePorts: [servicePorts[0], servicePorts[1]],
+    memoryMaxMb,
+    hosts: [...hosts],
+  };
+}
