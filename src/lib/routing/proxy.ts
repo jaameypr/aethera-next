@@ -39,15 +39,16 @@ function typeEnvOf(server: IServer): string {
 /**
  * The loader the server's software is: what the image runs. That is the TYPE
  * of the server's own env when it sets one (it overrides the panel's: a
- * "spigot" server with TYPE=PURPUR runs Purpur), else a pack's own loader for
- * a pack, else the server's type. A TYPE that is a pack's own (MODRINTH,
- * AUTO_CURSEFORGE) leaves it to the pack's loader.
+ * "spigot" server with TYPE=PURPUR runs Purpur), else for a pack the loader
+ * its settings give (proxyLoader) or the pack's own, else the server's type.
+ * A TYPE that is a pack's own (MODRINTH, AUTO_CURSEFORGE) leaves it to the
+ * pack's loader.
  */
 function loaderOf(server: IServer): string {
   const own = typeEnvOf(server);
   if (own && !PACK_TYPES.has(own)) return own;
   const packed = server.serverType === "modrinth" || server.serverType === "curseforge" || PACK_TYPES.has(own);
-  return (packed ? server.resolvedLoader : (server.serverType ?? server.modLoader) ?? undefined)?.toLowerCase() ?? "";
+  return (packed ? server.proxyLoader || server.resolvedLoader : (server.serverType ?? server.modLoader) ?? undefined)?.toLowerCase() ?? "";
 }
 
 /** The image's TYPE values that install a pack: the software is the pack's loader. */

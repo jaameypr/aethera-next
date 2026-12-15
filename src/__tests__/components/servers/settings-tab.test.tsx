@@ -121,7 +121,20 @@ describe("the loader of a modpack server (#138)", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() => expect(sent).toHaveLength(1));
-    expect(sent[0]).toMatchObject({ resolvedLoader: "neoforge" });
+    expect(sent[0]).toMatchObject({ proxyLoader: "neoforge" });
+    // What the pack says, which its install is made from, is not the user's to set here.
+    expect(sent[0]).not.toHaveProperty("resolvedLoader");
+  });
+
+  it("shows the one set here before the pack's own, and lets go of it once the pack's own is chosen again", async () => {
+    renderPack({ resolvedLoader: "forge", proxyLoader: "neoforge" });
+    const loader = screen.getByLabelText("Loader of the modpack") as HTMLSelectElement;
+    expect(loader.value).toBe("neoforge");
+
+    fireEvent.change(loader, { target: { value: "forge" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ proxyLoader: null });
   });
 
   it("shows the loader a pack has, and sends nothing of it while it is not changed", async () => {
@@ -131,6 +144,7 @@ describe("the loader of a modpack server (#138)", () => {
     fireEvent.change(ram(), { target: { value: "8192" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).not.toHaveProperty("proxyLoader");
     expect(sent[0]).not.toHaveProperty("resolvedLoader");
   });
 

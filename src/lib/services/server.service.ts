@@ -539,6 +539,7 @@ const CONFIG_FIELDS = new Set([
  * What a user may change about a server: its configuration, its name, and
  * whether it starts with the host. Everything else is the panel's: which
  * container it is, whose it is, who may use it, the limits of its blueprint.
+  "proxyLoader",
  *
  * Not among them: `properties`. A server's properties are its
  * server.properties file, changed through server-properties.service.
@@ -569,8 +570,12 @@ export async function updateServer(
   assertNotMoving(server);
 
   // A modpack's loader is a plain name: it becomes the pack's loader in the container's environment.
-  if (patch.resolvedLoader !== undefined && !/^[A-Za-z]{2,24}$/.test(String(patch.resolvedLoader))) {
-    throw badRequest("A loader is a plain name such as fabric, quilt, neoforge or forge");
+  // The one set for the PROXY protocol is none, or a plain name too.
+  for (const [field, value] of [["resolvedLoader", patch.resolvedLoader], ["proxyLoader", patch.proxyLoader]] as const) {
+    if (value === undefined || (field === "proxyLoader" && value === null)) continue;
+    if (typeof value !== "string" || !/^[A-Za-z]{2,24}$/.test(value)) {
+      throw badRequest("A loader is a plain name such as fabric, quilt, neoforge or forge");
+    }
   }
 
   // A new image must be an allowed one; a server keeps the one it has.

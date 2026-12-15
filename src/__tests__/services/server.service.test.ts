@@ -927,6 +927,36 @@ describe("changing a server's settings", () => {
     expect((await ServerModel.findById(serverId).lean())!.resolvedLoader).toBe("neoforge");
   });
 
+  it("keeps the loader set for the PROXY protocol apart from the pack's own, which the install is made from (#138)", async () => {
+    const { serverEnvFromDoc } = await vi.importActual<typeof import("@/lib/docker/helpers")>("@/lib/docker/helpers");
+    const server = await createTestServer();
+    const serverId = server._id.toString();
+    await ServerModel.updateOne(
+      { _id: serverId },
+      { $set: { serverType: "curseforge", packReference: { source: "curseforge", slug: "pack" }, resolvedLoader: "forge" } },
+    );
+    const envNow = async () => serverEnvFromDoc((await ServerModel.findById(serverId).lean())! as never);
+    const installed = await envNow();
+    expect(installed.CF_MODPACK_LOADER).toBe("FORGE");
+
+    for (const bad of ["fabric; rm -rf /", "FABRIC\nX=1", "", "a".repeat(40), 5, { $ne: 1 }]) {
+      await expect(update(serverId, { proxyLoader: bad }), String(bad)).rejects.toThrow(/loader/i);
+    }
+    const { configRevision = 0 } = (await ServerModel.findById(serverId).lean())!;
+    await update(serverId, { proxyLoader: "neoforge" });
+    expect(await ServerModel.findById(serverId).lean()).toMatchObject({
+      proxyLoader: "neoforge",
+      resolvedLoader: "forge",
+      // The container is made with the kind it gives.
+      configRevision: configRevision + 1,
+    });
+    expect(await envNow()).toEqual(installed);
+
+    // Taken back: what the pack says counts again.
+    await update(serverId, { proxyLoader: null });
+    expect((await ServerModel.findById(serverId).lean())!.proxyLoader ?? null).toBeNull();
+  });
+
   it("refuses database operators", async () => {
     const server = await createTestServer();
     const serverId = server._id.toString();
