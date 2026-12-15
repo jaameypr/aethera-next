@@ -98,6 +98,7 @@ const EXPECTED: Record<string, Record<string, Row>> = {
   "[key]/templates/route.ts": { GET: TEMPLATES, POST: TEMPLATES },
   "[key]/templates/transfer/route.ts": { GET: TEMPLATES },
   "[key]/templates/[storage]/[prefix]/[name]/route.ts": { DELETE: TEMPLATES },
+  "[key]/templates/[storage]/[prefix]/[name]/copy/route.ts": { POST: TEMPLATES },
   "[key]/templates/[storage]/[prefix]/[name]/files/route.ts": { GET: TEMPLATES, PUT: TEMPLATES, POST: TEMPLATES, DELETE: TEMPLATES },
   "[key]/templates/[storage]/[prefix]/[name]/download/route.ts": { GET: TEMPLATES },
   "[key]/templates/[storage]/[prefix]/[name]/uploads/[uploadId]/route.ts": { GET: TEMPLATES, PUT: TEMPLATES, DELETE: TEMPLATES },

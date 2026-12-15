@@ -25,6 +25,7 @@ const service = await import("@/lib/networks/templates.service");
 const transfers = await import("@/lib/networks/template-transfers");
 const { resolveNetworkAccess } = await import("@/lib/networks/network-access");
 const { ProjectLogModel } = await import("@/lib/db/models/project-log");
+const { NetworkModel } = await import("@/lib/db/models/network");
 
 const NAME = "local/Lobby/default";
 const REF = { storage: "local", prefix: "Lobby", name: "default" };
@@ -210,6 +211,25 @@ describe("folders and deleting", () => {
       ["server.properties", undefined, undefined],
       ["plugins", true, 2],
     ]);
+  });
+
+  it("stops emptying a folder soon after the right to it is gone", async () => {
+    const at = await place();
+    const now = vi.spyOn(Date, "now");
+    const start = Date.now();
+    try {
+      fake.now.onCall = async (what) => {
+        if (!what.startsWith("DELETE")) return;
+        await NetworkModel.updateOne({ _id: net.id }, { $pull: { members: { userId: user } } });
+        now.mockReturnValue(start + service.RIGHT_AGAIN_MS + 1000);
+      };
+      await expect(service.emptyFolder(at, user, "plugins")).rejects.toMatchObject({ code: "NETWORK_NOT_FOUND" });
+    } finally {
+      now.mockRestore();
+    }
+    // The first of the two was on its way.
+    expect(changes()).toHaveLength(1);
+    expect((await log())[0][1]).toMatchObject({ path: "plugins", result: "failed", error: "NETWORK_NOT_FOUND" });
   });
 
   it("refuses a folder with more files than one request deletes", async () => {

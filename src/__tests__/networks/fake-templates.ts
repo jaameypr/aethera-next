@@ -13,6 +13,12 @@ export class FakeTemplates {
   templates = new Map<string, { files: Map<string, Buffer>; folders: Set<string> }>();
   /** What was asked, as "METHOD path path?". */
   asked: string[] = [];
+  /** The nodes its cluster has, as CloudNet names them: whether each is connected. Its own is Node-1. */
+  cluster: Record<string, boolean> = {};
+  /** The console commands it was given. */
+  commands: string[] = [];
+  /** Each node's own name, where it is asked for that. */
+  names = new Map<string, string>();
   /** Fails the next matching call: by the end of its path. */
   fail: { on: string; error: Error; after?: number } | null = null;
 
@@ -23,8 +29,12 @@ export class FakeTemplates {
     return this.templates.get(name)?.files.get(path)?.toString("utf-8");
   }
 
-  private note(what: string): void {
+  /** Runs before each call is carried out. */
+  onCall: ((what: string) => Promise<void>) | null = null;
+
+  private async note(what: string): Promise<void> {
     this.asked.push(what);
+    await this.onCall?.(what);
     if (!this.fail || !what.includes(this.fail.on)) return;
     if (this.fail.after) {
       this.fail.after--;
@@ -35,11 +45,20 @@ export class FakeTemplates {
     throw error;
   }
 
-  rest = async (_nodeId: string, call: unknown): Promise<RestAnswer> => {
+  rest = async (nodeId: string, call: unknown): Promise<RestAnswer> => {
     const c: RestCall = parseRestCall(call);
-    this.note(`${c.method} ${c.path}${c.query.path ? ` ${c.query.path}` : ""}`);
+    await this.note(`${c.method} ${c.path}${c.query.path ? ` ${c.query.path}` : ""}`);
     const json = (status: number, body: unknown): RestAnswer => ({ status, contentType: "application/json", body: JSON.stringify(body) });
     const done: RestAnswer = { status: 204, contentType: null, body: "" };
+    if (c.path === "/api/v3/node") return json(200, { nodeInfoSnapshot: { node: { uniqueId: this.names.get(nodeId) ?? "Node-1" } } });
+    if (c.path === "/api/v3/cluster") {
+      const nodes = Object.entries({ "Node-1": true, ...this.cluster });
+      return json(200, { nodes: nodes.map(([uniqueId, ready]) => ({ node: { uniqueId }, state: ready ? "READY" : "UNAVAILABLE" })) });
+    }
+    if (c.path === "/api/v3/cluster/Node-1/command") {
+      this.commands.push((c.body as { command: string }).command);
+      return json(200, { lines: [] });
+    }
     if (c.path === "/api/v3/templateStorage") return json(200, { storages: ["local", "../up", 5] });
     if (c.path === "/api/v3/templateStorage/local/templates") {
       return json(200, {
@@ -81,7 +100,7 @@ export class FakeTemplates {
     size: number,
   ): Promise<void> => {
     const c = parseBulkUpload({ ...to, transfer: TRANSFER, size });
-    this.note(`UP ${c.path} ${c.query.path}`);
+    await this.note(`UP ${c.path} ${c.query.path}`);
     const bytes = data instanceof Uint8Array ? Buffer.from(data) : Buffer.from(await new Response(data as never).arrayBuffer());
     if (bytes.byteLength !== size) throw new Error(`Said ${size} bytes, sent ${bytes.byteLength}`);
     const [, s, p, n] = T.exec(c.path)!;
@@ -96,7 +115,7 @@ export class FakeTemplates {
     maxBytes: number,
   ): Promise<{ stream: ReadableStream<Uint8Array>; size: number }> => {
     const c = parseBulkDownload({ ...from, transfer: TRANSFER });
-    this.note(`DOWN ${c.path}${c.query.path ? ` ${c.query.path}` : ""}`);
+    await this.note(`DOWN ${c.path}${c.query.path ? ` ${c.query.path}` : ""}`);
     const [, s, p, n, rest] = T.exec(c.path)!;
     const template = this.templates.get(`${s}/${p}/${n}`);
     let bytes: Buffer | undefined;
