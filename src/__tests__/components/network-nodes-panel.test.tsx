@@ -129,10 +129,22 @@ describe("the Nodes tab", () => {
     await screen.findByText("lobby-1");
     fireEvent.click(screen.getByRole("button", { name: "Revoke lobby-1" }));
     fireEvent.click(await screen.findByRole("button", { name: "Revoke" }));
-    expect(screen.getByText("This cannot be undone.")).toBeTruthy();
+    expect(screen.getByText("Click again to revoke it. This cannot be undone.")).toBeTruthy();
     expect(calls.some((c) => c.key.endsWith("/revoke"))).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
     await waitFor(() => expect(calls.some((c) => c.key === `POST /api/networks/lobby/nodes/${NODE_ID}/revoke`)).toBe(true));
+  });
+
+  it("says that a node's new command ends the one before", async () => {
+    const waiting = { ...NODE, state: "pending", online: false, cloudnetVersion: null };
+    routes["GET /api/networks/lobby/nodes"] = () => ({ status: 200, body: { nodes: [waiting], canManage, setup: { ready: true } } });
+    render(<NetworkNodesPanel networkKey="lobby" />);
+    expect(screen.getByText("Loading nodes")).toBeTruthy();
+    await screen.findByText("lobby-1");
+    expect(screen.queryByText("Loading nodes")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "New command lobby-1" }));
+    expect(await screen.findByText("New command for lobby-1")).toBeTruthy();
+    expect(screen.getByText(/A command you made for it before stops working/)).toBeTruthy();
   });
 
   it("opens the ports dialog on the network's own ports route", async () => {
@@ -339,7 +351,8 @@ describe("the network's CloudNet", () => {
       },
     });
     render(<NetworkNodesPanel networkKey="lobby" />);
-    const status = await screen.findByRole("status");
+    await screen.findByTestId("network-cloudnet");
+    const status = screen.getByRole("status");
     expect(status.textContent).toMatch(/b1 .*services are being stopped/i);
     expect(status.textContent).toMatch(/Survival-1/);
     expect(updateButton()).toBeNull();
@@ -350,13 +363,15 @@ describe("the network's CloudNet", () => {
     const update = { to: "4.0.0-RC17", from: "4.0.0-RC16", at: new Date().toISOString() };
     withCloudnet({ update: { ...update, state: "running", nodes: [{ ...node, name: "a1", state: "waiting", step: "backup" }, { ...node, name: "b1", state: "waiting", step: null }] } });
     const { unmount } = render(<NetworkNodesPanel networkKey="lobby" />);
-    const status = await screen.findByRole("status");
+    await screen.findByTestId("network-cloudnet");
+    const status = screen.getByRole("status");
     expect(status.textContent).toMatch(/a1 waits until the backup on it is done.*b1 waits for its turn/);
     unmount();
 
     withCloudnet({ update: { ...update, state: "failed", nodes: [{ ...node, name: "a1", state: "skipped", step: "backup" }, { ...node, name: "b1", state: "done", step: "start" }] } });
     render(<NetworkNodesPanel networkKey="lobby" />);
-    expect((await screen.findByRole("status")).textContent).toMatch(/a1 left as it was: a backup was still being made or restored there.*b1 updated/);
+    await screen.findByTestId("network-cloudnet");
+    expect(screen.getByRole("status").textContent).toMatch(/a1 left as it was: a backup was still being made or restored there.*b1 updated/);
     fireEvent.click(updateButton()!);
     expect(screen.getByRole("dialog").textContent).toMatch(/waits there for up to 30 minutes/);
   });

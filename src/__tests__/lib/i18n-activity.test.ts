@@ -102,6 +102,8 @@ describe("the network actions (#57)", () => {
       expect(label).toContain("bob");
       expect(label).toContain("Hub");
     }
+    expect(formatActivityLabel(t, "NETWORK_MEMBER_ROLE_CHANGED", "ada", details)).toContain("to Viewer");
+    expect(formatActivityLabel(buildT(de), "NETWORK_MEMBER_ROLE_CHANGED", "ada", details)).toContain("auf Betrachter geändert");
   });
 
   it("says when it is not known whether a change was made, for every change to a network", () => {

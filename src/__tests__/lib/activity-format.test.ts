@@ -334,12 +334,12 @@ describe("formatActivityLabel for a change to a network's template", () => {
   it("says what was in a zip as text that can be seen, and how much is not named", () => {
     const zip = { ...details, zip: "pack\u202egpj.zip", count: 5, paths: ["plugins/a.jar", "b, c\u0000.yml"] };
     expect(formatActivityLabel(t, "NETWORK_TEMPLATE_UNPACKED", "alice", zip)).toBe(
-      'alice unpacked "pack\\u{202e}gpj.zip" with 5 files into template local/Lobby/default of network Lobby net: "plugins/a.jar", "b, c\\u{0}.yml" and 3 more',
+      'alice unpacked "pack\\u{202e}gpj.zip" into template local/Lobby/default of network Lobby net (files: 5): "plugins/a.jar", "b, c\\u{0}.yml" and 3 more',
     );
     expect(formatActivityLabel(t, "NETWORK_TEMPLATE_UNPACKED", "alice", { ...zip, count: 2, result: "failed" })).toMatch(/yml" \(ended in an error/);
     // One without a name, or from before they were noted.
     expect(formatActivityLabel(buildT(de), "NETWORK_TEMPLATE_UNPACKED", "alice", { ...details, count: 5 })).toBe(
-      "alice hat eine Zip mit 5 Dateien in das Template local/Lobby/default des Netzwerks Lobby net entpackt",
+      "alice hat eine Zip in das Template local/Lobby/default des Netzwerks Lobby net entpackt (Dateien: 5)",
     );
   });
 

@@ -19,6 +19,7 @@ import { Input, fieldClassName } from "@/components/ui/input";
 import { useLocale } from "@/context/locale-context";
 import type { NetworkPlayerState } from "@/lib/networks/state-types";
 import { cn } from "@/lib/utils";
+import { whenText } from "./diagram/texts";
 import { networkErrorText } from "./error-text";
 
 interface PlayersAnswer {
@@ -47,7 +48,7 @@ const REFRESH_MS = 5_000;
  * anyway. Every name is shown as text.
  */
 export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   const router = useRouter();
   const routerRef = useRef(router);
   routerRef.current = router;
@@ -162,7 +163,7 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
   const old = data?.stale === true;
   const stateProblem = data?.problem ? networkErrorText({ code: data.problem }, t, t("networkState.errors.failed")) : null;
   const oldText =
-    old && (data.readAt ? t("networkPlayers.stale", { time: new Date(data.readAt).toLocaleTimeString() }) : t("networkPlayers.notRead"));
+    old && (data.readAt ? t("networkPlayers.stale", { time: whenText(data.readAt, locale) }) : t("networkPlayers.notRead"));
   const online = data?.online ?? players.length;
   const visible = matching.slice(0, shown);
 
@@ -177,6 +178,12 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
       </div>
 
       {failed && <p className="text-sm text-destructive">{t("networkPlayers.errors.load")}</p>}
+      {!data && !failed && (
+        <p role="status" className="flex items-center gap-2 py-10 text-sm text-muted-foreground">
+          <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden />
+          {t("networkPlayers.loading")}
+        </p>
+      )}
       {late && !failed && (
         <p role="status" className="text-sm text-warning">
           {t("networkPlayers.refreshFailed")}
@@ -275,7 +282,7 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
                             variant="ghost"
                             size="sm"
                             disabled={old || servers.length === 0}
-                            aria-label={`${t("networkPlayers.send")} ${player.name}`}
+                            aria-label={t("networkPlayers.sendPlayer", { name: player.name })}
                             title={!old && servers.length === 0 ? t("networkPlayers.noServers") : t("networkPlayers.send")}
                             onClick={() => {
                               setProblem(null);
@@ -291,7 +298,8 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
                             size="sm"
                             disabled={old}
                             className="text-destructive hover:bg-destructive/10 hover:text-destructive"
-                            aria-label={`${t("networkPlayers.kick")} ${player.name}`}
+                            aria-label={t("networkPlayers.kickTitle", { name: player.name })}
+                            title={t("networkPlayers.kick")}
                             onClick={() => {
                               setProblem(null);
                               setReason("");

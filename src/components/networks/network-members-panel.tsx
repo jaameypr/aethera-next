@@ -159,7 +159,7 @@ export function NetworkMembersPanel({ networkKey }: { networkKey: string }) {
               {data.owner.username[0]}
             </div>
             <div className="min-w-0 flex-1">
-              <p className="truncate text-sm font-medium">{data.owner.username}</p>
+              <p className="truncate text-sm font-medium" title={data.owner.username}>{data.owner.username}</p>
               <RoleBadge role="owner" />
             </div>
             <Crown className="h-4 w-4 text-warning" aria-hidden />
@@ -179,7 +179,7 @@ export function NetworkMembersPanel({ networkKey }: { networkKey: string }) {
                 {m.username[0]}
               </div>
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-medium">{m.username}</p>
+                <p className="truncate text-sm font-medium" title={m.username}>{m.username}</p>
                 <RoleBadge role={m.role} />
               </div>
               {canManage && (

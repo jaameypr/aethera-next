@@ -1,5 +1,6 @@
 import { interpolate, type TFunction } from "@/lib/i18n/index";
 import { formatBytes } from "@/lib/formatters";
+import { NETWORK_ROLES } from "@/lib/networks/permissions";
 import { visibleText } from "./visible-text";
 
 /** Moves and "empty this host": their details name hosts, the panel's machine as "local". */
@@ -87,6 +88,13 @@ function hostOf(t: TFunction, value: unknown): string {
   return value == null || value === "" || value === "local" ? t("servers.hosts.local") : String(value);
 }
 
+/** A role in a network by the name its pages give it; any other as it was logged. */
+function roleOf(t: TFunction, action: string, role: unknown): string {
+  return action.startsWith("NETWORK_MEMBER_") && NETWORK_ROLES.some((one) => one === role)
+    ? t(`networks.roles.${String(role)}`)
+    : String(role ?? "");
+}
+
 /** Names of the panel's own nodes, one after the other. */
 function namesOf(value: unknown): string {
   return Array.isArray(value) ? value.map((name) => visibleText(String(name))).join(", ") : "";
@@ -137,7 +145,7 @@ export function activityLabelParts(
     // A move names its server `name` (other actions may use that key for something else).
     server: String(details.serverName ?? details.server ?? (move ? details.name : undefined) ?? ""),
     member: String(details.memberUsername ?? details.member ?? ""),
-    role: String(details.role ?? ""),
+    role: roleOf(t, action, details.role),
     from: move ? hostOf(t, details.from) : String(details.from ?? ""),
     to: move ? hostOf(t, details.to) : visibleText(String(details.to ?? "")),
     node: String(details.nodeName ?? ""),

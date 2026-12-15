@@ -13,7 +13,7 @@ export const shortName = (t: { prefix: string; name: string }) => `${t.prefix}/$
 
 export function TemplateNameText({ prefix, name }: { prefix: string; name: string }) {
   return (
-    <span className="min-w-0 truncate text-sm" title={shortName({ prefix, name })}>
+    <span className="min-w-0 text-sm wrap-anywhere">
       <span className="text-muted-foreground">{prefix}/</span>
       <span className="font-medium">{name}</span>
     </span>
