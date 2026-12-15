@@ -128,7 +128,7 @@ describe("what a node answers", () => {
   });
 
   it("names backups by their id and their service", () => {
-    const kept = { backup: ID, service: SERVICE, createdAt: 1, size: 5, sha256: "a".repeat(64), entries: 2, bytes: 9, skipped: 0, saved: "saved" };
+    const kept = { backup: ID, service: SERVICE, createdAt: 1, size: 5, sha256: "a".repeat(64), entries: 2, bytes: 9, skipped: 0, cut: 0, saved: "saved" };
     expect(parseBackupKept(kept)).toEqual(kept);
     expect(() => parseBackupKept({ ...kept, backup: "x" })).toThrow();
     expect(() => parseBackupKept({ ...kept, saved: "yes" })).toThrow();

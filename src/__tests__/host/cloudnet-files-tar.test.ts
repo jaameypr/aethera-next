@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { spawnSync } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, truncate, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { pack as tarPack, type Headers } from "tar-stream";
@@ -27,7 +27,7 @@ const held = async (name: string): Promise<HeldFolder> => (await holdFolderInsid
 async function packed(limits = LIMITS): Promise<Buffer> {
   const folder = await held("from");
   try {
-    return await gathered(packFolder(folder, limits));
+    return await gathered(packFolder(folder, limits, () => false));
   } finally {
     await folder.close();
   }
@@ -68,6 +68,30 @@ describe("an archive of a folder", () => {
     expect(await readFile(path.join(to, "wörld", long), "utf-8")).toBe("long");
     const [a, b] = await Promise.all(["from", "to"].map((dir) => stat(path.join(base, dir, "block"))));
     expect(Math.floor(b.mtimeMs / 1000)).toBe(Math.floor(a.mtimeMs / 1000));
+  });
+
+  it("says how many files got shorter while they were read, apart from what is not in it", async () => {
+    const file = path.join(base, "from", "latest.log");
+    await writeFile(file, Buffer.alloc(1_000_000, 7));
+    const folder = await held("from");
+    try {
+      const made = packFolder(folder, LIMITS, () => false);
+      const parts: Buffer[] = [];
+      for (;;) {
+        const { done, value } = await made.next();
+        if (done) {
+          expect(value).toEqual({ entries: 1, bytes: 1_000_000, skipped: 0, cut: 1 });
+          break;
+        }
+        // Its header is out: the server starts its log anew.
+        if (!parts.length) await truncate(file, 10);
+        parts.push(value);
+      }
+      // Still an archive that can be read to its end.
+      expect(await unpacked(Buffer.concat(parts))).toEqual({ entries: 1, bytes: 1_000_000 });
+    } finally {
+      await folder.close();
+    }
   });
 
   it("is one any tar reads", async () => {

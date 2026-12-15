@@ -397,6 +397,6 @@ describe("what a service's folder holds", () => {
         break;
       }
     }
-    expect(end).toMatchObject({ entries: 2, bytes: 2, skipped: 1 });
+    expect(end).toMatchObject({ entries: 2, bytes: 2, skipped: 1, cut: 0 });
   });
 });

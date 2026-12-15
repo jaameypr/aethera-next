@@ -29,6 +29,7 @@ import {
   type FolderList,
 } from "../../protocol/cloudnet-files";
 import { READ_TEXT_MAX } from "./request";
+import { fetchesAnew } from "./server-kind";
 import { packFolder, unpackInto, type Packed, type TarLimits } from "./tar";
 
 /**
@@ -203,9 +204,10 @@ export class ServiceFiles {
   async measure(service: string): Promise<Measured> {
     await this.need(service);
     const sum = { entries: 0, bytes: 0 };
+    let anew = false;
     const count = async (folder: HeldFolder, depth: number): Promise<void> => {
       for (const { name } of await folder.names()) {
-        if (isLeftOutOfBackup(name, depth)) continue;
+        if (isLeftOutOfBackup(name, depth, anew)) continue;
         const stats = await folder.look(name);
         if (stats?.isFile()) {
           sum.entries++;
@@ -227,6 +229,7 @@ export class ServiceFiles {
     };
     const folder = await this.hold(this.at(service));
     try {
+      anew = await fetchesAnew(folder);
       await count(folder, 0);
     } finally {
       await folder.close();
@@ -273,8 +276,9 @@ export class ServiceFiles {
     return (async function* () {
       try {
         const limits = { entries: BACKUP_ENTRIES_MAX, bytes: BACKUP_BYTES_MAX };
+        const anew = backup && (await fetchesAnew(folder));
         return yield* packFolder(folder, limits, (name, depth) =>
-          backup ? isLeftOutOfBackup(name, depth) : isOwnName(name, parts.length + depth),
+          backup ? isLeftOutOfBackup(name, depth, anew) : isOwnName(name, parts.length + depth),
         );
       } finally {
         await folder.close();
@@ -317,7 +321,11 @@ export class ServiceFiles {
 
   /** What no backup holds goes along from the folder before, where there is nothing of its name. */
   private async takeOver(from: string[], to: string[]): Promise<void> {
-    for (const name of KEPT_AT_RESTORE) await moveInside(this.root, [...from, name], [...to, name]).catch(() => {});
+    for (const name of KEPT_AT_RESTORE) {
+      // rename() replaces a file or an empty folder without a word.
+      if (await lookInside(this.root, [...to, name])) continue;
+      await moveInside(this.root, [...from, name], [...to, name]).catch(() => {});
+    }
   }
 
   /** The folder from before the swap takes its place again. Nothing to do where there is none. */

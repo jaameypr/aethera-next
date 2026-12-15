@@ -193,7 +193,7 @@ export class ServiceBackups {
     return this.job({ service, backup, work: "restore" }, () =>
       this.d.store.using(backup, async (kept) => {
         if (kept.service !== service) throw new HostError("REFUSED", "This backup is another service's");
-        if (this.changing.has(service)) throw new HostError("BACKUP_BUSY", "A file of this service is being changed: restore the backup once that is done");
+        if (this.changing.has(service)) throw new HostError("FILES_CHANGING", "A file of this service is being changed: restore the backup once that is done");
         const { files, journal, maintenance } = this.d;
         await this.staticFacts(service);
         const free = await files.free(service);

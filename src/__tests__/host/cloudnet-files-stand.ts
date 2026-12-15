@@ -67,7 +67,8 @@ export async function filesStand(o: { admit?: () => Promise<string | null>; aliv
     connections,
     close: async () => {
       await new Promise((resolve) => server.close(resolve));
-      await rm(base, { recursive: true, force: true });
+      // A runner of the test may still be writing its last note.
+      await rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 20 });
     },
   };
 }

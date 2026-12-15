@@ -107,7 +107,7 @@ describe("a backup of a running server", () => {
     const made = await backups.create(S, ID);
     expect(cloudnet.commands).toEqual(["save-off", "save-all flush", "save-on"]);
     expect(s.saving).toBe(true);
-    expect(made).toMatchObject({ saved: "saved", entries: 2, bytes: 5, skipped: 0 });
+    expect(made).toMatchObject({ saved: "saved", entries: 2, bytes: 5, skipped: 0, cut: 0 });
     const archive = await readFile(path.join(dir, `${ID}.tar.gz`));
     expect(made).toMatchObject({ size: archive.byteLength, sha256: createHash("sha256").update(archive).digest("hex") });
     expect(await store.list()).toEqual([{ ...made, backup: ID, service: S, createdAt: expect.any(Number) }]);
@@ -122,9 +122,46 @@ describe("a backup of a running server", () => {
     expect(await backups.create(S, ID)).toMatchObject({ saved: "saved" });
   });
 
-  it("holds nothing of CloudNet's own folder, whose key would be in it, nor what a start makes anew", async () => {
+  const fetched = ["libraries", "versions", "cache"];
+  /** A service's folder with what servers have there, and a loader an installer put there. */
+  async function server(paper: boolean, ...loader: string[]) {
+    for (const name of [".inject", "temp", ...fetched]) {
+      await mkdir(path.join(stand.folder, name));
+      await writeFile(path.join(stand.folder, name, `of-${name}.jar`), "x");
+    }
+    if (paper) await writeFile(path.join(stand.folder, "cache", "mojang_26.2.jar"), "x");
+    if (loader.length) await mkdir(path.join(stand.folder, "libraries", ...loader), { recursive: true });
+  }
+  async function packedNames(): Promise<string> {
     cloudnet.add(S);
-    for (const name of [".inject", "libraries", "versions", "cache", "temp"]) {
+    const { backups, store } = await runner();
+    await backups.create(S, ID);
+    return gunzipSync(await gathered(store.read(await store.meta(ID)))).toString("latin1");
+  }
+
+  it("leaves out the libraries of a Paper server, which fetches them at each start", async () => {
+    await server(true);
+    const tar = await packedNames();
+    expect(tar).toContain("world/level.dat");
+    for (const name of [".inject", "temp", ...fetched]) expect(tar).not.toContain(`of-${name}`);
+  });
+
+  it.each<[string, boolean, string[]]>([
+    ["nobody knows", false, []],
+    ["Forge", false, ["net", "minecraftforge", "forge"]],
+    ["NeoForge where a Paper server was before", true, ["net", "neoforged", "neoforge"]],
+    ["Fabric", false, ["net", "fabricmc", "fabric-loader"]],
+    ["Fabric where a Paper server was before", true, ["net", "fabricmc", "fabric-loader"]],
+  ])("holds the libraries of a server that would not start without them: %s", async (_what, paper, loader) => {
+    await server(paper, ...loader);
+    const tar = await packedNames();
+    for (const name of fetched) expect(tar).toContain(`${name}/of-${name}.jar`);
+    for (const name of [".inject", "temp"]) expect(tar).not.toContain(`of-${name}`);
+  });
+
+  it("holds nothing of CloudNet's own folder, whose key would be in it, nor what CloudNet makes anew", async () => {
+    cloudnet.add(S);
+    for (const name of [".inject", "temp"]) {
       await mkdir(path.join(stand.folder, name));
       await writeFile(path.join(stand.folder, name, "left-out.jar"), "x");
     }
@@ -374,13 +411,30 @@ describe("a restore", () => {
     expect(changes()).toEqual([`PATCH /api/v3/service/${S}/lifecycle stop`, `PATCH /api/v3/service/${S}/lifecycle start`]);
   });
 
-  it("leaves what a start makes anew as it is: no backup holds it", async () => {
-    await mkdir(path.join(stand.folder, "libraries"));
-    await writeFile(path.join(stand.folder, "libraries", "forge.jar"), "made once");
+  it("leaves what the backup does not hold as it is, and replaces what it holds", async () => {
+    for (const name of ["libraries", "cache", "versions"]) await mkdir(path.join(stand.folder, name));
+    await writeFile(path.join(stand.folder, "cache", "mojang_26.2.jar"), "x");
+    await writeFile(path.join(stand.folder, "libraries", "paper.jar"), "fetched");
     const { backups } = await backedUp();
     await backups.restore(S, ID);
-    expect(await readFile(path.join(stand.folder, "libraries", "forge.jar"), "utf-8")).toBe("made once");
+    expect(await readFile(path.join(stand.folder, "libraries", "paper.jar"), "utf-8")).toBe("fetched");
     expect(await readFile(path.join(stand.folder, ".wrapper", "wrapper.json"), "utf-8")).toContain("secret");
+  });
+
+  it("brings back the libraries a server had, not those of another kind that was put there since", async () => {
+    await mkdir(path.join(stand.folder, "libraries"));
+    await mkdir(path.join(stand.folder, "versions"));
+    await writeFile(path.join(stand.folder, "libraries", "loader.jar"), "old");
+    await writeFile(path.join(stand.folder, "cache"), "old");
+    const { backups } = await backedUp();
+    await writeFile(path.join(stand.folder, "libraries", "loader.jar"), "new");
+    await writeFile(path.join(stand.folder, "cache"), "new");
+    await writeFile(path.join(stand.folder, "versions", "new.jar"), "new");
+    await backups.restore(S, ID);
+    expect(await readFile(path.join(stand.folder, "libraries", "loader.jar"), "utf-8")).toBe("old");
+    // A file, and on Linux an empty folder, a rename replaces without a word.
+    expect(await readFile(path.join(stand.folder, "cache"), "utf-8")).toBe("old");
+    expect(await readdir(path.join(stand.folder, "versions"))).toEqual([]);
   });
 
   it("replaces nothing before no process works in the folder any more", async () => {
@@ -590,8 +644,10 @@ describe("a restore", () => {
     // The helper's own look at the folder, as on Linux: there is none.
     const next = await runner({ working: stand.client.working.bind(stand.client) });
     next.backups.recover();
-    await until(() => s.running);
+    await until(() => Object.keys(next.journal.now.restores).length === 0);
+    expect(s.running).toBe(true);
     expect(await level()).toBe("day 2, burnt down");
+    await cleared();
   });
 
   it("is not held up by what cannot be removed next to the folder, and lets the service run", async () => {
@@ -712,7 +768,7 @@ describe("a restore", () => {
     const { backups } = await backedUp();
     let written!: () => void;
     const write = backups.change(S, () => new Promise<void>((resolve) => (written = resolve)));
-    await expect(backups.restore(S, ID)).rejects.toMatchObject({ code: "BACKUP_BUSY" });
+    await expect(backups.restore(S, ID)).rejects.toMatchObject({ code: "FILES_CHANGING" });
     expect(await level()).toBe("day 2, burnt down");
     written();
     await write;

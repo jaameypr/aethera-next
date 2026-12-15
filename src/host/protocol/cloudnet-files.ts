@@ -88,13 +88,12 @@ const NAME_MAX_BYTES = 255;
  * not read, not written, not in a backup. CloudNet writes it at each start.
  */
 export const WRAPPER_FOLDER = ".wrapper";
-/**
- * Folders at the top of a service's that CloudNet and the server make anew
- * at a start: not in a backup. A restore leaves those that are there.
- */
-const MADE_AT_START = new Set([WRAPPER_FOLDER, ".inject", "libraries", "versions", "cache", "temp"]);
-/** Those a restore takes over from the folder before: some servers (Forge) make their libraries only once. */
-export const KEPT_AT_RESTORE: readonly string[] = [...MADE_AT_START].filter((name) => name !== "temp");
+/** Folders at the top of a service's that CloudNet makes anew at a start: not in a backup. */
+const MADE_AT_START = new Set([WRAPPER_FOLDER, ".inject", "temp"]);
+/** Those a server may fetch anew itself: which one does is server-kind.ts's to say, and only then is a backup without them. */
+const FETCHED_AT_START = new Set(["libraries", "versions", "cache"]);
+/** Those a restore takes over from the folder before where the backup has none. */
+export const KEPT_AT_RESTORE: readonly string[] = [WRAPPER_FOLDER, ".inject", ...FETCHED_AT_START];
 /** Files the node writes itself on the way to a write that is whole or not at all: left out everywhere. */
 const OWN_TEMP = /^\.aethera-[0-9a-f]{12}\.tmp$/;
 
@@ -119,9 +118,9 @@ export function isOwnName(name: string, depth: number): boolean {
   return (depth === 0 && name === WRAPPER_FOLDER) || OWN_TEMP.test(name);
 }
 
-/** Whether what stands there is left out of a backup. */
-export function isLeftOutOfBackup(name: string, depth: number): boolean {
-  return (depth === 0 && MADE_AT_START.has(name)) || isOwnName(name, depth);
+/** Whether what stands there is left out of a backup. `anew`: of a server that fetches its libraries at a start. */
+export function isLeftOutOfBackup(name: string, depth: number, anew: boolean): boolean {
+  return (depth === 0 && (MADE_AT_START.has(name) || (anew && FETCHED_AT_START.has(name)))) || isOwnName(name, depth);
 }
 
 /**
@@ -316,10 +315,12 @@ export interface BackupMade {
   bytes: number;
   /** Links, pipes and what vanished while it was read: not in the archive. */
   skipped: number;
+  /** Files that got shorter while they were read: in the archive, with zeros at their end. */
+  cut: number;
   saved: SaveState;
 }
 
-const MADE = ["size", "sha256", "entries", "bytes", "skipped", "saved"];
+const MADE = ["size", "sha256", "entries", "bytes", "skipped", "cut", "saved"];
 
 function made(o: Record<string, unknown>): BackupMade {
   if (typeof o.sha256 !== "string" || !SHA256.test(o.sha256)) fail("Not a checksum");
@@ -330,6 +331,7 @@ function made(o: Record<string, unknown>): BackupMade {
     entries: whole(o.entries, 0, BACKUP_ENTRIES_MAX, "a count of files"),
     bytes: amount(o.bytes, "a size"),
     skipped: amount(o.skipped, "a count of files"),
+    cut: amount(o.cut, "a count of files"),
     saved: o.saved as SaveState,
   };
 }
@@ -387,7 +389,7 @@ export const BACKUP_JOBS_MAX = 2;
 /** More than that may be listed: restores that are brought to their end after a stop. */
 const RUNNING_MAX = 16;
 export const RESTORES_LEFT_MAX = 64;
-const TASK_NAME_MAX = 120;
+export const TASK_NAME_MAX = 120;
 
 export function parseBackupList(value: unknown): BackupList {
   const o = object(value, ["backups", "running", "left"]);
