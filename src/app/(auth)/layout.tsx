@@ -11,7 +11,7 @@ export default function AuthLayout({
   children: React.ReactNode;
 }) {
   return (
-    <div className="relative flex min-h-dvh items-center justify-center px-4 py-20">
+    <main className="relative flex min-h-dvh items-center justify-center px-4 py-20">
       <div className="absolute right-4 top-4 z-10 flex items-center gap-3">
         <ThemeSwitcher />
         <LanguageSwitcher side="bottom" align="end" />
@@ -19,6 +19,6 @@ export default function AuthLayout({
       <div className="glass relative z-10 w-full max-w-md rounded-2xl p-1.5">
         {children}
       </div>
-    </div>
+    </main>
   );
 }

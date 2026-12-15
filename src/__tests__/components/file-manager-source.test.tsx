@@ -107,6 +107,20 @@ describe("what is offered", () => {
     expect(one.remove).toHaveBeenCalledWith("plugins", true);
     expect(toast.success).toHaveBeenCalledWith("Files gone");
   });
+
+  it("takes files into a folder from its menu, whose items the keyboard reaches", async () => {
+    const one = source({ can: { upload: true } });
+    render(<FileManager source={one} />);
+    fireEvent.contextMenu(await screen.findByText("plugins"));
+    const picker = screen.getByTestId<HTMLInputElement>("upload-into-plugins");
+    const asked = vi.spyOn(picker, "click").mockImplementation(() => {});
+    await click(screen.findByRole("menuitem", { name: "Upload here" }));
+    expect(asked).toHaveBeenCalledTimes(1);
+    const file = new File(["x"], "b.yml");
+    await act(async () => fireEvent.change(picker, { target: { files: [file] } }));
+    await waitFor(() => expect(one.upload).toHaveBeenCalled());
+    expect(vi.mocked(one.upload).mock.calls[0][0]).toBe("plugins/b.yml");
+  });
 });
 
 describe("a folder with very many entries", () => {
@@ -133,6 +147,21 @@ describe("the editor", () => {
     expect(one.write).toHaveBeenLastCalledWith("server.properties", "motd=new", "v1");
     await act(async () => fireEvent.click(save()));
     expect(one.write).toHaveBeenLastCalledWith("server.properties", "motd=new", "v2");
+  });
+
+  it("has the browser ask before the page goes with changes that are not saved, and only then", async () => {
+    const asks = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    render(<FileManager source={source()} />);
+    await open();
+    expect(asks()).toBe(false);
+    fireEvent.change(editor(), { target: { value: "motd=new" } });
+    expect(asks()).toBe(true);
+    await act(async () => fireEvent.click(save()));
+    expect(asks()).toBe(false);
   });
 
   it("saves nothing before the file was read, or when it could not be", async () => {

@@ -106,9 +106,12 @@ describe("the Services tab", () => {
     render(<NetworkServicesPanel networkKey="hub" canChange={false} />);
     await screen.findByText("Lobby-1");
     expect(screen.queryAllByRole("button")).toEqual([]);
+    // Nor are they sent to a console they may not open.
+    expect(screen.queryByText(/for its console/)).toBeNull();
     cleanup();
     render(<NetworkServicesPanel networkKey="hub" canChange />);
     await screen.findByText("Lobby-1");
+    expect(screen.getByText(/for its console/)).toBeTruthy();
     expect([button("Start Lobby-1"), button("Stop Lobby-1")].map((b) => b.disabled)).toEqual([true, false]);
   });
 

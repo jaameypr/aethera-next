@@ -77,7 +77,7 @@ export function LoginForm() {
         >
           <CardHeader className="text-center">
             <Logo size={56} priority className="mx-auto mb-2 rounded-2xl shadow-z2" />
-            <CardTitle className="text-2xl">
+            <CardTitle role="heading" aria-level={1} className="text-2xl">
               {process.env.NEXT_PUBLIC_APP_NAME || "Aethera"}
             </CardTitle>
             <CardDescription>{t("auth.login.subtitle")}</CardDescription>

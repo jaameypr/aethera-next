@@ -91,7 +91,7 @@ function runnerNode(node: NetworkNodeView, runner: RunnerView | undefined): Runn
  * else those controls are not drawn. The server decides on every call all
  * the same.
  */
-export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
+export function NetworkNodesPanel({ networkKey, canUseTemplates = false }: { networkKey: string; canUseTemplates?: boolean }) {
   const { t } = useLocale();
   const router = useRouter();
   // The loader must not change with the router object, or it would load again at every render.
@@ -251,6 +251,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
           networkKey={networkKey}
           view={cluster.view}
           canManage={canManage}
+          canUseTemplates={canUseTemplates}
           onChanged={clusterChanged}
           onStandalone={(node) => setClusterDialog({ kind: "standalone", id: node.id })}
         />

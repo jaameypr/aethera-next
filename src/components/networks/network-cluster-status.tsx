@@ -22,12 +22,15 @@ export function NetworkClusterStatus({
   networkKey,
   view,
   canManage,
+  canUseTemplates,
   onChanged,
   onStandalone,
 }: {
   networkKey: string;
   view: ClusterView;
   canManage: boolean;
+  /** What to mind in a cluster is said to who makes tasks and templates, or connects its nodes: nobody else can do a thing about it. */
+  canUseTemplates: boolean;
   onChanged: () => void;
   /** Asks before it: that restarts CloudNet. */
   onStandalone: (node: { id: string; name: string }) => void;
@@ -153,7 +156,7 @@ export function NetworkClusterStatus({
         </Notice>
       )}
 
-      {several && (
+      {several && (canManage || canUseTemplates) && (
         <div className="space-y-2 rounded-xl border border-border px-4 py-3 text-sm text-muted-foreground">
           <p>{t("networkCluster.intro.templates")}</p>
           <Example text={t("networkCluster.intro.templatesExample")} />

@@ -211,9 +211,9 @@ describe("the Nodes tab", () => {
     const waiting = { ...NODE, state: "pending", online: false, cloudnetVersion: null };
     routes["GET /api/networks/lobby/nodes"] = () => ({ status: 200, body: { nodes: [waiting], canManage, setup: { ready: true } } });
     render(<NetworkNodesPanel networkKey="lobby" />);
-    expect(screen.getByText("Loading nodes")).toBeTruthy();
+    expect(screen.getByText("Loading nodes…")).toBeTruthy();
     await screen.findByText("lobby-1");
-    expect(screen.queryByText("Loading nodes")).toBeNull();
+    expect(screen.queryByText("Loading nodes…")).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "New command lobby-1" }));
     expect(await screen.findByText("New command for lobby-1")).toBeTruthy();
     expect(screen.getByText(/A command you made for it before stops working/)).toBeTruthy();

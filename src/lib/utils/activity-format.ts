@@ -1,6 +1,5 @@
 import { interpolate, type TFunction } from "@/lib/i18n/index";
 import { formatBytes } from "@/lib/formatters";
-import { NETWORK_ROLES } from "@/lib/networks/permissions";
 import { visibleText } from "./visible-text";
 
 /** Moves and "empty this host": their details name hosts, the panel's machine as "local". */
@@ -95,9 +94,12 @@ function hostOf(t: TFunction, value: unknown): string {
   return value == null || value === "" || value === "local" ? t("servers.hosts.local") : String(value);
 }
 
+/** The roles of a network's members that have a name (`networks.roles`). */
+const NETWORK_ROLES = new Set<unknown>(["admin", "manager", "viewer"]);
+
 /** A role in a network by the name its pages give it; any other as it was logged. */
 function roleOf(t: TFunction, action: string, role: unknown): string {
-  return action.startsWith("NETWORK_MEMBER_") && NETWORK_ROLES.some((one) => one === role)
+  return action.startsWith("NETWORK_MEMBER_") && NETWORK_ROLES.has(role)
     ? t(`networks.roles.${String(role)}`)
     : String(role ?? "");
 }

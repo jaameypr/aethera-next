@@ -228,9 +228,17 @@ export function FileManager({ source }: { source: FileSource }) {
     setRead((known) => new Map([...known].filter(([folder]) => folder !== path && !folder.startsWith(`${path}/`))));
   }
 
+  const dirty = opened !== null && opened.path === selectedFile && fileContent !== opened.saved;
+  // The browser asks before the page is closed or loaded anew with changes that are not saved.
+  useEffect(() => {
+    if (!dirty) return;
+    const ask = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener("beforeunload", ask);
+    return () => window.removeEventListener("beforeunload", ask);
+  }, [dirty]);
+
   /** Opens a file somebody chose, but asks first where the open one would lose changes. */
   function choose(filepath: string) {
-    const dirty = opened !== null && opened.path === selectedFile && fileContent !== opened.saved;
     if (!dirty) void handleSelect(filepath);
     else if (filepath !== opened.path) setPendingAction({ type: "leave", path: opened.path, to: filepath });
   }
@@ -970,6 +978,7 @@ function TreeNode({
   // A source that lists by folder is asked for one only when it is opened.
   const [open, setOpen] = useState(depth < 1 && !can.listsByFolder);
   const [reading, setReading] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
   const unread = can.listsByFolder && node.children === undefined;
 
   async function readFolder() {
@@ -1120,17 +1129,10 @@ function TreeNode({
             </ContextMenuItem>
           )}
           {can.upload && (
-            // Custom label-based item so the file picker opens correctly
-            <label className="flex w-full cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none transition-colors hover:bg-muted">
-              <Upload className="h-4 w-4 shrink-0" />
+            <ContextMenuItem onSelect={() => picker.current?.click()}>
+              <Upload />
               {t("servers.files.uploadHere")}
-              <input
-                type="file"
-                multiple
-                className="hidden"
-                onChange={(e) => onUploadInput(e, node.path)}
-              />
-            </label>
+            </ContextMenuItem>
           )}
           {can.removeFolder && (
             <>
@@ -1145,6 +1147,17 @@ function TreeNode({
             </>
           )}
         </ContextMenuContent>
+        {/* Outside the menu, which is gone before the files are chosen. */}
+        {can.upload && (
+          <input
+            ref={picker}
+            type="file"
+            multiple
+            data-testid={`upload-into-${node.path}`}
+            className="hidden"
+            onChange={(e) => onUploadInput(e, node.path)}
+          />
+        )}
       </ContextMenu>
     );
   }
