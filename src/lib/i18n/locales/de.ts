@@ -3229,7 +3229,6 @@ export const de = {
     someZip: "eine Zip",
     morePaths: "{paths} und {count} weitere",
     subtitle: "Woraus die Services des Netzwerks bestehen. CloudNet kopiert ein Template in einen Service, wenn es ihn erstellt.",
-    node: "Node",
     noNode: "Noch kein Node",
     noNodeHint: "Die Templates liegen auf den CloudNet-Nodes des Netzwerks. Füge zuerst einen Node hinzu.",
     refresh: "Aktualisieren",
@@ -3273,16 +3272,40 @@ export const de = {
     uploadFailed: "Die Zip konnte nicht entpackt werden.",
     explain:
       "Änderungen kommen bei einem Service an, wenn CloudNet ihn erstellt: bei einem rotierenden beim nächsten Start, bei einem statischen nur beim Anlegen. Dateien hier können sich von selbst ändern, während CloudNet eine Version installiert.",
+    warnTrust: "Ein Plugin, das du hier ablegst, läuft wie jedes andere Plugin als Code auf dem Node, und zwar in jedem Service des Spielmodus.",
+    rolesRunCode:
+      "Admins und Manager können Plugins in Dateien und Templates ablegen, und ein Plugin läuft als Code auf den Nodes. Gib diese Rollen nur Leuten, denen du das anvertraust.",
+    /** Each node of a cluster has its own copy of the templates; CloudNet sends one to the others only when told to. */
+    copy: {
+      picker: "Templates auf Node",
+      perNode: "Jeder Node hat seine eigene Kopie der Templates im Speicher local, und ein Service entsteht aus der Kopie des Nodes, auf dem er startet. Du siehst gerade die von {node}.",
+      button: "Auf die anderen Nodes kopieren",
+      behind: "{name} wurde auf {node} geändert. Die anderen Nodes haben noch die alten Dateien.",
+      stillAway: "Nicht erreicht: {nodes}. Dort liegen vielleicht noch die alten Dateien von {name}. Kopiere es noch einmal, sobald die Verbindung wieder da ist.",
+      title: "{name} auf die anderen Nodes kopieren?",
+      desc: "CloudNet schickt das Template so, wie es jetzt auf {node} ist, an diese Nodes:",
+      others: "Die anderen Nodes",
+      offline: "{node} (offline)",
+      replaces:
+        "Ihre Kopie wird ganz ersetzt: Dateien, die es nur dort gibt, werden gelöscht, und geänderte werden überschrieben. Das lässt sich nicht rückgängig machen.",
+      awayNote: "Ein Node, der gerade weg ist, bekommt nichts, auch nicht wenn er zurückkommt. Kopiere es dann noch einmal.",
+      confirm: "Auf den anderen Nodes ersetzen",
+      sent: "{name} ist unterwegs zu {nodes}. Ein großes Template braucht einen Moment.",
+      notReached: "nicht erreicht: {nodes}",
+      deleteOnlyHere: "Nur die Kopie auf {node} wird gelöscht. Die anderen Nodes behalten ihre, und Services dort benutzen sie weiter.",
+    },
     leftOut: "{count} Dateien haben Namen, die das Panel nicht öffnen kann. Sie stehen hier nicht.",
     folderDeleteAsk:
       "Alle Dateien in {path} werden einzeln gelöscht. Die leeren Ordner bleiben: CloudNet kann keinen entfernen oder umbenennen. Dateien hinter einem Link auf einen anderen Ordner gehen mit.",
     folderDeleted: "Die Dateien im Ordner wurden gelöscht",
+    folderDropHint: "Oder packe alles in eine Zip und nimm „Zip entpacken“.",
     /** The one large transfer of a node, while it runs. */
     transfer: {
       upload: "Gerade wird eine Datei in {template} abgelegt.",
       unpack: "Gerade wird eine Zip in {template} entpackt.",
       download: "Gerade wird eine Datei aus {template} geholt.",
       pack: "CloudNet packt gerade {template} als Zip.",
+      push: "{template} wird gerade an die anderen Nodes geschickt.",
       writing: "Ein Service, der jetzt startet, bekommt vielleicht nur einen Teil davon.",
       slow: "Bis das fertig ist, antwortet CloudNet auf diesem Node auf alles andere später, auch in der Konsole.",
     },
@@ -3302,12 +3325,14 @@ export const de = {
       templateName: "Ein Name hat 1 bis 64 Buchstaben, Ziffern, Punkte, Binde- und Unterstriche und beginnt nicht mit einem Punkt.",
       pathInvalid: "Diesen Namen oder Pfad nimmt das Panel nicht an.",
       notFound: "Das gibt es nicht mehr.",
-    folderDropHint: "Oder packe alles in eine Zip und nimm „Zip entpacken“.",
       fileExists: "Etwas mit diesem Namen gibt es schon.",
       tooLarge: "Das ist zu groß.",
       treeTooLarge: "Das Template hat zu viele Dateien, um sie hier aufzulisten. Lade es stattdessen als Zip herunter.",
       folderTooLarge: "Der Ordner hat zu viele Dateien, um sie auf einmal zu löschen. Lösche seine Unterordner einzeln.",
       transferBusy: "Auf diesem Node läuft gerade eine andere große Übertragung. Versuch es noch einmal, wenn sie fertig ist.",
+      otherNodeBusy: "Auf einem der anderen Nodes läuft gerade eine große Übertragung. Versuch es noch einmal, wenn sie fertig ist.",
+      noOtherNode: "Gerade ist kein anderer Node mit diesem verbunden, also wurde nichts kopiert. Welche verbunden sind, steht im Tab Nodes.",
+      storageShared: "Alle Nodes benutzen diesen Speicher gemeinsam, also gibt es nichts zu kopieren.",
       busy: "Der Node ist beschäftigt. Versuch es gleich noch einmal.",
       packFailed: "CloudNet hat das Template nicht rechtzeitig gepackt: Es hat dafür 30 Sekunden. Lade die großen Dateien einzeln herunter.",
       noDiskRoom: "Auf der Festplatte des Nodes ist nicht genug Platz frei.",
@@ -3343,6 +3368,8 @@ export const de = {
       makeFailed: "Das konnte nicht angelegt werden.",
       notText: "Diese Datei ist kein reiner Text und wird hier nicht geöffnet. Lade sie stattdessen herunter.",
       searchOpened: "Gesucht wird nur in Ordnern, die du geöffnet hast.",
+      folderDropped: "{name} ist ein Ordner, und ein Ordner lässt sich nicht als Ganzes hochladen. Öffne ihn und zieh die Dateien darin hierher.",
+      foldersDropped: "{count} davon sind Ordner, und ein Ordner lässt sich nicht als Ganzes hochladen. Öffne sie und zieh die Dateien darin hierher.",
       clearSearch: "Suche leeren",
       emptyFolder: "Leer",
       showMore: "Mehr anzeigen (noch {count})",
@@ -3372,8 +3399,6 @@ export const de = {
       proxyVersion: "Legt das neueste Velocity in dieses Template.",
       lobbyCreate: "Legt den Task Lobby für einen Minecraft-Server an.",
       lobbyMemory: "Gibt der Lobby 1024 MB Arbeitsspeicher.",
-      folderDropped: "{name} ist ein Ordner, und ein Ordner lässt sich nicht als Ganzes hochladen. Öffne ihn und zieh die Dateien darin hierher.",
-      foldersDropped: "{count} davon sind Ordner, und ein Ordner lässt sich nicht als Ganzes hochladen. Öffne sie und zieh die Dateien darin hierher.",
       lobbyTemplate:
         "Legt das Template der Lobby an, schon so eingestellt, dass sie Spieler vom Proxy annimmt. Das muss vor dem nächsten Befehl passieren.",
       lobbyVersion:
@@ -3701,7 +3726,7 @@ export const de = {
       waiting:
         "{node} läuft bisher für sich allein. Verbinde ihn, damit Services des Netzwerks auf ihm laufen können und der Proxy sie erreicht. Dabei startet CloudNet neu, such dir also einen ruhigen Moment aus.",
       templates:
-        "Templates und die Dateien statischer Services liegen auf jeder Maschine für sich: CloudNet kopiert sie nicht auf die anderen Nodes. Ein Task braucht seine Templates auf jedem Node, auf dem er läuft. In der Konsole des Nodes, der sie hat, kopiert dieser Befehl eines auf die anderen, und zwar über das, was sie unter diesem Namen haben:",
+        "Templates und die Dateien statischer Services liegen auf jeder Maschine für sich: CloudNet kopiert sie nicht auf die anderen Nodes. Ein Task braucht seine Templates auf jedem Node, auf dem er läuft. „Auf die anderen Nodes kopieren“ im Tab Templates schickt eines dorthin, und zwar über das, was sie unter diesem Namen haben. In der Konsole des Nodes, der es hat, macht dieser Befehl dasselbe:",
       templatesExample: "cluster push templates local:Lobby/default",
       reconnect: "Nodes finden sich, wenn CloudNet startet. Einer, der eine Weile getrennt war, bleibt allein, bis du ihn wieder verbindest.",
     },

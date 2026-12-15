@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { useLocale } from "@/context/locale-context";
-import { NETWORK_ROLES, type NetworkMemberRole } from "@/lib/networks/permissions";
+import { networkPermissionsOf, NETWORK_ROLES, type NetworkMemberRole } from "@/lib/networks/permissions";
 import { networkErrorText } from "./error-text";
 
 interface UserResult {
@@ -193,7 +193,10 @@ export function AddNetworkMemberDialog({
                 </option>
               ))}
             </select>
-            <p className="text-xs text-muted-foreground">{t(`networks.members.roleDesc.${role}`)}</p>
+            <p className="text-xs text-muted-foreground">
+              {t(`networks.members.roleDesc.${role}`)}
+              {networkPermissionsOf(role).has("network.templates") && ` ${t("networkTemplates.rolesRunCode")}`}
+            </p>
           </div>
 
           {error && <p className="text-sm text-destructive">{error}</p>}

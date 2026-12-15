@@ -150,6 +150,7 @@ export function NetworkMembersPanel({ networkKey }: { networkKey: string }) {
       </div>
 
       {error && <p className="text-sm text-destructive">{error}</p>}
+      {canManage && <p className="max-w-2xl text-xs text-muted-foreground">{t("networkTemplates.rolesRunCode")}</p>}
 
       <div className="space-y-2">
         <Card>

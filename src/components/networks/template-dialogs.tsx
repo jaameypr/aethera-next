@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { toast } from "sonner";
-import { AlertTriangle, Loader2, Trash2 } from "lucide-react";
+import { AlertTriangle, Copy, Loader2, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -132,7 +132,18 @@ export function CreateTemplateDialog({
 }
 
 /** Asks before a template is deleted, and says what CloudNet does with links in it: it empties what they lead to. */
-export function DeleteTemplateDialog({ at, onClose, onDeleted }: { at: TemplateAt; onClose: () => void; onDeleted: () => void }) {
+export function DeleteTemplateDialog({
+  at,
+  onlyOn,
+  onClose,
+  onDeleted,
+}: {
+  at: TemplateAt;
+  /** The node it is deleted on, where others keep their own. */
+  onlyOn: string | null;
+  onClose: () => void;
+  onDeleted: () => void;
+}) {
   const { t } = useLocale();
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -157,6 +168,7 @@ export function DeleteTemplateDialog({ at, onClose, onDeleted }: { at: TemplateA
           <DialogTitle className="break-words">{t("networkTemplates.deleteTitle", { name: shortName(at) })}</DialogTitle>
           <DialogDescription>{t("networkTemplates.deleteDesc")}</DialogDescription>
         </DialogHeader>
+        {onlyOn !== null && <p className="break-words text-sm">{t("networkTemplates.copy.deleteOnlyHere", { node: onlyOn })}</p>}
         <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-sm">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
           <span>{t("networkTemplates.deleteLinks")}</span>
@@ -173,6 +185,82 @@ export function DeleteTemplateDialog({ at, onClose, onDeleted }: { at: TemplateA
           <Button variant="destructive" disabled={busy} onClick={() => void remove()}>
             {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin motion-reduce:animate-none" /> : <Trash2 className="mr-1 h-4 w-4" />}
             {t("networkTemplates.deleteButton")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+/** What a copy to the other nodes came to: the names of those it was sent to, and of those that were away. */
+export interface TemplateCopied {
+  nodes: string[];
+  away: string[];
+}
+
+/** Asks before the other nodes' copy of a template is replaced by this one's: CloudNet replaces all of it there. */
+export function CopyTemplateDialog({
+  at,
+  from,
+  others,
+  onClose,
+  onCopied,
+}: {
+  at: TemplateAt;
+  /** The name of the node it is taken from. */
+  from: string;
+  others: { name: string; online: boolean }[];
+  onClose: () => void;
+  onCopied: (to: TemplateCopied) => void;
+}) {
+  const { t } = useLocale();
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<string | null>(null);
+
+  async function copy() {
+    setBusy(true);
+    setProblem(null);
+    const res = await fetch(templateUrl(at, "copy"), { method: "POST" }).catch(() => null);
+    const to = res?.ok ? ((await res.json().catch(() => null)) as TemplateCopied | null) : null;
+    if (to) {
+      onCopied(to);
+      return;
+    }
+    setProblem(templateErrorText(res && (await codeOf(res)), t));
+    setBusy(false);
+  }
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle className="break-words">{t("networkTemplates.copy.title", { name: shortName(at) })}</DialogTitle>
+          <DialogDescription className="break-words">{t("networkTemplates.copy.desc", { node: from })}</DialogDescription>
+        </DialogHeader>
+        <ul className="list-disc space-y-0.5 pl-5 text-sm" aria-label={t("networkTemplates.copy.others")}>
+          {others.map((node) => (
+            <li key={node.name} className="break-words">
+              {node.online ? node.name : t("networkTemplates.copy.offline", { node: node.name })}
+            </li>
+          ))}
+        </ul>
+        <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-sm">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
+          <span>{t("networkTemplates.copy.replaces")}</span>
+        </div>
+        <p className="text-sm text-muted-foreground">{t("networkTemplates.copy.awayNote")}</p>
+        {problem && (
+          <p role="alert" className="text-sm text-destructive">
+            {problem}
+          </p>
+        )}
+        <DialogFooter>
+          <Button variant="outline" disabled={busy} onClick={onClose}>
+            {t("networkTemplates.cancel")}
+          </Button>
+          <Button variant="destructive" disabled={busy} onClick={() => void copy()}>
+            {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin motion-reduce:animate-none" /> : <Copy className="mr-1 h-4 w-4" />}
+            {t("networkTemplates.copy.confirm")}
           </Button>
         </DialogFooter>
       </DialogContent>
