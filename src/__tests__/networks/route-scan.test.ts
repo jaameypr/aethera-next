@@ -69,6 +69,8 @@ const SETTINGS = ["dynamic"];
  * here must ask requireNetworkPage or resolveNetworkAccess first.
  */
 const IMPORTERS: Record<string, string[]> = {
+  // The overview of every network: the page asks requirePermission("nodes.manage") first.
+  "src/app/(app)/admin/nodes/page.tsx": ["network-state"],
   // The nav entry: whether the user has any network.
   "src/app/(app)/layout.tsx": ["network-access"],
   // The pages: each asks requireNetworkPage first, the list shows only the user's own (page-scan.test.ts).

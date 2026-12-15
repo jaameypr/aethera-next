@@ -42,6 +42,8 @@ import { cn, copyToClipboard } from "@/lib/utils";
 import type { TFunction } from "@/lib/i18n/index";
 import type { FirewallState } from "@/host/types";
 import { HostFigures } from "@/components/hosts/host-figures";
+import { NodesOverview } from "@/components/networks/diagram/nodes-overview";
+import type { OverviewNetworkRow } from "@/components/networks/diagram/overview";
 import { NodeSettingsDialog, type ProjectOption } from "./node-settings-dialog";
 import { EmptyHostDialog, type EmptySource } from "./empty-host-dialog";
 import { EmptyHostRun } from "./empty-host-run";
@@ -386,6 +388,7 @@ export function NodesPanel({
   projects = [],
   pollMs = 2_000,
   updateCommand: initialUpdateCommand = null,
+  networks,
 }: {
   initialLocal: LocalHostView;
   initialNodes: NodeView[];
@@ -396,6 +399,8 @@ export function NodesPanel({
   pollMs?: number;
   /** The command that updates a runner by hand on its node; null without the panel's https address. */
   updateCommand?: string | null;
+  /** The panel's networks, for the overview over the list; without them there is none. */
+  networks?: OverviewNetworkRow[];
 }) {
   const { t } = useLocale();
   const [local, setLocal] = useState(initialLocal);
@@ -586,6 +591,8 @@ export function NodesPanel({
       )}
 
       <RunnerBanner nodes={serversNodes} t={t} />
+
+      {networks && <NodesOverview local={local} nodes={nodes} networks={networks} />}
 
       <div className="space-y-2">
         <Card data-testid="node-row" className="animate-fade-in">
