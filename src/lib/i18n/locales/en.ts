@@ -2295,6 +2295,7 @@ export const en = {
     ACCESS_NOT_HELD: "You can only grant server permissions you hold on this server yourself.",
     ACCESS_HOLDS_MORE: "This user holds more on this server than you do.",
     ACCESS_OWNER_ONLY: "Only the project's owner changes the access of the owner and the project's admins.",
+    WRONG_PASSWORD: "The current password is not correct.",
     CHANGED_MEANWHILE: "This was changed in the meantime. Reload and try again.",
     LAST_SUPERADMIN: "This is the last account that holds every permission. Give them to another account first.",
     INVALID_PERMISSION:

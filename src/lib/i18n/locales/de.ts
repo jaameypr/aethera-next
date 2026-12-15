@@ -2307,6 +2307,7 @@ export const de = {
     ACCESS_NOT_HELD: "Du kannst nur Server-Berechtigungen vergeben, die du auf diesem Server selbst hast.",
     ACCESS_HOLDS_MORE: "Dieser Benutzer hat auf diesem Server mehr Rechte als du.",
     ACCESS_OWNER_ONLY: "Nur der Projektinhaber ändert den Zugriff des Inhabers und der Projekt-Admins.",
+    WRONG_PASSWORD: "Das aktuelle Passwort stimmt nicht.",
     CHANGED_MEANWHILE: "Das wurde inzwischen geändert. Lade neu und versuch es noch einmal.",
     LAST_SUPERADMIN: "Das ist das letzte Konto mit allen Berechtigungen. Gib sie zuerst einem anderen Konto.",
     INVALID_PERMISSION:

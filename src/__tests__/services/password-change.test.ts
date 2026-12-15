@@ -82,6 +82,18 @@ beforeEach(async () => {
 const opens = async (password: string) => compare(password, (await UserModel.findById(id).lean())!.passwordHash);
 const change = () => changePasswordAction({ currentPassword: STOLEN, newPassword: THIEFS });
 
+async function overApi(data: { currentPassword: string; newPassword: string }): Promise<Response> {
+  const { POST } = await import("@/app/api/users/[userId]/change-password/route");
+  return POST(
+    new NextRequest(`http://localhost/api/users/${id}/change-password`, {
+      method: "POST",
+      headers: { cookie: `access_token=${token}`, "content-type": "application/json" },
+      body: JSON.stringify(data),
+    }),
+    { params: Promise.resolve({ userId: id }) },
+  );
+}
+
 /** Lets `meanwhile` land while the new password is hashed. */
 function meanwhile<T>(run: () => Promise<T>) {
   const { hold, landed } = landing("accounts", run);
@@ -111,17 +123,18 @@ describe("changing one's password", () => {
     expect(await opens(STOLEN)).toBe(true);
   });
 
+  it("says in a code that the current one is wrong, and no more of the account than that", async () => {
+    const wrong = { currentPassword: "not-the-password", newPassword: THIEFS };
+    expect(await changePasswordAction(wrong)).toEqual({ refusal: "WRONG_PASSWORD" });
+    const response = await overApi(wrong);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: "Current password is incorrect", code: "WRONG_PASSWORD" });
+    expect(await opens(STOLEN)).toBe(true);
+  });
+
   it("answers the API with 409", async () => {
     const landed = meanwhile(() => service.resetPassword(id));
-    const { POST } = await import("@/app/api/users/[userId]/change-password/route");
-    const response = await POST(
-      new NextRequest(`http://localhost/api/users/${id}/change-password`, {
-        method: "POST",
-        headers: { cookie: `access_token=${token}`, "content-type": "application/json" },
-        body: JSON.stringify({ currentPassword: STOLEN, newPassword: THIEFS }),
-      }),
-      { params: Promise.resolve({ userId: id }) },
-    );
+    const response = await overApi({ currentPassword: STOLEN, newPassword: THIEFS });
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ code: "CHANGED_MEANWHILE" });
     await landed();

@@ -26,6 +26,8 @@ export const ACCESS_REFUSAL_CODES = [
   "ACCESS_HOLDS_MORE",
   /** Changing the access of the project's owner or an admin: the owner's to change. */
   "ACCESS_OWNER_ONLY",
+  /** Changing one's password with another than the account's. */
+  "WRONG_PASSWORD",
   /** What was checked changed before the write: reload and try again. */
   "CHANGED_MEANWHILE",
   /** A change that leaves no enabled account holding everything. */

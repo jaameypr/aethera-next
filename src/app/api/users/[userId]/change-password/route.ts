@@ -33,12 +33,6 @@ export const POST = withAuth(async (req: NextRequest, { session, params }) => {
     await goOnAfterNewPassword(account, req.cookies, response.cookies);
     return response;
   } catch (error) {
-    if (
-      error instanceof Error &&
-      error.message === "Current password is incorrect"
-    ) {
-      return Response.json({ error: error.message }, { status: 400 });
-    }
     return errorResponse(error);
   }
 });

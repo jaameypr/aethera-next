@@ -23,7 +23,7 @@ export async function changePasswordAction(data: {
     const jar = await cookies();
     await goOnAfterNewPassword(account, jar, jar);
   } catch (err) {
-    // Another password was set meanwhile: the dialog says so in its user's words.
+    // The current one is wrong, or another was set meanwhile: the dialog says so in its user's words.
     const refusal = accessRefusalOf(err);
     if (refusal) return refusal;
     throw err;

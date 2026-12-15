@@ -222,7 +222,7 @@ export async function changePassword(
   if (!user) throw new Error("User not found");
 
   const valid = await comparePassword(data.currentPassword, user.passwordHash);
-  if (!valid) throw new Error("Current password is incorrect");
+  if (!valid) throw new AccessRefusalError(400, "Current password is incorrect", "WRONG_PASSWORD");
 
   const passwordHash = await hashPassword(data.newPassword);
   // In turn: it changes the record an admin's change may just have checked.
