@@ -83,6 +83,15 @@ export const PROJECT_LOG_ACTIONS = [
   "NETWORK_MEMBER_REMOVED",
   /** A CloudNet node console command, with its full text (`command`) and `outcome`: requested, hint or refused (`reason`). */
   "NETWORK_CONSOLE_COMMAND",
+  /**
+   * A service of a network was started, stopped or restarted (networkId, networkKey, networkName, service, task, static,
+   * nodeId, nodeName; `result`: "requested" until its end is known, "refused" or "unknown"; `created`: CloudNet made it again).
+   */
+  "NETWORK_SERVICE_STARTED",
+  "NETWORK_SERVICE_STOPPED",
+  "NETWORK_SERVICE_RESTARTED",
+  /** A line for a service's console, with its full text (`command`) and `outcome`: requested or refused (`reason`). */
+  "NETWORK_SERVICE_COMMAND",
 ] as const;
 
 export { NODES_LOG_KEY } from "@/lib/constants/nodes";

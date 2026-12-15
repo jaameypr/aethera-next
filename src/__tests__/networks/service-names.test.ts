@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { isServiceName, serviceHref, serviceNameOf } from "@/lib/networks/service-names";
+import { isServiceName, nextNumber, numberOf, serviceHref, serviceNameOf } from "@/lib/networks/service-names";
 import { SERVICE_TABS, serviceTabHref, visibleServiceTabs } from "@/lib/networks/service-tabs";
 import { networkPermissionsOf } from "@/lib/networks/permissions";
 
@@ -19,6 +19,21 @@ describe("a service's name", () => {
   ])("%j is none", (name) => {
     expect(serviceNameOf(name)).toBeNull();
     if (typeof name !== "string" || !name.includes("%")) expect(isServiceName(name)).toBe(false);
+  });
+});
+
+describe("a service's number", () => {
+  it("is what its name adds to its task's", () => {
+    expect(numberOf("Lobby", "Lobby-12")).toEqual({ splitter: "-", number: 12 });
+    expect(numberOf("Lobby", "Lobby_#1")).toEqual({ splitter: "_#", number: 1 });
+    for (const name of ["Lobby2-1", "Lobby", "Lobby-", "Hub-1", "Lobby1", "Lobby-1x"]) expect(numberOf("Lobby", name), name).toBeNull();
+  });
+
+  it("is the lowest free one for the next, as CloudNet counts", () => {
+    expect(nextNumber("Lobby", [])).toBe(1);
+    expect(nextNumber("Lobby", ["Lobby-1", "Lobby-2", "Lobby-4"])).toBe(3);
+    expect(nextNumber("Lobby", ["Lobby-2"])).toBe(1);
+    expect(nextNumber("Lobby", ["Lobby-1", "odd"])).toBeNull();
   });
 });
 

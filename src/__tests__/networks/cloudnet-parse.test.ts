@@ -49,6 +49,7 @@ describe("a service", () => {
       cpuPercent: 12.3,
       memory: { usedBytes: 134_217_728, maxBytes: 536_870_912 },
       port: 45001,
+      autoDelete: true,
     });
   });
 
@@ -71,6 +72,8 @@ describe("a service", () => {
     ["a CPU of -1", ["processSnapshot", "cpuUsage"], -1, { cpuPercent: null }],
     ["a CPU that is a text", ["processSnapshot", "cpuUsage"], "0.5", { cpuPercent: null }],
     ["no heap limit", ["processSnapshot", "maxHeapMemory"], -1, { memory: null }],
+    ["one that is kept when it stops", ["configuration", "autoDeleteOnStop"], false, { autoDelete: false }],
+    ["no word on whether it is kept", ["configuration", "autoDeleteOnStop"], "yes", { autoDelete: null }],
     ["no configured port", ["configuration", "port"], undefined, { port: 44955 }],
     ["a port past the last", ["configuration", "port"], 70000, { port: 44955 }],
     ["no properties", ["properties"], undefined, { players: null, maxPlayers: null, motd: null, phase: "starting" }],

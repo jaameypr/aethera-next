@@ -8,17 +8,24 @@ import type { ServicePhase } from "@/lib/networks/state-types";
 /** How often a page asks for the services' state (ms). */
 export const SERVICE_POLL_MS = 4000;
 
-const PHASE_STYLE: Record<ServicePhase, { badge: string; pulse: boolean }> = {
+/** The phases, and what the panel knows beyond them: it told the service to stop. */
+type ShownPhase = ServicePhase | "stopping" | "restarting";
+
+const PHASE_STYLE: Record<ShownPhase, { badge: string; pulse: boolean }> = {
   starting: { badge: "bg-warning-muted text-warning", pulse: true },
   running: { badge: "bg-brand-muted text-brand", pulse: true },
   inRound: { badge: "bg-info-muted text-info", pulse: true },
+  stopping: { badge: "bg-warning-muted text-warning", pulse: true },
+  restarting: { badge: "bg-warning-muted text-warning", pulse: true },
   stopped: { badge: "bg-muted text-muted-foreground", pulse: false },
 };
 const UNKNOWN = { badge: "bg-muted text-muted-foreground", pulse: false };
 
 /** A service's state as a badge. `stale`: the last one that was known, so nothing in it moves. */
-export function PhaseBadge({ phase, stale = false }: { phase: ServicePhase | null; stale?: boolean }) {
+export function PhaseBadge({ service, stale = false }: { service: Pick<ServiceView, "phase" | "stopping">; stale?: boolean }) {
   const { t } = useLocale();
+  const { stopping } = service;
+  const phase: ShownPhase | null = stopping ? (stopping.restart ? "restarting" : "stopping") : service.phase;
   const style = phase === null ? UNKNOWN : PHASE_STYLE[phase];
   return (
     <span

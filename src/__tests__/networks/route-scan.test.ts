@@ -54,6 +54,15 @@ const EXPECTED: Record<string, Record<string, Row>> = {
   "[key]/services/[name]/route.ts": {
     GET: { permission: "network.view" },
   },
+  "[key]/services/[name]/lifecycle/route.ts": {
+    POST: { permission: "network.services" },
+  },
+  "[key]/services/[name]/command/route.ts": {
+    POST: { permission: "network.console" },
+  },
+  "[key]/services/[name]/log/route.ts": {
+    GET: { permission: "network.console" },
+  },
 };
 
 /** The one route without a network in its path: a user's own networks, and a new one. Its handlers, as written. */

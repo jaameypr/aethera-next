@@ -84,7 +84,15 @@ export const ACTION_GROUPS: ActionGroup[] = [
   },
   {
     key: "network",
-    actions: ["NETWORK_CREATED", "NETWORK_UPDATED", "NETWORK_CONSOLE_COMMAND"],
+    actions: [
+      "NETWORK_CREATED",
+      "NETWORK_UPDATED",
+      "NETWORK_CONSOLE_COMMAND",
+      "NETWORK_SERVICE_STARTED",
+      "NETWORK_SERVICE_STOPPED",
+      "NETWORK_SERVICE_RESTARTED",
+      "NETWORK_SERVICE_COMMAND",
+    ],
   },
 ];
 

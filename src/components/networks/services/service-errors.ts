@@ -8,8 +8,13 @@ import { networkErrorText, type FailedBody } from "../error-text";
 const CODE_KEYS: Readonly<Record<string, string>> = {
   SERVICE_GONE: "networkServices.errors.gone",
   SERVICE_BUSY: "networkServices.errors.busy",
+  SERVICE_STOPPING: "networkServices.errors.stopping",
+  SERVICE_NO_STOP_COMMAND: "networkServices.errors.noStopCommand",
   SERVICE_NOT_RUNNING: "networkServices.errors.notRunning",
   SERVICE_NOT_NEXT: "networkServices.errors.notNext",
+  SERVICE_OTHER_NODE: "networkServices.errors.otherNode",
+  SERVICE_NOT_STARTED: "networkServices.errors.notStarted",
+  SERVICE_NO_RESTART: "networkServices.errors.noRestart",
   NODE_OFFLINE: "networkServices.errors.nodeOffline",
   HOST_UNREACHABLE: "networkServices.errors.nodeOffline",
   CLOUDNET_UNREACHABLE: "networkServices.errors.cloudnetAway",

@@ -45,20 +45,25 @@ function field(value: unknown, name: string): unknown {
   return value !== null && typeof value === "object" ? (value as Record<string, unknown>)[name] : undefined;
 }
 
-/** CloudNet's answer as JSON. A status that is no success (with the title or detail it gave), and no JSON, are a CloudnetAnswerError. */
-export function readJson(answer: RestAnswer): unknown {
+/** Throws a CloudnetAnswerError for a status that is no success, with the title or detail CloudNet gave. */
+export function assertSuccess(answer: RestAnswer): void {
+  if (answer.status >= 200 && answer.status <= 299) return;
   const body = parsed(answer.body);
-  if (answer.status < 200 || answer.status > 299) {
-    const text = [field(body, "title"), field(body, "detail")].find((v) => typeof v === "string" && v.trim() !== "");
-    const said = sanitizeConsoleLine(text).trim().slice(0, REASON_MAX);
-    throw new CloudnetAnswerError(`CloudNet answered ${answer.status}${said ? `: ${said}` : ""}`, { status: answer.status, said });
-  }
+  const text = [field(body, "title"), field(body, "detail")].find((v) => typeof v === "string" && v.trim() !== "");
+  const said = sanitizeConsoleLine(text).trim().slice(0, REASON_MAX);
+  throw new CloudnetAnswerError(`CloudNet answered ${answer.status}${said ? `: ${said}` : ""}`, { status: answer.status, said });
+}
+
+/** CloudNet's answer as JSON. A status that is no success, and no JSON, are a CloudnetAnswerError. */
+export function readJson(answer: RestAnswer): unknown {
+  assertSuccess(answer);
+  const body = parsed(answer.body);
   if (body === undefined) throw new CloudnetAnswerError("CloudNet answered with something that is not JSON");
   return body;
 }
 
 /** The texts of the answer's `lines`. */
-function linesOf(answer: RestAnswer): string[] {
+export function linesOf(answer: RestAnswer): string[] {
   const lines = field(readJson(answer), "lines");
   if (!Array.isArray(lines)) throw new CloudnetAnswerError("CloudNet answered without any lines");
   return lines.filter((line): line is string => typeof line === "string");
@@ -68,7 +73,7 @@ function linesOf(answer: RestAnswer): string[] {
  * A call that only a runner from #57 on takes. An older one refuses its path
  * by itself: told as what to do about it.
  */
-async function consoleCall(nodeId: string, call: RestCall): Promise<RestAnswer> {
+export async function consoleCall(nodeId: string, call: RestCall): Promise<RestAnswer> {
   try {
     return await cloudnetRest(nodeId, call);
   } catch (err) {

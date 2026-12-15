@@ -11,7 +11,7 @@ import { usePolled } from "@/lib/hooks/use-polled";
 import { isServiceName, serviceHref } from "@/lib/networks/service-names";
 import type { ServiceView, ServicesAnswer } from "@/lib/networks/service-types";
 import { cn } from "@/lib/utils";
-import { ServiceActions } from "./service-actions";
+import { ServiceActions, ServiceActionsNote } from "./service-actions";
 import { PhaseBadge, SERVICE_POLL_MS, StateNotice, playersText } from "./service-parts";
 
 /**
@@ -113,7 +113,7 @@ function ServiceRow({
               // A name the panel's addresses do not take: shown, but it has no page.
               <span className="min-w-0 break-all font-medium">{service.name}</span>
             )}
-            <PhaseBadge phase={service.phase} stale={stale} />
+            <PhaseBadge service={service} stale={stale} />
           </div>
           <p className="break-all text-sm text-muted-foreground">
             {t(service.static ? "networkServices.modeStatic" : "networkServices.modeRotating", { mode: service.task })}
@@ -132,6 +132,11 @@ function ServiceRow({
         {canChange && isServiceName(service.name) && (
           <div className="ml-auto">
             <ServiceActions networkKey={networkKey} service={service} disabled={stale || nodeAway} compact onChanged={onChanged} />
+          </div>
+        )}
+        {canChange && (
+          <div className="basis-full empty:hidden">
+            <ServiceActionsNote service={service} inList />
           </div>
         )}
       </CardContent>

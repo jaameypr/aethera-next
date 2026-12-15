@@ -50,9 +50,12 @@ const view = (over: Partial<ServiceView> = {}): ServiceView => ({
   memory: { usedBytes: 1024 ** 2 * 100, maxBytes: 1024 ** 2 * 512 },
   port: 1,
   minServices: 2,
+  stopping: null,
+  autoDelete: true,
+  next: null,
   ...over,
 });
-const SURVIVAL = view({ name: "Survival-1", task: "Survival", static: true, uniqueId: "s1", minServices: 0 });
+const SURVIVAL = view({ name: "Survival-1", task: "Survival", static: true, uniqueId: "s1", minServices: 0, autoDelete: false });
 const PROXY = view({ name: "Proxy-1", task: "Proxy", kind: "proxy", uniqueId: "p1" });
 const FACTS = { readAt: 1, stale: false, problem: null, bridge: true };
 
@@ -105,7 +108,15 @@ describe("the Services tab", () => {
     cleanup();
     render(<NetworkServicesPanel networkKey="hub" canChange />);
     await screen.findByText("Lobby-1");
-    expect([button("Start Lobby-1"), button("Stop Lobby-1"), button("Restart Lobby-1")].map((b) => b.disabled)).toEqual([true, false, false]);
+    expect([button("Start Lobby-1"), button("Stop Lobby-1")].map((b) => b.disabled)).toEqual([true, false]);
+  });
+
+  it("offers a restart only of a service that CloudNet keeps when it stops", async () => {
+    const CREATIVE = { ...SURVIVAL, name: "Creative-1", autoDelete: true };
+    routes[LIST] = list([view(), CREATIVE, { ...SURVIVAL, name: "Odd-1", autoDelete: null }, SURVIVAL]);
+    render(<NetworkServicesPanel networkKey="hub" canChange />);
+    await screen.findByText("Lobby-1");
+    expect(screen.getAllByRole("button", { name: /^Restart/ }).map((b) => b.getAttribute("aria-label"))).toEqual(["Restart Survival-1"]);
   });
 
   it("offers nothing while the state is old or the node is away, and says the state is old", async () => {
@@ -151,7 +162,7 @@ describe("the buttons of a service", () => {
 
   it("ask before a rotating one is stopped, and say that CloudNet may start another", async () => {
     routes[LIST] = list([view()]);
-    routes[CHANGE] = () => ({ status: 200, body: { outcome: "done", name: "Lobby-1" } });
+    routes[CHANGE] = () => ({ status: 200, body: { outcome: "stopping", name: "Lobby-1" } });
     render(<NetworkServicesPanel networkKey="hub" canChange />);
     await screen.findByText("Lobby-1");
     fireEvent.click(button("Stop Lobby-1"));
@@ -160,10 +171,48 @@ describe("the buttons of a service", () => {
     expect(dialog.textContent).toContain("CloudNet keeps at least 2 of Lobby running, so it may start another one right away.");
     expect(posts()).toEqual([]);
     fireEvent.click(within(dialog).getByRole("button", { name: "Stop" }));
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Lobby-1 was stopped"));
-    expect(posts()).toEqual([{ key: CHANGE, body: { action: "stop" } }]);
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Lobby-1 is stopping"));
+    expect(posts()).toEqual([{ key: CHANGE, body: { action: "stop", run: "u1" } }]);
     // The state is asked for again at once.
     expect(calls.at(-1)?.key).toBe(LIST);
+  });
+
+  it("show a service that was told to stop as stopping, and offer to end it by force, with the question what that costs", async () => {
+    routes[LIST] = list([{ ...SURVIVAL, name: "Lobby-1", stopping: { restart: false, forced: false } }]);
+    routes[CHANGE] = () => ({ status: 200, body: { outcome: "done", name: "Lobby-1" } });
+    render(<NetworkServicesPanel networkKey="hub" canChange />);
+    await screen.findByText("Stopping");
+    expect(screen.queryByText("Running")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop Lobby-1" })).toBeNull();
+    expect([button("Start Lobby-1"), button("Restart Lobby-1")].map((b) => b.disabled)).toEqual([true, true]);
+    fireEvent.click(button("End Lobby-1 by force"));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("may still be saving");
+    expect(dialog.textContent).toContain("what it has not saved by then is lost");
+    expect(posts()).toEqual([]);
+    fireEvent.click(within(dialog).getByRole("button", { name: "End by force" }));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Lobby-1 was ended"));
+    expect(posts()).toEqual([{ key: CHANGE, body: { action: "force", run: "s1" } }]);
+  });
+
+  it("offer nothing more while it is ended by force, and say so of a restart under way", async () => {
+    routes[LIST] = list([view({ stopping: { restart: true, forced: true } })]);
+    render(<NetworkServicesPanel networkKey="hub" canChange />);
+    await screen.findByText("Restarting");
+    expect(screen.getAllByRole("button").every((b) => (b as HTMLButtonElement).disabled)).toBe(true);
+  });
+
+  it("ask about force when the service takes no command to stop, and send it only then", async () => {
+    routes[LIST] = list([view()]);
+    routes[CHANGE] = () => ({ status: 409, body: { error: "raw text", code: "SERVICE_NO_STOP_COMMAND" } });
+    render(<NetworkServicesPanel networkKey="hub" canChange />);
+    await screen.findByText("Lobby-1");
+    fireEvent.click(button("Stop Lobby-1"));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Stop" }));
+    await screen.findByText("End Lobby-1 by force?");
+    expect(screen.getByRole("dialog").textContent).toContain("takes no command to stop right now");
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(posts().map((p) => (p.body as { action: string }).action)).toEqual(["stop"]);
   });
 
   it("say of a static one that it keeps its files, and nothing is sent on Cancel", async () => {
@@ -179,20 +228,20 @@ describe("the buttons of a service", () => {
 
   it("start a stopped one without a question, also one that CloudNet let go of or keeps as prepared", async () => {
     routes["POST /api/networks/hub/services/Survival-1/lifecycle"] = () => ({ status: 200, body: { outcome: "done", name: "Survival-1" } });
-    for (const over of [{ phase: "stopped" }, { listed: false, phase: "stopped", uniqueId: null }, { phase: "starting", startedAt: null }] as Partial<ServiceView>[]) {
+    for (const over of [{ phase: "stopped" }, { listed: false, phase: "stopped", uniqueId: null, next: "Survival-1" }, { phase: "starting", startedAt: null }] as Partial<ServiceView>[]) {
       calls = [];
       routes[LIST] = list([{ ...SURVIVAL, ...over }]);
       render(<NetworkServicesPanel networkKey="hub" canChange />);
       await screen.findByText("Survival-1");
       fireEvent.click(button("Start Survival-1"));
-      await waitFor(() => expect(posts()).toEqual([{ key: "POST /api/networks/hub/services/Survival-1/lifecycle", body: { action: "start" } }]));
+      await waitFor(() => expect(posts()).toEqual([{ key: "POST /api/networks/hub/services/Survival-1/lifecycle", body: { action: "start", ...(over.uniqueId === null ? {} : { run: "s1" }) } }]));
       expect(screen.queryByRole("dialog")).toBeNull();
       cleanup();
     }
   });
 
   it("say a refusal by its code, in words, and an outcome nobody knows as such", async () => {
-    routes[LIST] = list([view()]);
+    routes[LIST] = list([view({ autoDelete: false })]);
     const restart = async () => {
       render(<NetworkServicesPanel networkKey="hub" canChange />);
       await screen.findByText("Lobby-1");
@@ -242,6 +291,32 @@ describe("the frame of a service's page", () => {
     expect(screen.getByText(/Your role in this network shows you its services/)).toBeTruthy();
   });
 
+  it("says why there is no restart, and what happens after a stop instead", async () => {
+    routes[ONE] = one(view());
+    frame();
+    await screen.findByText(/There is no restart: .* keeps at least 2 of Lobby running/);
+    cleanup();
+    routes[ONE] = one(view({ autoDelete: false }));
+    frame();
+    await screen.findByText("tab of Lobby-1");
+    expect(screen.queryByText(/There is no restart/)).toBeNull();
+    expect(button("Restart Lobby-1").disabled).toBe(false);
+  });
+
+  it("says that a stop takes its time, instead", async () => {
+    routes[ONE] = one(view({ stopping: { restart: false, forced: false } }));
+    frame();
+    await screen.findByText(/It saves and shuts down, which can take a minute/);
+    expect(screen.queryByText(/There is no restart/)).toBeNull();
+  });
+
+  it("does not start one in whose place CloudNet would start another, and says so", async () => {
+    routes[ONE] = one(view({ name: "Lobby-1", static: true, listed: false, uniqueId: null, phase: "stopped", autoDelete: null, next: "Lobby-0" }));
+    frame();
+    await screen.findByText(/Lobby-1 cannot be started now: .*Start Lobby-0 first/);
+    expect(button("Start Lobby-1").disabled).toBe(true);
+  });
+
   it("says that a service that is none here is gone, with a link to the list", async () => {
     routes[ONE] = one(null);
     frame();
@@ -251,7 +326,7 @@ describe("the frame of a service's page", () => {
   });
 
   it("does not say gone while CloudNet cannot be read", async () => {
-    for (const more of [{ readAt: null, stale: true }, { stale: true }]) {
+    for (const more of [{ readAt: null, stale: true }, { stale: true }, { problem: "TIMEOUT" }]) {
       routes[ONE] = one(null, more);
       frame();
       await screen.findByText("The services cannot be read");
