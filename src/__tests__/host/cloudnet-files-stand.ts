@@ -24,10 +24,12 @@ export interface FilesStand {
   client: FilesClient;
   socketPath: string;
   log: string[];
+  /** Connections to the helper so far, and those open now. */
+  connections: { made: number; open: number };
   close(): Promise<void>;
 }
 
-export async function filesStand(o: { admit?: () => Promise<string | null> } = {}): Promise<FilesStand> {
+export async function filesStand(o: { admit?: () => Promise<string | null>; aliveMs?: number } = {}): Promise<FilesStand> {
   const base = await mkdtemp(path.join(os.tmpdir(), "aethera-cloudnet-files-"));
   const root = path.join(base, "cloudnet");
   const services = path.join(root, "local", "services");
@@ -38,8 +40,13 @@ export async function filesStand(o: { admit?: () => Promise<string | null> } = {
   const name = `aethera-files-${randomBytes(6).toString("hex")}.sock`;
   const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\${name}` : path.join(base, "s");
   const log: string[] = [];
+  const connections = { made: 0, open: 0 };
   const server = net.createServer({ allowHalfOpen: true }, (socket) => {
+    connections.made++;
+    connections.open++;
+    socket.once("close", () => connections.open--);
     void runFilesHelper({
+      aliveMs: o.aliveMs,
       input: socket,
       output: socket,
       admit: o.admit ?? (async () => null),
@@ -57,6 +64,7 @@ export async function filesStand(o: { admit?: () => Promise<string | null> } = {
     client: new FilesClient({ socketPath }),
     socketPath,
     log,
+    connections,
     close: async () => {
       await new Promise((resolve) => server.close(resolve));
       await rm(base, { recursive: true, force: true });

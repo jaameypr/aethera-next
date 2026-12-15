@@ -3,7 +3,10 @@ import { link, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "
 import { createHash } from "node:crypto";
 import net from "node:net";
 import path from "node:path";
+import { PassThrough } from "node:stream";
 import { FilesClient } from "@/host/cloudnet/files/client";
+import { Incoming, line, sendBody } from "@/host/cloudnet/files/frames";
+import { runFilesHelper } from "@/host/cloudnet/files/main";
 import { filesStand, gathered, pieces, type FilesStand } from "./cloudnet-files-stand";
 
 // The files helper of a CloudNet node: it does all work on the files of a
@@ -198,6 +201,89 @@ describe("who asks", () => {
   it("is told when the node has no such helper yet", async () => {
     const none = new FilesClient({ socketPath: process.platform === "win32" ? "\\\\.\\pipe\\aethera-none" : "/nonexistent/s" });
     await expect(none.list(S, [])).rejects.toMatchObject(refused("FILES_HELPER_MISSING"));
+  });
+});
+
+describe("a helper that hangs", () => {
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  /** Something in the helper's place, which a plugin can stop: it is the same user. */
+  async function inItsPlace(answer: (socket: net.Socket) => void | Promise<void>) {
+    const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\aethera-hangs-${process.pid}` : path.join(stand.outside, "s");
+    const server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => void answer(socket));
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    return {
+      client: new FilesClient({ socketPath, silenceMaxMs: 60 }),
+      close: () => new Promise((resolve) => server.close(resolve)),
+    };
+  }
+
+  it("is noticed by its silence, before it answers and in the middle of a file", async () => {
+    const dead = await inItsPlace(() => {});
+    await expect(dead.client.measure(S)).rejects.toMatchObject(refused("HELPER_UNREACHABLE"));
+    await dead.close();
+    const half = await inItsPlace((socket) => void socket.write(Buffer.concat([Buffer.from(line({ ok: true, size: 9 })), Buffer.from([0, 0, 0, 9, 65])])));
+    const { bytes, close } = await half.client.read(S, ["a"]);
+    await expect(gathered(bytes)).rejects.toMatchObject(refused("HELPER_UNREACHABLE"));
+    close();
+    await half.close();
+  });
+
+  it("is not one that says it is still at work, however long that takes", async () => {
+    const slow = await inItsPlace(async (socket) => {
+      for (let i = 0; i < 12; i++) {
+        socket.write(line({ alive: true }));
+        await wait(15);
+      }
+      socket.write(line({ ok: true, entries: 1, bytes: 2, free: 3 }));
+    });
+    expect(await slow.client.measure(S)).toEqual({ entries: 1, bytes: 2, free: 3 });
+    await slow.close();
+  });
+
+  it("says so itself while it is at work, and then says nothing in between any more", async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let said = "";
+    output.on("data", (chunk: Buffer) => (said += chunk.toString("latin1")));
+    input.write(`${JSON.stringify({ op: "list", service: S, path: "" })}\n`);
+    await runFilesHelper({
+      input,
+      output,
+      admit: async () => null,
+      root: async () => {
+        await wait(60);
+        return stand.root;
+      },
+      log: () => {},
+      aliveMs: 10,
+    });
+    const lines = said.trim().split("\n");
+    expect(lines.length).toBeGreaterThan(2);
+    expect(lines.slice(0, -1).every((one) => one === '{"alive":true}')).toBe(true);
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ ok: true, entries: [] });
+  });
+
+  it("says so between two pieces of a body, which stays what it is", async () => {
+    const through = new PassThrough();
+    const incoming = new Incoming(through, 60);
+    const slow = async function* () {
+      yield Buffer.from("one ");
+      await wait(150);
+      yield Buffer.from("two");
+      return { skipped: 4 };
+    };
+    const sent = sendBody(through, slow(), () => ({ code: "x", message: "" }), 10);
+    const parts: Buffer[] = [];
+    const body = incoming.body();
+    let next = await body.next();
+    for (; !next.done; next = await body.next()) parts.push(next.value);
+    await sent;
+    expect(Buffer.concat(parts).toString()).toBe("one two");
+    expect(next.value).toMatchObject({ ok: true, skipped: 4 });
   });
 });
 

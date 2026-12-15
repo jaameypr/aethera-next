@@ -121,8 +121,12 @@ export class ServiceBackups {
         } else if (before?.running) {
           saved = "none";
         }
-        const { bytes } = await files.pack(service, [], true);
-        return await store.keep({ backup, service, saved: () => this.savedAfter(service, before, saved) }, bytes);
+        const { bytes, close } = await files.pack(service, [], true);
+        try {
+          return await store.keep({ backup, service, saved: () => this.savedAfter(service, before, saved) }, bytes);
+        } finally {
+          close();
+        }
       } finally {
         if (off) await saving.on(service);
       }
@@ -159,7 +163,13 @@ export class ServiceBackups {
         // From here on something lies next to the service's folder that must go again.
         await note({});
         try {
-          await files.unpack(service, backup, { entries: kept.entries, bytes: kept.bytes }, this.unpacked(kept));
+          const archive = this.unpacked(kept);
+          try {
+            await files.unpack(service, backup, { entries: kept.entries, bytes: kept.bytes }, archive);
+          } finally {
+            // Also where nobody read it: the archive would stay open.
+            archive.destroy();
+          }
           before = await this.staticFacts(service);
           if (!before?.running) {
             await this.putInPlace(service, backup);
@@ -188,7 +198,7 @@ export class ServiceBackups {
   }
 
   /** The archive's tar. What is damaged in it ends the stream with an error. */
-  private unpacked(kept: BackupKept): AsyncIterable<Uint8Array> {
+  private unpacked(kept: BackupKept): Readable {
     return pipeline(Readable.from(this.d.store.read(kept)), createGunzip(), () => {});
   }
 

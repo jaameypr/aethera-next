@@ -117,7 +117,11 @@ export class ServiceFiles {
   }
 
   /** The file's size, and its bytes: never more than that, whatever it grows to. */
-  async read(service: string, parts: string[], text: boolean): Promise<{ size: number; bytes: AsyncGenerator<Buffer> }> {
+  async read(
+    service: string,
+    parts: string[],
+    text: boolean,
+  ): Promise<{ size: number; bytes: AsyncGenerator<Buffer>; close: () => Promise<void> }> {
     await this.need(service);
     const opened = await openInside(this.root, this.at(service, parts), "read");
     if (!opened) throw new HostError("NOT_FOUND", "There is no such file");
@@ -128,17 +132,14 @@ export class ServiceFiles {
     }
     return {
       size,
+      close: () => handle.close(),
       bytes: (async function* () {
-        try {
-          for (let at = 0; at < size; ) {
-            const buffer = Buffer.allocUnsafe(Math.min(256 * 1024, size - at));
-            const { bytesRead } = await handle.read(buffer, 0, buffer.byteLength, at);
-            if (bytesRead === 0) throw new Error("The file was cut short while it was read; try again");
-            at += bytesRead;
-            yield buffer.subarray(0, bytesRead);
-          }
-        } finally {
-          await handle.close();
+        for (let at = 0; at < size; ) {
+          const buffer = Buffer.allocUnsafe(Math.min(256 * 1024, size - at));
+          const { bytesRead } = await handle.read(buffer, 0, buffer.byteLength, at);
+          if (bytesRead === 0) throw new Error("The file was cut short while it was read; try again");
+          at += bytesRead;
+          yield buffer.subarray(0, bytesRead);
         }
       })(),
     };
@@ -147,13 +148,14 @@ export class ServiceFiles {
   /** The version of a text file, NO_FILE_VERSION where there is none; null for one no editor has read. */
   private async version(service: string, parts: string[]): Promise<string | null> {
     if (!(await lookInside(this.root, this.at(service, parts)))) return NO_FILE_VERSION;
-    const { size, bytes } = await this.read(service, parts, false);
+    const { size, bytes, close } = await this.read(service, parts, false);
     const hash = createHash("sha256");
-    if (size > READ_TEXT_MAX) {
-      await bytes.return(undefined);
-      return null;
+    try {
+      if (size > READ_TEXT_MAX) return null;
+      for await (const part of bytes) hash.update(part);
+    } finally {
+      await close();
     }
-    for await (const part of bytes) hash.update(part);
     return hash.digest("hex");
   }
 

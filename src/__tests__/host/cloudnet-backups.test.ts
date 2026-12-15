@@ -286,6 +286,7 @@ describe("what is not backed up", () => {
           yield Buffer.alloc(4096, 65);
           return { ok: true };
         })(),
+        close: () => {},
       }),
     });
     await expect(backups.create(S, ID)).rejects.toMatchObject({ code: "REFUSED" });

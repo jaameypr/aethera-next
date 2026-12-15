@@ -8,7 +8,8 @@ import { ORDER_RESULTS } from "@/host/protocol/messages";
 import { createBackupHandlers } from "@/host/cloudnet/backups/handlers";
 import { BackupStore } from "@/host/cloudnet/backups/store";
 import { createFilesHandlers } from "@/host/cloudnet/files/handlers";
-import type { RunnerTransfers } from "@/host/runner/transfer";
+import { FilesClient } from "@/host/cloudnet/files/client";
+import { RunnerTransfers } from "@/host/runner/transfer";
 import { filesStand, gathered, pieces, type FilesStand } from "./cloudnet-files-stand";
 
 // The runner's orders for a service's files and backups, over the real files
@@ -32,11 +33,25 @@ beforeEach(async () => {
 });
 afterEach(() => stand.close());
 
+interface Opened {
+  stream: ReadableStream<Uint8Array>;
+  size?: number;
+  close: () => void;
+}
+
 /** The panel's end of a transfer. */
 const transfers = {
   async send(_id: string, stream: ReadableStream<Uint8Array>, o: { size?: number }) {
     sent.push({ bytes: await gathered(stream as unknown as AsyncIterable<Uint8Array>), ...(o.size !== undefined ? { size: o.size } : {}) });
     return { bytes: 0, sha256: "" };
+  },
+  async sendOpened(id: string, open: () => Promise<Opened>) {
+    const { stream, size, close } = await open();
+    try {
+      return await transfers.send(id, stream, { maxBytes: 0, size });
+    } finally {
+      close();
+    }
   },
   receive(_id: string, o: { maxBytes: number; size?: number }) {
     const bytes = coming;
@@ -51,10 +66,10 @@ const transfers = {
   },
 } as unknown as RunnerTransfers;
 
-const files = () =>
+const files = (through: RunnerTransfers = transfers, client = stand.client) =>
   createFilesHandlers({
-    files: stand.client,
-    transfers,
+    files: client,
+    transfers: through,
     cloudnetDir: stand.root,
     assertKept: (service) => {
       if (service === busy) throw new HostError("BACKUP_BUSY", "restored");
@@ -146,6 +161,66 @@ describe("the orders for a service's files", () => {
     await expect(h["cloudnet.files.list"]({ service: "../x-1", path: "" })).rejects.toMatchObject({ code: "REFUSED" });
     await expect(h["cloudnet.files.list"]({ service: S, path: "", more: 1 })).rejects.toMatchObject({ code: "REFUSED" });
     expect(stand.log).toEqual([]);
+  });
+});
+
+describe("downloads that are refused", () => {
+  beforeEach(async () => {
+    await mkdir(path.join(stand.folder, "world"));
+    await writeFile(path.join(stand.folder, "world", "r.mca"), randomBytes(3_000_000));
+    await writeFile(path.join(stand.folder, "empty"), "");
+  });
+
+  // Nobody read a byte of these: ending such a stream is heard by nobody behind it.
+  it.each(["world", "world/r.mca", "empty"])("give back what they held, so that the files are still there for others: %s", async (wanted) => {
+    const refusing = {
+      async sendOpened(_id: string, open: () => Promise<Opened>) {
+        const { stream, close } = await open();
+        await stream.cancel();
+        close();
+        throw new HostError("TOO_LARGE", "The file has more bytes than may be sent");
+      },
+    } as unknown as RunnerTransfers;
+    const client = new FilesClient({ socketPath: stand.socketPath, turnMaxMs: 1000 });
+    const h = files(refusing, client);
+    for (let i = 0; i < 20; i++) {
+      await expect(h["cloudnet.files.download"]({ service: S, path: wanted, transfer: T })).rejects.toMatchObject({ code: "TOO_LARGE" });
+    }
+    expect(await h["cloudnet.files.list"]({ service: S, path: "" })).toMatchObject({ truncated: false });
+    expect(stand.connections.made).toBeGreaterThanOrEqual(21);
+  });
+
+  it("ask nothing of the files helper while the node has no transfer free", async () => {
+    const full = new RunnerTransfers({} as never, { max: 0 });
+    const h = files(full);
+    for (let i = 0; i < 20; i++) {
+      await expect(h["cloudnet.files.download"]({ service: S, path: "world", transfer: T })).rejects.toMatchObject({ code: "REFUSED" });
+    }
+    expect(stand.connections.made).toBe(0);
+    expect(full.count).toBe(0);
+  });
+
+  it("free their transfer also when the file is larger than may be sent", async () => {
+    const through = new RunnerTransfers({} as never, { max: 1 });
+    const closed = vi.fn();
+    const stream = () => new ReadableStream<Uint8Array>({}, { highWaterMark: 0 });
+    for (let i = 0; i < 3; i++) {
+      await expect(through.sendOpened(T, async () => ({ stream: stream(), size: 11, close: closed }), { maxBytes: 10 })).rejects.toMatchObject({
+        code: "TOO_LARGE",
+      });
+    }
+    expect(closed).toHaveBeenCalledTimes(3);
+    expect(through.count).toBe(0);
+  });
+
+  it("are told so, and do not wait for good, where every connection to the helper is taken", async () => {
+    const client = new FilesClient({ socketPath: stand.socketPath, turnMaxMs: 30 });
+    const held = await Promise.all(Array.from({ length: 12 }, () => client.read(S, ["empty"])));
+    await expect(client.list(S, [])).rejects.toMatchObject({ code: "HELPER_BUSY" });
+    held[0].close();
+    held[0].close();
+    expect(await client.list(S, [])).toMatchObject({ truncated: false });
+    for (const one of held) one.close();
   });
 });
 

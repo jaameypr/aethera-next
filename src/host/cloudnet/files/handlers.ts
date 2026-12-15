@@ -69,8 +69,8 @@ export async function* iterate(stream: ReadableStream<Uint8Array>): AsyncGenerat
   }
 }
 
-/** `source` gzipped. An error of the source is the result's. */
-export function gzipped(source: AsyncIterable<Uint8Array>): AsyncIterable<Uint8Array> {
+/** `source` gzipped. An error of the source is the result's. Destroyed by whoever does not read it to its end. */
+export function gzipped(source: AsyncIterable<Uint8Array>): Readable {
   // World files are compressed already: more effort makes them no smaller.
   return pipeline(Readable.from(source), createGzip({ level: 3 }), () => {});
 }
@@ -158,18 +158,29 @@ export function createFilesHandlers(d: {
     },
     "cloudnet.files.download": async (a) => {
       const { service, path, transfer } = checked(parseFileDownload, a);
-      if (path.length) {
-        try {
-          const { size, bytes } = await files.read(service, path);
-          await transfers.send(transfer, webStream(bytes), { maxBytes: TRANSFER_MAX_BYTES, size });
-          return;
-        } catch (err) {
-          // A folder is no plain file either: whether it is one is the next question's to say.
-          if (!(err instanceof HostError && err.code === "LINK_REFUSED")) throw err;
-        }
-      }
-      const { bytes } = await files.pack(service, path, false);
-      await transfers.send(transfer, webStream(gzipped(bytes)), { maxBytes: TRANSFER_MAX_BYTES });
+      await transfers.sendOpened(transfer, () => opened(files, service, path), { maxBytes: TRANSFER_MAX_BYTES });
+    },
+  };
+}
+
+/** What `path` names, as it is downloaded: a file as it is, a folder as a .tar.gz. */
+async function opened(files: FilesClient, service: string, path: string[]) {
+  if (path.length) {
+    try {
+      const { size, bytes, close } = await files.read(service, path);
+      return { size, stream: webStream(bytes), close };
+    } catch (err) {
+      // A folder is no plain file either: whether it is one is the next question's to say.
+      if (!(err instanceof HostError && err.code === "LINK_REFUSED")) throw err;
+    }
+  }
+  const { bytes, close } = await files.pack(service, path, false);
+  const zip = gzipped(bytes);
+  return {
+    stream: webStream(zip),
+    close: () => {
+      zip.destroy();
+      close();
     },
   };
 }

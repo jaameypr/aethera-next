@@ -168,7 +168,8 @@ export class BackupStore {
   /**
    * Keeps what `tar` gives as the backup `backup`. Whole and on disk once
    * this returns; nothing of it stays when it fails. `saved` is asked once
-   * every file was read: only then is it known how the world was.
+   * every file was read: only then is it known how the world was. What
+   * `tar` holds open is the caller's to close: it may not even be begun here.
    */
   async keep(
     of: { backup: string; service: string; saved: () => Promise<SaveState> },
@@ -176,7 +177,6 @@ export class BackupStore {
   ): Promise<BackupDone> {
     const part = this.file(of.backup, ".part");
     if ((await this.list()).some((one) => one.backup === of.backup)) {
-      await tar.return({});
       throw new HostError("REFUSED", "There is a backup of this id already");
     }
     let skipped = 0;
