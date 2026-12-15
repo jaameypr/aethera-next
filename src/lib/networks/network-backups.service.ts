@@ -372,13 +372,20 @@ export async function createServiceBackup(place: ServicePlace, userId: string): 
   return { id };
 }
 
+/**
+ * Failures of the order that do not say how its job ended: the line broke,
+ * or the runner that had it is gone, and the one after it knows only that
+ * the order was given. The node's list says what became of it.
+ */
+const OUTCOME_OPEN = new Set(["HOST_UNREACHABLE", "ALREADY_TAKEN", "ANSWER_GONE"]);
+
 async function make({ access, node, service }: ServicePlace, id: string): Promise<void> {
   let made: BackupMade;
   try {
     made = await cloudnetDiskOrder<BackupMade>(node.id, "cloudnet.backups.create", { service: service.name, backup: id });
   } catch (err) {
     const error = codeOf(err);
-    if (error === "HOST_UNREACHABLE") return endIfGone(node.id);
+    if (OUTCOME_OPEN.has(error)) return endIfGone(node.id);
     await NetworkBackupModel.updateOne({ _id: id, state: "creating" }, { $set: { state: "failed", error } });
     await markBackupEntry(access.id, "NETWORK_BACKUP_CREATED", id, "failed", error);
     return;
@@ -392,8 +399,8 @@ async function make({ access, node, service }: ServicePlace, id: string): Promis
 }
 
 /**
- * The line broke in the middle of a job: the node may still be at it, and
- * says so once it is back. Not one whose key was taken away just then: it
+ * Nobody heard the end of a job: the node may still be at it, and says so
+ * once it is back. Not one whose key was taken away just then: it
  * never comes back, and its records may have been settled before this one was
  * written.
  */
@@ -473,7 +480,7 @@ async function restore({ access, node, service }: ServicePlace, id: string, at: 
     await NetworkBackupModel.updateOne(same, { $set: { "restore.state": "done", "restore.started": started } });
   } catch (err) {
     const error = codeOf(err);
-    if (error === "HOST_UNREACHABLE") return endIfGone(node.id);
+    if (OUTCOME_OPEN.has(error)) return endIfGone(node.id);
     await NetworkBackupModel.updateOne(same, { $set: { "restore.state": "failed", "restore.error": error } });
     await markBackupEntry(access.id, "NETWORK_BACKUP_RESTORED", id, "failed", error);
   }

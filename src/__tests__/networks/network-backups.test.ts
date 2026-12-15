@@ -228,6 +228,26 @@ describe("making a backup", () => {
     expect(await rowOf(id)).toMatchObject({ state: "ready", size: 7, saved: "saved" });
     expect((await log())[0][1]).not.toHaveProperty("result");
   });
+
+  // The order is given again to a runner that started anew, or whose answer got lost: it says only that it had it.
+  it.each(["ALREADY_TAKEN", "ANSWER_GONE"])("or a restore whose runner started anew (%s) is learned from the node", async (code) => {
+    const error = () => new HttpError(502, `Node cn-1 could not do it (${code})`, code);
+    fake.now.fail = { on: "backups.create", error: error() };
+    const broken = await make();
+    await vi.waitFor(async () => expect(await rowOf(broken)).toMatchObject({ state: "failed", error: "INTERRUPTED" }));
+
+    const id = await kept();
+    fake.now.fail = { on: "backups.restore", error: error() };
+    expect((await call("restore", "POST", { params: { backupId: id } })).status).toBe(202);
+    // The new runner brings it to its end.
+    fake.now.running = [{ backup: id, service: S, work: "restore" }];
+    expect((await rowOf(id))?.restore).toMatchObject({ state: "running", error: null });
+    forgetNetworkBackups();
+    expect((await rowOf(id))?.restore).toMatchObject({ state: "running", error: null });
+    fake.now.running = [];
+    forgetNetworkBackups();
+    expect((await rowOf(id))?.restore).toMatchObject({ state: "unknown", error: null });
+  });
 });
 
 describe("after a restart of the panel", () => {
