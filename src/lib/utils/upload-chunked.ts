@@ -28,18 +28,21 @@ export class UploadError extends Error {
    */
   readonly fromPanel: boolean;
   /**
-   * Whether the panel keeps the upload, whole, for another finish: its
+   * Whether the panel keeps the upload: whole, for another finish (its
    * hand-overs ended in errors another finish may mend, as often as one is
-   * tried (see finishAgain).
+   * tried, see finishAgain); or what arrived of it, to go on with (its disk
+   * is full, see sendInPieces).
    */
   readonly kept: boolean;
+  /** For a piece refused with what arrived kept: how many bytes of the upload the panel has. */
+  readonly keptBytes?: number;
 
   constructor(
     kind: UploadFailure,
     message: string = kind,
     status?: number,
     code?: string,
-    more: { limit?: number; fromPanel?: boolean; kept?: boolean } = {},
+    more: { limit?: number; fromPanel?: boolean; kept?: boolean; keptBytes?: number } = {},
   ) {
     super(message);
     this.name = "UploadError";
@@ -49,6 +52,7 @@ export class UploadError extends Error {
     this.limit = more.limit;
     this.fromPanel = more.fromPanel ?? true;
     this.kept = more.kept ?? false;
+    this.keptBytes = more.keptBytes;
   }
 }
 
@@ -88,6 +92,12 @@ export interface SendOptions {
   signal?: AbortSignal;
   /** Milliseconds to wait before try number `attempt` (0-based) after a failure. */
   waitMs?: (attempt: number) => number;
+  /**
+   * Where an upload the panel kept a part of goes on (UploadError.keptBytes):
+   * a piece at 0 begins it anew. One the panel does not have any more starts
+   * again.
+   */
+  from?: number;
 }
 
 type PieceResult =
@@ -99,6 +109,9 @@ type PieceResult =
 
 /** What an upload given up after its tries says, in English; the page says it in its user's language. */
 const GAVE_UP_TEXT = "The upload's pieces did not get through";
+
+/** The panel's code for a piece it could not write: a disk of its own is full. */
+const DISK_FULL = "DISK_FULL";
 
 /** The wait before try number `attempt` (0-based): 1 s, 2 s, 4 s ... at most 30 s. */
 export function defaultWaitMs(attempt: number): number {
@@ -166,6 +179,11 @@ function sendPiece(
         resolve({ type: "ok", size });
       } else if (xhr.status === 409 && body.code === "UPLOAD_OFFSET" && size !== undefined) {
         resolve({ type: "offset", size });
+      } else if (xhr.status === 507 && body.code === DISK_FULL) {
+        // The panel's disk: no wait of ours frees it. What arrived stays, for the user to go on with.
+        const { message, limit, fromPanel } = refusal(xhr.status, body);
+        const error = new UploadError("refused", message, xhr.status, DISK_FULL, { limit, fromPanel, kept: true, keptBytes: offset });
+        resolve({ type: "refused", error });
       } else if (xhr.status >= 500) {
         resolve({ type: "retry", status: xhr.status });
       } else {
@@ -191,7 +209,9 @@ function sendPiece(
 /**
  * Sends a file to the target in pieces, each at the offset where the upload
  * stands. A dropped piece is sent again after a wait; the size the panel
- * answers decides where to go on.
+ * answers decides where to go on. A panel whose disk is full refuses it at
+ * once, and keeps what arrived (UploadError.kept): it is gone on with under
+ * the same id, from UploadError.keptBytes.
  */
 export async function sendInPieces(
   file: Blob,
@@ -201,7 +221,9 @@ export async function sendInPieces(
   const { onProgress, signal } = options;
   const waitMs = options.waitMs ?? defaultWaitMs;
   const total = file.size;
-  let offset = 0;
+  let offset = options.from !== undefined && options.from < total ? options.from : 0;
+  /** Going on with one the panel kept, and no piece of it answered yet. */
+  let goingOn = offset > 0;
   let failures = 0;
   /** The status of the last try that was answered with a 5xx; none after one that got no answer. */
   let lastStatus: number | undefined;
@@ -221,7 +243,16 @@ export async function sendInPieces(
       report(Math.min(total, offset + loaded)),
     );
 
-    if (result.type === "refused") throw result.error;
+    if (result.type === "refused") {
+      // Swept from the panel since: it starts again.
+      if (goingOn && result.error.code === "NOT_FOUND") {
+        goingOn = false;
+        offset = 0;
+        continue;
+      }
+      throw result.error;
+    }
+    if (result.type !== "retry") goingOn = false;
 
     if (result.type === "ok" || result.type === "offset") {
       const next = result.size ?? offset + piece.size;
@@ -339,6 +370,41 @@ export function uploadErrorText(
   return fallback;
 }
 
+/** What the panel keeps of an upload that stopped at a full disk, by the chunk endpoint it went to. */
+interface KeptChunks {
+  uploadId: string;
+  /** Which file it is of: chosen again, it is another object of the same name, size and date. */
+  file: string;
+  bytes: number;
+  size: number;
+  /** Has the panel let go of it. */
+  letGo: () => Promise<unknown>;
+  /** Lets go of it as the page is left: the file goes with the page. */
+  onLeave: () => void;
+}
+const kept = new Map<string, KeptChunks>();
+
+const fileKey = (file: File) => [file.name, file.size, file.lastModified].join("/");
+
+function takeKept(chunkUrl: string): KeptChunks | undefined {
+  const found = kept.get(chunkUrl);
+  if (found) {
+    kept.delete(chunkUrl);
+    window.removeEventListener("pagehide", found.onLeave);
+  }
+  return found;
+}
+
+/** The size of the file of which the panel keeps a part that went to `chunkUrl` (see uploadChunked); 0 for none. */
+export function keptChunks(chunkUrl: string): number {
+  return kept.get(chunkUrl)?.size ?? 0;
+}
+
+/** Has the panel let go of what it keeps of an upload to `chunkUrl`: the user will not go on with it. */
+export function discardChunks(chunkUrl: string): void {
+  void takeKept(chunkUrl)?.letGo();
+}
+
 /**
  * Uploads a file in pieces to the given chunk endpoint, then calls the
  * finalize endpoint.  Returns the finalize response as { status, body }.
@@ -346,6 +412,10 @@ export function uploadErrorText(
  * With `cancelUrl`, an upload that is not finished lets go of what the panel
  * staged of it: a DELETE there (with X-Upload-Id) when its pieces or its
  * finalize fail, and when the tab goes away before it is finished.
+ *
+ * One that stopped at the panel's full disk (UploadError.kept) is kept as far
+ * as it arrived: sent again, the same file goes on from there. Another file
+ * sent to the same endpoint, discardChunks and leaving the page let go of it.
  *
  * @param file          The File (or Blob) to upload
  * @param chunkUrl      POST endpoint that receives each piece
@@ -361,20 +431,38 @@ export async function uploadChunked(
   onProgress: (p: UploadProgress) => void,
   options: { cancelUrl?: string } = {},
 ): Promise<{ status: number; body: string }> {
-  const uploadId = crypto.randomUUID();
   const { cancelUrl } = options;
-  const cancel = () => {
+  const before = takeKept(chunkUrl);
+  const goOn = before?.file === fileKey(file) ? before : undefined;
+  // Let go of before this one starts: what it took counts against the user until then.
+  if (before && !goOn) await before.letGo();
+
+  const uploadId = goOn?.uploadId ?? crypto.randomUUID();
+  const cancel = async () => {
     if (cancelUrl) {
-      fetch(cancelUrl, { method: "DELETE", headers: { "X-Upload-Id": uploadId }, keepalive: true }).catch(() => {});
+      await fetch(cancelUrl, { method: "DELETE", headers: { "X-Upload-Id": uploadId }, keepalive: true }).catch(() => {});
     }
   };
   if (cancelUrl) window.addEventListener("pagehide", cancel);
 
   try {
     try {
-      await sendInPieces(file, { url: chunkUrl, method: "POST", uploadId }, { onProgress });
+      await sendInPieces(file, { url: chunkUrl, method: "POST", uploadId }, { onProgress, from: goOn?.bytes });
     } catch (err) {
-      cancel();
+      if (err instanceof UploadError && err.kept) {
+        const onLeave = () => discardChunks(chunkUrl);
+        kept.set(chunkUrl, {
+          uploadId,
+          file: fileKey(file),
+          bytes: err.keptBytes ?? 0,
+          size: file.size,
+          letGo: cancel,
+          onLeave,
+        });
+        window.addEventListener("pagehide", onLeave);
+      } else {
+        void cancel();
+      }
       throw err;
     }
     onProgress({ loaded: file.size, total: file.size, percent: 100 });
@@ -388,10 +476,10 @@ export async function uploadChunked(
       });
     } catch (err) {
       // The import may have started: then the panel refuses the DELETE.
-      cancel();
+      void cancel();
       throw err;
     }
-    if (!res.ok) cancel();
+    if (!res.ok) void cancel();
     return { status: res.status, body: await res.text() };
   } finally {
     if (cancelUrl) window.removeEventListener("pagehide", cancel);

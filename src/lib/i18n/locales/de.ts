@@ -2848,6 +2848,8 @@ export const de = {
     nodeNoDiskRoom: "Auf der Platte des Nodes, auf dem der Server liegt, ist nicht genug Platz für diesen Upload.",
     diskFull: "Die Platte ist voll. Mach etwas Platz frei und versuche es erneut.",
     promised: "Deine laufenden Uploads sind zusammen schon so groß, wie ein Upload sein darf. Warte, bis einer fertig ist.",
+    tryAgain: "Noch einmal versuchen",
+    discard: "Verwerfen",
     zipEntries: "Die Zip enthält mehr als 200.000 Einträge.",
     zipNames: "Die Namen der Dateien in der Zip sind zusammen zu lang.",
     zipTooLarge: "Die Zip ist entpackt größer als {size}, mehr darf ein Upload nicht sein.",

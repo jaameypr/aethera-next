@@ -2831,6 +2831,8 @@ export const en = {
     nodeNoDiskRoom: "There is not enough free space on the disk of the server's node for this upload.",
     diskFull: "The disk is full. Free up some space and try again.",
     promised: "Your uploads under way already add up to as much as one upload may hold. Wait until one has finished.",
+    tryAgain: "Try again",
+    discard: "Discard",
     zipEntries: "The zip holds more than 200,000 entries.",
     zipNames: "The names of the files in the zip are too long altogether.",
     zipTooLarge: "The zip unpacks to more than {size}, more than an upload may hold.",
