@@ -827,13 +827,13 @@ describe("the CloudNet part's values", () => {
     expect(set.filter((one) => /PUBLIC_ADDRESS|0\.0\.0\.0/.test(one))).toHaveLength(1);
   });
 
-  it("gives a service the time to save its world, CloudNet the time for all of them, and a reboot its end", () => {
+  it("gives a service the time to save its world, all of them side by side more, and a server that never ends an end", () => {
     expect(SERVICE_STOP_SECONDS).toBeGreaterThanOrEqual(60);
     expect(CLOUDNET_FUNCTIONS).toContain(`CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS=${SERVICE_STOP_SECONDS}\n`);
-    // CloudNet waits for one service after the other.
-    expect(CLOUDNET_STOP_SECONDS).toBeGreaterThanOrEqual(10 * SERVICE_STOP_SECONDS);
-    // reboot.target's JobTimeoutSec.
-    expect(CLOUDNET_STOP_SECONDS).toBeLessThan(30 * 60);
+    // They save at the same time, on one disk.
+    expect(CLOUDNET_STOP_SECONDS).toBeGreaterThanOrEqual(2 * SERVICE_STOP_SECONDS);
+    // A Paper server that still boots never ends by the signal: a restart of CloudNet waits this long for it.
+    expect(CLOUDNET_STOP_SECONDS).toBeLessThanOrEqual(3 * 60);
     expect(CLOUDNET_FUNCTIONS).toContain(`\nTimeoutStopSec=${CLOUDNET_STOP_SECONDS}\n`);
   });
 

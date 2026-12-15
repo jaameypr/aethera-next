@@ -140,16 +140,16 @@ var cloudnet.net.leak-detection-enabled false
  */
 export const SERVICE_STOP_SECONDS = 60;
 /**
- * How long systemd waits for CloudNet's unit to stop, before it kills what is
- * left of it. A stop asks CloudNet and every service at once (the unit's
- * processes all get the signal), so the worlds are saved side by side, but
- * CloudNet waits for its services one after the other: this is room for
- * fifteen that each take their whole SERVICE_STOP_SECONDS. Not without an
- * end: a CloudNet that hangs must not hold up a reboot for good. A reboot
- * waits for it, as long as it stays below the 30 minutes after which
- * reboot.target forces it.
+ * How long systemd waits for what is left of CloudNet's unit, before it kills
+ * it. A stop asks CloudNet and every service at once (the unit's processes
+ * all get the signal), so the worlds are saved side by side. CloudNet itself
+ * is gone after 30 s at the latest (its launcher kills it then), with its
+ * services still at work or not: from there this counts for them, three
+ * times what one gets alone, as they share a disk. Not more: a Paper server
+ * that gets the signal while it boots never ends, and a restart of CloudNet
+ * waits for it this long.
  */
-export const CLOUDNET_STOP_SECONDS = 15 * SERVICE_STOP_SECONDS;
+export const CLOUDNET_STOP_SECONDS = 3 * SERVICE_STOP_SECONDS;
 /**
  * The last lines of a service's console that CloudNet keeps: what its log
  * and its console in the panel start with. CloudNet's own number, 65, is
