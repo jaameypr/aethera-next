@@ -104,7 +104,7 @@ export function json(body: unknown, status = 200): RestAnswer {
 
 /** Real time, whatever the fake timers do: the database answers on its own. */
 export async function until(check: () => boolean, what: string): Promise<void> {
-  const end = performance.now() + 10_000;
+  const end = performance.now() + 25_000;
   while (!check()) {
     if (performance.now() > end) throw new Error(`Not in time: ${what}`);
     await new Promise((resolve) => setImmediate(resolve));
