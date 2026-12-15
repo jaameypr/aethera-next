@@ -104,7 +104,8 @@ vi.mock("@/lib/hosts", async (importOriginal) => {
     ...real,
     getLocalHost: () => local,
     hostFor: (record: { host?: string | null } | null | undefined) => (real.isLocalHost(record) ? local : real.hostFor(record)),
-    panelEngineId: () => ask<string | null>("engine-id"),
+    // As the real one: null while nobody answers.
+    panelEngineId: () => ask<string | null>("engine-id").catch(() => null),
     isPanelMachine: async (nonce: string, token: string) => {
       const said = await ask<string | null>("volume-label", [rules.LOCAL_PROOF_VOLUME, rules.LOCAL_PROOF_LABEL]);
       return said !== null && said === codec.sha256Hex(rules.localProofText(nonce, token));
@@ -461,14 +462,15 @@ describe.skipIf(!ENABLED)("a CloudNet node on the panel's own machine", () => {
     function removed(kept: boolean) {
       expect(exec(m.name, "getent passwd aethera-runner || getent passwd cloudnet || getent group aethera-runner || getent group cloudnet").status).not.toBe(0);
       const left = "find /etc/systemd/system /usr/local/bin /usr/local/lib /etc/aethera-runner /var/lib/aethera-runner /var/lib/aethera 2>/dev/null | grep -E 'aethera|cloudnet' || true";
-      expect(on(left).trim()).toBe("");
+      const backups = "/var/lib/aethera/cloudnet-backups";
+      expect(on(left).trim().split("\n").filter(Boolean)).toEqual(kept ? ["/var/lib/aethera", backups, `${backups}/AETHERA-KEPT.txt`] : []);
       expect(exec(m.name, "nft list tables | grep aethera").status).not.toBe(0);
       expect(exec(m.name, "ip link show aethera0").status).not.toBe(0);
       // No rule for a single user on the panel's folders, and the rights they had.
       expect(on(`getfacl -cpn ${DATA} ${BACKUPS} ${UPLOADS} ${COMPOSE} | grep -E '^(user:[0-9]|mask)' || true`).trim()).toBe("");
       expect(on(`stat -c '%a' ${DATA} ${BACKUPS} ${UPLOADS} ${COMPOSE}`).trim().split("\n")).toEqual(["755", "755", "755", "755"]);
       expect(exec(m.name, "test -e /opt/cloudnet").status === 0).toBe(kept);
-      if (kept) expect(on("stat -c '%a %U:%G' /opt/cloudnet").trim()).toBe("700 root:root");
+      if (kept) expect(on(`stat -c '%a %U:%G' /opt/cloudnet ${backups}`).trim().split("\n")).toEqual(["700 root:root", "700 root:root"]);
       expect(containers()).toBe(containersBefore);
       expect(serverAnswers()).toBe(true);
     }
