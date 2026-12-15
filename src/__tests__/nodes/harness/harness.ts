@@ -31,7 +31,8 @@ export const GATEWAY = "172.31.250.1";
 export const REGISTRY = { name: "nodes-test-registry", ip: "172.31.250.10", volume: "nodes-test-registry-data" };
 export const NODE1 = { name: "nodes-test-node1", ip: "172.31.250.21", volume: "nodes-test-node1-docker" };
 export const REGISTRY_ADDRESS = `${REGISTRY.ip}:5000`;
-export const PANEL_PORT = 8443;
+/** Another one for each run of Docker rows beside another. */
+export const PANEL_PORT = Number(process.env.NODES_TEST_PANEL_PORT ?? 8443);
 /** Stand-ins for the machine the panel runs on (panel-host.ts), each with a Docker of its own. */
 export const PANEL_HOSTS = [
   { name: "nodes-test-cn-panel", image: "debian:12", ip: "172.31.250.33", volume: "nodes-test-cn-panel-docker" },
