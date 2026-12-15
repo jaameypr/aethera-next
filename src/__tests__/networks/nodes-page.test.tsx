@@ -17,7 +17,7 @@ vi.mock("@/lib/db/models/project", () => ({
   ProjectModel: { find: () => ({ select: () => ({ sort: () => ({ lean: async () => [] }) }) }) },
 }));
 vi.mock("@/lib/nodes/node.service", () => ({ listNodes: mocks.listNodes, localHostRow: async () => ({ serverCount: 1 }) }));
-vi.mock("@/lib/nodes/setup", () => ({ nodeSetup: () => ({ ready: true }), updateCommand: () => null }));
+vi.mock("@/lib/nodes/setup", () => ({ nodeSetup: () => ({ ready: true }), updateCommand: () => null, cloudnetUpdateCommand: () => null }));
 vi.mock("@/lib/networks/network-state", () => ({ getNetworksOverview: mocks.getNetworksOverview }));
 vi.mock("@/components/admin/nodes-panel", () => ({
   NodesPanel: (props: unknown) => {

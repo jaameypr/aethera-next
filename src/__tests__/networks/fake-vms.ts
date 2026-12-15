@@ -44,6 +44,8 @@ export interface Vm {
   used: string[];
   /** Ranges only the helper knows to be used: refused, though the status does not name them. */
   refuses: (range: string) => boolean;
+  /** A backup is made or restored there: no join of a cluster meanwhile. */
+  backup: boolean;
   wireguard: WireguardSpec | null;
   config: { spec: ClusterConfigSpec; address: string } | null;
   unit: CloudnetUnitState;
@@ -86,6 +88,7 @@ export class FakeVms {
       online: true,
       used: [],
       refuses: () => false,
+      backup: false,
       wireguard: null,
       config: null,
       unit: "active",
@@ -245,6 +248,7 @@ export class FakeVms {
       const peers = new Set(vm.wireguard?.peers.map((p) => p.address));
       if (!vm.wireguard) throw new HostError("REFUSED", "This node has no WireGuard address yet");
       if (wish.nodes.some((n) => !peers.has(n.address))) throw new HostError("REFUSED", "A node of the cluster is no WireGuard peer of this one");
+      if (wish.restart && vm.backup) throw new HostError("BACKUP_BUSY", "A backup is being made or restored on this node");
       vm.config = { spec: wish, address: vm.wireguard.address };
       if (wish.restart) this.start(vm);
     } else if (vm.config) {

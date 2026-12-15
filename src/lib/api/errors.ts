@@ -213,6 +213,7 @@ const CONFLICT_CODES = new Set<string>([
   "FILE_CHANGED",
   "NOT_TEXT",
   "BACKUP_BUSY",
+  "NODE_UPDATING",
   "FILES_HELPER_MISSING",
   "RANGE_TAKEN",
 ]);

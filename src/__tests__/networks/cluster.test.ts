@@ -327,6 +327,18 @@ describe("a network's private range", () => {
     expect(a.run!.connected.has(b)).toBe(true);
   });
 
+  it("waits for another time where a backup is made or restored: the node is named, its CloudNet runs on, and the next try takes it in", async () => {
+    const a = await vm("vm-a");
+    const b = await vm("vm-b");
+    b.backup = true;
+    const run = b.run;
+    expect(await join(b)).toMatchObject({ state: "failed", step: "node", error: "CLUSTER_BACKUP_RUNS", errorNodes: ["vm-b"] });
+    expect(b.run).toBe(run);
+    b.backup = false;
+    expect(await join(b)).toMatchObject({ state: "done" });
+    expect(a.run!.connected.has(b)).toBe(true);
+  });
+
   it("is another network's never, and no address is given twice", async () => {
     const { claimAddress, claimRange, pickRange } = await import("@/lib/networks/cluster-range");
     const other = await networkFixture();
@@ -449,6 +461,25 @@ describe("removing a node", () => {
     });
     expect(job).toMatchObject({ state: "done", errorNodes: [] });
   }, 10_000);
+
+  it("lets it take no new services when its CloudNet ended itself and systemd started it again before anyone looked", async () => {
+    const [, b] = await cluster("vm-a", "vm-b");
+    b.services = [{ task: "Lobby" }];
+    const job = await leave(b, true, async () => {
+      await draining();
+      world.now.emptied(b);
+      world.now.start(b);
+      expect(b.run!.drain).toBe(false);
+      b.services = [{ task: "Lobby" }];
+      states.forgetNetworkStates();
+      await vi.waitFor(() => expect(b.run!.drain).toBe(true), { timeout: 5000, interval: 5 });
+      expect((await jobOf()).step).toBe("drain");
+      world.now.emptied(b);
+      states.forgetNetworkStates();
+    });
+    expect(job).toMatchObject({ state: "done", nodeName: "vm-b", errorNodes: [] });
+    expect(b.unit).toBe("inactive");
+  });
 
   it("stops waiting when a person says so", async () => {
     const [, b] = await cluster("vm-a", "vm-b");

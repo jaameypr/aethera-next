@@ -37,6 +37,7 @@ const FILE_TEXTS: Readonly<Record<string, string>> = {
 /** Those of the backups that the files have not, or say otherwise. */
 const BACKUP_TEXTS: Readonly<Record<string, string>> = {
   BACKUP_BUSY: "busy",
+  NODE_UPDATING: "nodeUpdating",
   NO_DISK_ROOM: "noDiskRoom",
   TOO_LARGE: "tooLarge",
   REFUSED: "refused",

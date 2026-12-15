@@ -329,6 +329,22 @@ describe("the network's CloudNet", () => {
     expect(updateButton()).toBeNull();
   });
 
+  it("says which node waits for a backup, and which was left out for one", async () => {
+    const node = { error: null, back: null, missing: [] };
+    const update = { to: "4.0.0-RC17", from: "4.0.0-RC16", at: new Date().toISOString() };
+    withCloudnet({ update: { ...update, state: "running", nodes: [{ ...node, name: "a1", state: "waiting", step: "backup" }, { ...node, name: "b1", state: "waiting", step: null }] } });
+    const { unmount } = render(<NetworkNodesPanel networkKey="lobby" />);
+    const status = await screen.findByRole("status");
+    expect(status.textContent).toMatch(/a1 waits until the backup on it is done.*b1 waits for its turn/);
+    unmount();
+
+    withCloudnet({ update: { ...update, state: "failed", nodes: [{ ...node, name: "a1", state: "skipped", step: "backup" }, { ...node, name: "b1", state: "done", step: "start" }] } });
+    render(<NetworkNodesPanel networkKey="lobby" />);
+    expect((await screen.findByRole("status")).textContent).toMatch(/a1 left as it was: a backup was still being made or restored there.*b1 updated/);
+    fireEvent.click(updateButton()!);
+    expect(screen.getByRole("dialog").textContent).toMatch(/waits there for up to 30 minutes/);
+  });
+
   it("shows what failed, that the old one runs again, and how to do it by hand, as text only", async () => {
     const update = {
       to: "4.0.0-RC17", from: "4.0.0-RC16", at: new Date().toISOString(), state: "failed",

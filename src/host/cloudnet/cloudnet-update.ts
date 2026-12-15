@@ -31,6 +31,8 @@ export const CLOUDNET_DOWNLOAD_MAX_MS = 5 * 60_000;
 /** In the runner's state folder: where the helper takes CloudNet's files from. */
 export const CLOUDNET_FOLDER = "cloudnet";
 
+const BUSY = "A backup is being made or restored on this node: update CloudNet once that is done";
+
 const messageOf = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 /** Downloads `release` into the new folder `dir`: each file as it lies in CloudNet's folder, by its name there, checked. */
@@ -98,13 +100,29 @@ export class CloudnetUpdates {
       installed: () => Promise<string>;
       /** Asks the helper to take the files in `dir`. */
       install: (order: { id: string; version: string }) => Promise<void>;
+      /** A backup is made or restored on this node now: its service is not stopped under it. */
+      diskBusy: () => boolean;
       fetch: typeof fetch;
       releases?: readonly CloudnetRelease[];
       log?: (line: string) => void;
     },
   ) {}
 
-  /** Begins the update `order` names; refused (UPDATE_REFUSED) when it is none this build knows, or one is under way. */
+  /** Its files are downloaded now; from there on it is root's work (underWay). */
+  get downloading(): boolean {
+    return this.download !== null;
+  }
+
+  /** Whether an update is under way, its download or root's part. */
+  async underWay(): Promise<boolean> {
+    return this.downloading || (await readWork(this.o.helperDir)) !== null;
+  }
+
+  /**
+   * Begins the update `order` names; refused (UPDATE_REFUSED) when it is none
+   * this build knows, or one is under way, and BACKUP_BUSY while a backup is
+   * made or restored: the panel waits for that one and asks again.
+   */
   async start(order: CloudnetUpdateOrder): Promise<{ state: "updating" }> {
     const refuse = (message: string): never => {
       throw new HostError("UPDATE_REFUSED", message);
@@ -115,7 +133,9 @@ export class CloudnetUpdates {
     const from = await this.o.installed();
     const newer = compareCloudnetVersions(order.version, from);
     if (newer === null || newer <= 0) refuse(`CloudNet ${order.version} is not newer than the one installed (${from})`);
-    if (this.download || (await readWork(this.o.helperDir))) refuse("An update of CloudNet is under way on this node");
+    if ((await readWork(this.o.helperDir)) || this.download) refuse("An update of CloudNet is under way on this node");
+    // Nothing is waited for from here to the next line: a backup that would begin asks for it (handlers.ts).
+    if (this.o.diskBusy()) throw new HostError("BACKUP_BUSY", BUSY);
     this.download = { id: order.id, version: order.version };
     this.ended = null;
     this.o.log?.(`CloudNet is updated from ${from} to ${order.version}, on the panel's order.`);
@@ -126,6 +146,7 @@ export class CloudnetUpdates {
   private async carryOut(order: CloudnetUpdateOrder, release: CloudnetRelease, from: string): Promise<void> {
     try {
       await fetchCloudnet({ release, dir: this.o.dir, fetch: this.o.fetch });
+      if (this.o.diskBusy()) throw new Error(BUSY);
       await this.o.install({ id: order.id, version: order.version });
     } catch (err) {
       const reason = printable(messageOf(err)).slice(0, UPDATE_REASON_MAX) || "Failed";

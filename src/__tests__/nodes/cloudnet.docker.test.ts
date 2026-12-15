@@ -540,6 +540,21 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       expect(now).not.toBe(was);
     }, 5 * MINUTE);
 
+    it("10b: CloudNet's own process is killed: its launcher says all went well, and it is started again", async () => {
+      const pid = () => ok(exec(m.name, "systemctl show cloudnet -p MainPID --value"), "MainPID").trim();
+      const was = pid();
+      ok(exec(m.name, `kill -9 $(pgrep -P ${was} java)`), "the kill");
+      await until("CloudNet again", () => exec(m.name, "systemctl is-active cloudnet").status === 0 && pid() !== was, 2 * MINUTE);
+      await until("2812 again", () => /\s(127\.0\.0\.1|\[::ffff:127\.0\.0\.1\]):2812\s/.test(exec(m.name, "ss -Hltn").out), 3 * MINUTE);
+
+      // Stopped by systemd it stays so, however long it is waited for.
+      ok(exec(m.name, "systemctl stop cloudnet"), "the stop");
+      await new Promise((r) => setTimeout(r, 20_000));
+      expect(exec(m.name, "systemctl is-active cloudnet").out.trim()).toBe("inactive");
+      ok(exec(m.name, "systemctl start cloudnet"), "the start");
+      await until("2812 once more", () => /\s(127\.0\.0\.1|\[::ffff:127\.0\.0\.1\]):2812\s/.test(exec(m.name, "ss -Hltn").out), 3 * MINUTE);
+    }, 12 * MINUTE);
+
     it("11: a stopped panel does not stop CloudNet, and the runner comes back", async () => {
       await panel.stop();
       // What a new panel process does not have: sessions, orders, presence, its cached key.

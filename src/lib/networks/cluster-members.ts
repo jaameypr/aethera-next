@@ -42,9 +42,10 @@ export async function at<T>(node: Pick<ClusterNode, "name">, work: () => Promise
   } catch (err) {
     if (err instanceof ClusterProblem || (isHostError(err) && err.code === "RANGE_TAKEN")) throw err;
     const away = isHostError(err) && err.code === "HOST_UNREACHABLE";
+    const backup = isHostError(err) && err.code === "BACKUP_BUSY";
     console.warn(`[networks] Node ${node.name} did not take its part of a cluster:`, err);
     throw new ClusterProblem(
-      away ? "CLUSTER_NODE_OFFLINE" : "CLUSTER_NODE_FAILED",
+      away ? "CLUSTER_NODE_OFFLINE" : backup ? "CLUSTER_BACKUP_RUNS" : "CLUSTER_NODE_FAILED",
       `Node ${node.name}: ${publicErrorMessage(err)}`,
       [node.name],
     );
