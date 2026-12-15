@@ -455,6 +455,8 @@ export const de = {
           UPDATE_BY_HAND: "von Hand auf dem Node zu aktualisieren",
           UPDATE_RUNNING: "wird schon aktualisiert",
           RUNNER_TOO_NEW: "neuer als dieses Panel",
+          NO_RUNNER_IMAGE: "dieser Panel-Build hat keinen Runner dafür",
+          NO_CLOUDNET_RUNNER: "dieser Panel-Build hat keinen CloudNet-Runner",
           FAILED: "konnte nicht gestartet werden",
         },
         noneStarted: "Gerade lässt sich kein Runner von hier aus aktualisieren",

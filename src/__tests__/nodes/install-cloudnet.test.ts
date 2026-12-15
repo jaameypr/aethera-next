@@ -282,7 +282,7 @@ const osRelease = (id: string, version: string | null, codename = "bookworm") =>
 /** The machine's own tools on PATH; every other name there is a stub. */
 const LINKS = [
   "sh", "grep", "sed", "awk", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "chmod", "tr", "cut", "head", "tail", "wc", "dirname", "basename",
-  "readlink", "mktemp", "cmp", "openssl", "sha256sum", "unzip", "timeout", "sort",
+  "readlink", "mktemp", "cmp", "openssl", "sha256sum", "unzip", "timeout", "sort", "ln",
 ];
 
 /**
@@ -377,6 +377,12 @@ const STUBS: Record<string, string[]> = {
     `    [ -n "\${STUB_NO_SESSION:-}" ] || printf "%s" "\${STUB_SESSION_VERSION:-${RUNNER_VERSION}}" > "$STUB_DIR/root/var/lib/aethera-runner/session-ok" ;;`,
     '  "disable --now cloudnet.service") rm -f "$STUB_DIR/cloudnet-up" ;;',
     '  "disable --now "* | "stop "*) ;;',
+    // The runner at its place starts and has its session, as the version it
+    // holds, unless that is STUB_NO_SESSION_AS; STUB_START_FAIL: systemd does not start it.
+    '  "start aethera-runner.service" | "restart aethera-runner.service")',
+    '    [ -z "${STUB_START_FAIL:-}" ] || [ "$1" != start ] || { echo "Job for aethera-runner.service failed." >&2; exit 1; }',
+    '    v=$(sed -n \'s/.*{"version":"\\([^"]*\\)"}.*/\\1/p\' "$STUB_DIR/root/usr/local/bin/aethera-runner")',
+    '    [ "$v" = "${STUB_NO_SESSION_AS:-}" ] || printf "%s" "$v" > "$STUB_DIR/root/var/lib/aethera-runner/session-ok" ;;',
     "  *) exit 1 ;;",
     "esac",
   ],
@@ -1038,7 +1044,6 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       ["--backup-dir", "/srv/backup"],
       ["--yes"],
       ["--firewall"],
-      ["--update"],
       ["--uninstall"],
       ["--allowed-images", "ghcr.io/me/mc"],
       ["--server-hardening"],
@@ -1105,7 +1110,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       for (const [args, said] of [
         [["--token", TOKEN], text],
         [["--token", TOKEN, "--firewall"], text],
-        [["--update"], "This machine is a CloudNet node. --update is for servers nodes."],
+        [["--update"], "This machine is a CloudNet node. --update is for servers nodes. Here it is --role cloudnet --update."],
         [["--uninstall"], "This machine is a CloudNet node. --uninstall is for servers nodes."],
         [["--firewall"], "This machine is a CloudNet node. --firewall is for servers nodes."],
         [["--firewall-off"], "This machine is a CloudNet node. --firewall-off is for servers nodes."],
@@ -1127,6 +1132,156 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       const res = run(["--token", TOKEN], { STUB_UID: "1000" });
       expect(res.out).not.toContain(text);
       expect(res.out).toContain("Run this as root");
+    });
+  });
+
+  describe("the update by hand (--role cloudnet --update)", () => {
+    const UPDATE = ["--role", "cloudnet", "--update"];
+    const OLD_RUNNER = FAKE_RUNNER.replaceAll(RUNNER_VERSION, "1.3.0");
+    const RUNNER = "usr/local/bin/aethera-runner";
+    const LOCK = "var/lib/aethera/cloudnet-helper/update.lock";
+
+    /** A CloudNet node as an install left it, with the runner 1.3.0. */
+    beforeEach(() => {
+      for (const d of ["etc/aethera-runner", "var/lib/aethera-runner", "var/lib/aethera/cloudnet-helper"]) mkdirSync(sys(d), { recursive: true });
+      writeFileSync(sys("etc/aethera-runner/role"), "cloudnet\n");
+      writeFileSync(sys("etc/aethera-runner/cloudnet.json"), "{}\n");
+      writeFileSync(sys("var/lib/aethera-runner/session-ok"), "1.3.0");
+      writeFileSync(sys(RUNNER), OLD_RUNNER, { mode: 0o755 });
+    });
+
+    /** The runner before is there and runs, and nothing of the update is left. */
+    function back(res: { status: number | null; out: string; calls: string }) {
+      expect(res.status, res.out).toBe(1);
+      expect(res.out).toContain("The runner was not updated.");
+      expect(readFileSync(sys(RUNNER), "utf-8")).toBe(OLD_RUNNER);
+      expect(readdirSync(sys("usr/local/bin"))).toEqual(["aethera-runner"]);
+      expect(existsSync(sys(LOCK))).toBe(false);
+      expect(readdirSync(sys("tmp"))).toEqual([]);
+    }
+
+    it("replaces the runner with this panel's, keeps the one before, and touches nothing else", () => {
+      const before = files();
+      const res = run(UPDATE);
+      expect(res.status, res.out).toBe(0);
+      expect(res.out).toContain(`Done: the runner is ${RUNNER_VERSION}. The one before is kept as ${sys(RUNNER)}.old.`);
+      expect(readFileSync(sys(RUNNER), "utf-8")).toBe(FAKE_RUNNER);
+      expect(mode(sys(RUNNER))).toBe(0o755);
+      expect(files()).toEqual({
+        ...before,
+        [RUNNER]: FAKE_RUNNER,
+        [`${RUNNER}.old`]: OLD_RUNNER,
+        "var/lib/aethera-runner/session-ok": RUNNER_VERSION,
+      });
+      // Checked before the runner stops; the runner is never run by the script, and nothing but it is restarted.
+      const steps = res.calls.split("\n").filter((line) => /^(curl|install|systemctl|aethera-runner|runuser|ufw|apt-get)/.test(line));
+      expect(steps.map((line) => line.split(" ").slice(0, 3).join(" ")).filter((line) => !line.startsWith("curl"))).toEqual([
+        "install -m 0755",
+        "systemctl stop aethera-runner.service",
+        "systemctl start aethera-runner.service",
+      ]);
+      expect(steps.filter((line) => line.startsWith("curl"))).toHaveLength(3);
+    });
+
+    it("on arm64, takes its executable; a second update says there is nothing to do", () => {
+      expect(run(UPDATE, { STUB_ARCH: "arm64" }).status).toBe(0);
+      expect(readFileSync(sys(RUNNER), "utf-8")).toBe(FAKE_RUNNER_ARM64);
+      const res = run(UPDATE, { STUB_ARCH: "arm64" });
+      expect(res.status).toBe(0);
+      expect(res.out).toContain(`The runner is this panel's already (${RUNNER_VERSION}): nothing to update.`);
+      expect(res.calls).not.toMatch(CHANGES);
+      expect(readFileSync(sys(`${RUNNER}.old`), "utf-8")).toBe(OLD_RUNNER);
+    });
+
+    it("puts the runner before back when the new one has no session with the panel within a minute", () => {
+      const res = run(UPDATE, { STUB_NO_SESSION_AS: RUNNER_VERSION, CN_WAIT_SCALE: "30" });
+      expect(res.out).toContain("The new runner did not reach the panel within a minute (see above).");
+      expect(res.out).toContain("The runner before is back and runs.");
+      back(res);
+      expect(res.calls).toContain("journalctl -u aethera-runner -n 20 --no-pager");
+      expect(res.calls).toContain("systemctl restart aethera-runner.service");
+      expect(readFileSync(sys("var/lib/aethera-runner/session-ok"), "utf-8")).toBe("1.3.0");
+    });
+
+    it("puts the runner before back when systemd does not start the new one", () => {
+      const res = run(UPDATE, { STUB_START_FAIL: "1" });
+      expect(res.out).toContain("The new runner did not start (journalctl -u aethera-runner).");
+      back(res);
+      expect(res.calls).toContain("systemctl restart aethera-runner.service");
+    });
+
+    it.each([
+      ["a manifest another key signed", () => release({ key: generateKeyPairSync("ed25519").privateKey }), "is not signed with the release key"],
+      ["a manifest of another version", () => release({ version: "1.4.1" }), "names the runner 1.4.1, but this panel installs 1.4.0"],
+      ["a manifest of other SHA-256s", () => release({ sha256: { amd64: "a".repeat(64), arm64: "b".repeat(64) } }), "does not name the SHA-256s this panel pins"],
+      ["an executable its manifest does not name", () => writeFileSync(path.join(dir, "release", cloudnetAsset("amd64")), "other"), "is not the one its manifest names"],
+      ["a release that is gone", () => rmSync(path.join(dir, "release", MANIFEST_NAME)), "Could not download"],
+    ])("%s: the runner is not stopped", (_what, change, text) => {
+      change();
+      const res = run(UPDATE);
+      expect(res.out).toContain(text);
+      expect(res.status).toBe(1);
+      expect(res.calls).not.toContain("systemctl");
+      expect(readFileSync(sys(RUNNER), "utf-8")).toBe(OLD_RUNNER);
+      expect(readdirSync(sys("usr/local/bin"))).toEqual(["aethera-runner"]);
+      expect(readdirSync(sys("tmp"))).toEqual([]);
+    });
+
+    it("waits for no other update: one under way refuses it, one whose process is gone does not", () => {
+      writeFileSync(sys(LOCK), `${process.pid}\n`);
+      const res = run(UPDATE);
+      expect(res.out).toContain(`An update of this runner is under way (${sys(LOCK)}): try again in a few minutes.`);
+      expect(res.status).toBe(1);
+      expect(res.calls).not.toContain("systemctl");
+      expect(readFileSync(sys(RUNNER), "utf-8")).toBe(OLD_RUNNER);
+      // The other one's lock stays.
+      expect(readFileSync(sys(LOCK), "utf-8")).toBe(`${process.pid}\n`);
+      const gone = spawnSync(sh, ["-c", "echo $$"]).stdout.toString().trim();
+      writeFileSync(sys(LOCK), `${gone}\n`);
+      expect(run(UPDATE).status).toBe(0);
+      expect(existsSync(sys(LOCK))).toBe(false);
+    });
+
+    it.each([
+      ["not root", { STUB_UID: "1000" }, "Run this as root (sudo)."],
+      ["another architecture", { STUB_ARCH: "armhf" }, "A CloudNet node needs amd64 or arm64."],
+    ])("%s is refused", (_what, env, text) => {
+      refused(UPDATE, env as Record<string, string>, text);
+    });
+
+    it("a machine without systemd, or of another system, is refused", () => {
+      writeFileSync(sys("etc/os-release"), osRelease("fedora", "42"));
+      refused(UPDATE, {}, "A CloudNet node needs Debian 12+ or Ubuntu 22.04+.");
+      writeFileSync(sys("etc/os-release"), DEBIAN_12);
+      rmSync(sys("run/systemd/system"), { recursive: true });
+      refused(UPDATE, {}, "A CloudNet node needs systemd.");
+    });
+
+    it("a machine that is no CloudNet node, or whose runner is a link, is refused", () => {
+      symlinkSync("/bin/true", path.join(dir, "elsewhere"));
+      rmSync(sys(RUNNER));
+      symlinkSync(path.join(dir, "elsewhere"), sys(RUNNER));
+      refused(UPDATE, {}, "The runner of this CloudNet node is not as the install left it");
+      rmSync(sys("etc/aethera-runner/cloudnet.json"));
+      refused(UPDATE, {}, "This machine is not a CloudNet node");
+    });
+
+    it.each([
+      ["--token", TOKEN],
+      ["--accept-eula"],
+      ["--proxy-port", "25570"],
+      ["--ca-cert", "/tmp/ca.pem"],
+      ["--yes"],
+      ["--firewall"],
+      ["--data-dir", "/srv/run"],
+      ["--purge"],
+    ])("refuses %s beside it, before anything", (...option) => {
+      const res = refused([...UPDATE, ...option], {}, `${option[0]} does not go with --role cloudnet --update, which takes no other option.`);
+      expect(res.calls).toBe("");
+    });
+
+    it("is refused in a build without a CloudNet runner", () => {
+      refused(UPDATE, {}, "This panel build cannot install CloudNet nodes.", { cloudnet: null });
     });
   });
 

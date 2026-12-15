@@ -1,4 +1,5 @@
 import { createPublicKey, verify } from "node:crypto";
+import { fail, object } from "./check";
 import { isVersion } from "./messages";
 
 /**
@@ -95,6 +96,15 @@ export function parseManifest(text: string): ReleaseManifest {
   const m = checked(version, { amd64, arm64 });
   if (manifestText(m.version, m.sha256) !== text) throw new Error("Not a manifest as a release writes it");
   return m;
+}
+
+/** The arguments of the order `cloudnet.update`: the version and both SHA-256s the panel pins, and nothing else. */
+export function parseReleasePin(value: unknown): ReleaseManifest {
+  const o = object(value, ["version", "sha256"]);
+  const s = object(o.sha256, ["amd64", "arm64"]);
+  if (!isVersion(o.version)) fail("Not a version");
+  for (const hash of [s.amd64, s.arm64]) if (typeof hash !== "string" || !SHA256.test(hash)) fail("Not a SHA-256");
+  return { version: o.version, sha256: { amd64: s.amd64 as string, arm64: s.arm64 as string } };
 }
 
 /**

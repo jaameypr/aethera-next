@@ -19,8 +19,9 @@ import { peerProblem } from "./helper/peer";
 import { HELPER_STATE_DIR, PORTS_FILE } from "./helper/ports";
 import { HELPER_RUNTIME_MAX_MS, type HelperRequest } from "./helper/request";
 import { realSystem } from "./helper/system";
-import { RUNNER_BIN, runUpdate } from "./helper/update";
+import { LAST_UPDATE_FILE, readLastUpdate, RUNNER_BIN, runUpdate } from "./helper/update";
 import { RestRelay } from "./rest";
+import { clearUpdate, fetchUpdate, releaseBase } from "./update";
 
 /**
  * aethera-runner on a CloudNet node: one executable, run by systemd as the
@@ -39,8 +40,10 @@ import { RestRelay } from "./rest";
 
 /** In the state folder: the version of the last runner the panel took a session from (0644). */
 export const SESSION_OK_FILE = "session-ok";
-/** Where the runner puts the build the root helper replaces it with: in its own state folder, at its fixed place. */
-export const UPDATE_DIR = path.join(DEFAULT_STATE_DIR, "update");
+/** In the state folder: where the runner puts the build the root helper replaces it with. */
+const UPDATE_FOLDER = "update";
+/** The same for the helper: at its fixed place. */
+export const UPDATE_DIR = path.join(DEFAULT_STATE_DIR, UPDATE_FOLDER);
 
 const USAGE = "Usage: aethera-runner enroll --panel <url> | run | point <url> | helper <instance> | version";
 
@@ -146,12 +149,27 @@ export async function runCloudnet(options: {
       // Its systemd unit runs it as aethera-runner.
       refuseRoot("run");
       const config = await loadCloudnetConfig(options.configPath);
+      const updateDir = path.join(dir, UPDATE_FOLDER);
+      // A download a stop cut short, or that the helper took for this runner.
+      await clearUpdate(updateDir).catch(() => {});
       const relay = new RestRelay({ baseUrl: config.restUrl, credentials: () => loadRestCredentials(dir) });
       const handlers = createCloudnetHandlers({
         config,
         relay,
         helper: options.helper ?? ((r, o) => askHelper(r, o)),
         store: setup.store,
+        update: (pin, install) =>
+          fetchUpdate({
+            pin,
+            ownVersion: RUNNER_VERSION,
+            updateDir,
+            base: releaseBase(process.env.AETHERA_RELEASE_BASE),
+            publicKeyPem: RELEASE_PUBLIC_KEY_PEM,
+            arch: releaseArch(process.arch),
+            fetch,
+            install,
+          }),
+        lastUpdate: () => readLastUpdate(path.join(HELPER_STATE_DIR, LAST_UPDATE_FILE)),
         log: setup.log,
       });
       return new OrderHandler({

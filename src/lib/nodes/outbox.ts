@@ -23,7 +23,7 @@ import { notServedMessage } from "./runner-support";
  * runner-support.ts) is still given: what it is, and its update. Nothing
  * else: it may not understand an order, or answer it as the panel expects.
  */
-const FOR_UNSERVED = new Set<OrderType>(["node.version", "node.capacity", "node.update"]);
+const FOR_UNSERVED = new Set<OrderType>(["node.version", "node.capacity", "node.update", "cloudnet.update"]);
 
 /**
  * Orders waiting for a node, in the panel's memory.

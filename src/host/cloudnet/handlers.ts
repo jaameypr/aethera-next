@@ -8,14 +8,17 @@ import {
   type PortSpec,
   type RestAnswer,
 } from "../protocol/cloudnet";
-import { PROTOCOL, type CloudnetOrderType, type SHARED_ORDERS } from "../protocol/messages";
+import { PROTOCOL, type CloudnetOrderType, type SHARED_ORDERS, type UpdateFailed } from "../protocol/messages";
+import { parseReleasePin, type ReleaseManifest } from "../protocol/release";
+import { compareVersions } from "../protocol/semver";
 import { takeAnnouncement } from "../runner/announce";
 import type { OrderFn } from "../runner/order-handler";
 import type { StateStore } from "../runner/state";
 import { RUNNER_VERSION } from "../runner/version";
 import type { CloudnetConfig } from "./config";
-import { HELPER_ASK_MAX_MS, HELPER_SEND_MIN_MS, type HelperCall } from "./helper-client";
-import { HELPER_RUNTIME_MAX_MS, type HelperAnswer, type HelperRequest } from "./helper/request";
+import { askLimits, type HelperCall } from "./helper-client";
+import { HELPER_UPDATE_RUNTIME_MAX_MS, helperRuntimeMaxMs, type HelperAnswer, type HelperRequest } from "./helper/request";
+import type { LastUpdate } from "./helper/update";
 import { capacity, hostMetrics } from "./metrics";
 import { isFixed, isReserved, problemMessage } from "./port-rules";
 import type { RestRelay } from "./rest";
@@ -24,9 +27,10 @@ import type { RestRelay } from "./rest";
  * What a CloudNet runner does with each order of its role (messages.ts,
  * ordersFor("cloudnet")): the shared node orders, and CloudNet's. Nothing
  * here reaches the machine but through the REST relay (CloudNet's own API on
- * 127.0.0.1) and the root helper (ports, restart). The port orders check
- * the rules that need no book first, for a good error without a trip to the
- * helper; the helper checks them all again and is the boundary.
+ * 127.0.0.1) and the root helper (ports, restart, the runner's update). The
+ * port orders check the rules that need no book first, for a good error
+ * without a trip to the helper; the helper checks them all again and is the
+ * boundary.
  */
 
 type CloudnetRunnerOrder = (typeof SHARED_ORDERS)[number] | CloudnetOrderType;
@@ -39,6 +43,7 @@ const HELPER_CODES = new Set<HostErrorCode>([
   "TOO_MANY_PORTS",
   "OPEN_OUTSIDE_PANEL",
   "HELPER_UNREACHABLE",
+  "UPDATE_REFUSED",
   "REFUSED",
 ]);
 
@@ -95,6 +100,10 @@ export function createCloudnetHandlers(d: {
   helper: (r: HelperRequest, o: { totalMs: number }) => Promise<HelperCall>;
   /** The runner's state: where an address the panel announces is kept. */
   store: StateStore;
+  /** Downloads and checks the build `pin` names, then calls `install` (update.ts, fetchUpdate). */
+  update: (pin: ReleaseManifest, install: () => Promise<void>) => Promise<void>;
+  /** How the helper says the last update ended (helper/update.ts, readLastUpdate). */
+  lastUpdate: () => Promise<LastUpdate | null>;
   log?: (line: string) => void;
 }): Record<CloudnetRunnerOrder, OrderFn> {
   const { config } = d;
@@ -102,16 +111,17 @@ export function createCloudnetHandlers(d: {
   // One request to the helper at a time, and the next only once the
   // connection of the one before is closed: a helper the runner stopped
   // waiting for still finishes its work (and its port book) first. That
-  // hold ends after HELPER_RUNTIME_MAX_MS at the latest, when systemd has
-  // ended the helper. A request waits for its turn within its own
-  // HELPER_ASK_MAX_MS, so the panel (60 s) always hears back first, and
-  // goes out only with HELPER_SEND_MIN_MS of it left: otherwise it is
+  // hold ends after the most a helper runs for its verb (90 s, an update
+  // 300 s), when it has been ended. A request waits for its turn within its
+  // own time (askLimits: 40 s, an update 90 s), so the panel always hears
+  // back first, and goes out only with enough of it left: otherwise it is
   // refused unsent, so its outcome is known (nothing changed).
   let free: Promise<void> = Promise.resolve();
   const notSent = () =>
     new HostError("HELPER_UNREACHABLE", "The CloudNet helper is still at work on an earlier request, so this one was not sent: try again in a minute");
   async function ask(r: HelperRequest): Promise<HelperAnswer & { ok: true }> {
-    const until = Date.now() + HELPER_ASK_MAX_MS;
+    const { maxMs, sendMinMs } = askLimits(r);
+    const until = Date.now() + maxMs;
     const before = free;
     let done!: () => void;
     free = new Promise<void>((resolve) => (done = resolve));
@@ -120,7 +130,7 @@ export function createCloudnetHandlers(d: {
       void before.then(done);
       throw notSent();
     }
-    if (until - Date.now() < HELPER_SEND_MIN_MS) {
+    if (until - Date.now() < sendMinMs) {
       // Its turn came too late to be carried out within its time: not sent, and the next one's turn.
       done();
       throw notSent();
@@ -132,7 +142,9 @@ export function createCloudnetHandlers(d: {
       done();
       throw err;
     }
-    void within(call.closed, HELPER_RUNTIME_MAX_MS).then(done);
+    // An update goes on after its answer: the helper restarts this runner.
+    const ended = call.answer.ok && call.answer.state === "updating" ? new Promise<void>(() => {}) : call.closed;
+    void within(ended, helperRuntimeMaxMs(r)).then(done);
     if (!call.answer.ok) throw fromHelper(call.answer);
     return call.answer;
   }
@@ -143,6 +155,34 @@ export function createCloudnetHandlers(d: {
     return answer.ports;
   }
 
+  // One update at a time, from its download on. Once the helper carries one
+  // out it ends this process; should it not, it has given up after its time.
+  let updating = false;
+  async function update(pin: ReleaseManifest): Promise<{ state: "updating" }> {
+    if (updating) throw new HostError("UPDATE_REFUSED", "An update of this runner is under way");
+    updating = true;
+    try {
+      await d.update(pin, async () => {
+        const answer = await ask({ verb: "update", version: pin.version });
+        if (answer.state !== "updating") throw new Error("The CloudNet helper did not say it updates the runner");
+      });
+    } catch (err) {
+      updating = false;
+      throw err;
+    }
+    setTimeout(() => (updating = false), HELPER_UPDATE_RUNTIME_MAX_MS).unref();
+    d.log?.(`The runner is updated to ${pin.version} and restarts, on the panel's order.`);
+    return { state: "updating" };
+  }
+
+  /** The last update, when it failed and there is none since: none under way, and this runner is not that version by now. */
+  async function updateFailed(): Promise<UpdateFailed | null> {
+    if (updating) return null;
+    const last = await d.lastUpdate().catch(() => null);
+    if (!last || last.ok || (compareVersions(last.version, RUNNER_VERSION) ?? 0) <= 0) return null;
+    return { version: last.version, error: last.reason };
+  }
+
   function spec(a: unknown): PortSpec {
     return checked(() => parsePortSpec(a));
   }
@@ -150,7 +190,13 @@ export function createCloudnetHandlers(d: {
   return {
     "node.version": async (a) => {
       args(a);
-      return { version: RUNNER_VERSION, protocol: PROTOCOL, cloudnetVersion: config.cloudnetVersion };
+      const failed = await updateFailed();
+      return {
+        version: RUNNER_VERSION,
+        protocol: PROTOCOL,
+        cloudnetVersion: config.cloudnetVersion,
+        ...(failed ? { updateFailed: failed } : {}),
+      };
     },
     "node.capacity": async (a) => {
       args(a);
@@ -195,5 +241,6 @@ export function createCloudnetHandlers(d: {
       d.log?.(`Port ${s.port}/${s.proto} is closed, on the panel's order.`);
       return list;
     },
+    "cloudnet.update": async (a) => update(checked(() => parseReleasePin(a))),
   };
 }

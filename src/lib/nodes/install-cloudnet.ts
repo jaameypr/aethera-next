@@ -33,6 +33,12 @@ import {
  *   cn_undo, which takes away what the steps made, puts ufw's files back as
  *   they were, and says what it could not remove.
  *
+ * - cn_update (--role cloudnet --update) replaces the runner of a CloudNet
+ *   node with this panel's, by hand; cn_update_undo puts the one before
+ *   back. The panel orders the same of the node (host/cloudnet/update.ts),
+ *   where the root helper does it (host/cloudnet/helper/update.ts): the two
+ *   keep apart by one lock, update.lock in the helper's folder.
+ *
  * What it installs is pinned: the runner by the release's signed manifest
  * and the panel's own pin of its SHA-256s (cloudnetInstall), CloudNet's
  * files by SHA-256 and Temurin by Adoptium's key (cloudnet-pins.ts).
@@ -149,6 +155,9 @@ CN_WIREGUARD_PORT=${WIREGUARD_PORT}
 CN_REST_USER=aethera
 
 cn_step=
+cn_stopped=
+cn_replaced=
+cn_locked=
 CN_TMP=
 CN_USERS=
 CN_ENROLLED=
@@ -166,6 +175,8 @@ cn_refuse_servers() {
     elif [ -n "$FIREWALL" ] && [ -z "$INSTALL_OPTION" ]; then
       cn_mode=--firewall
     fi
+    [ "$cn_mode" != --update ] ||
+      fail "This machine is a CloudNet node. --update is for servers nodes. Here it is --role cloudnet --update."
     [ -z "$cn_mode" ] || fail "This machine is a CloudNet node. $cn_mode is for servers nodes."
     fail "This machine is a CloudNet node. A servers node needs a machine of its own."
   fi
@@ -254,8 +265,9 @@ cn_adoptium_line() {
   printf 'deb [signed-by=%s] ${ADOPTIUM_REPOSITORY} %s main' "$APT_KEYRINGS/adoptium.asc" "$CN_CODENAME"
 }
 
-# What a CloudNet node needs of the machine, asked before anything changes.
-cn_check() {
+# What the CloudNet runner needs of the machine: root, the system, the
+# architecture, systemd.
+cn_machine() {
   [ "$(id -u)" = 0 ] || fail "Run this as root (sudo)."
   cn_os_supported || fail "A CloudNet node needs Debian 12+ or Ubuntu 22.04+."
   CN_CODENAME=$(cn_os_value VERSION_CODENAME)
@@ -269,6 +281,11 @@ cn_check() {
     *) fail "A CloudNet node needs amd64 or arm64." ;;
   esac
   [ -d "$SYSTEMD_RUN" ] || fail "A CloudNet node needs systemd."
+}
+
+# What a CloudNet node needs of the machine, asked before anything changes.
+cn_check() {
+  cn_machine
 
   # Docker's own machines first, with their own words: the panel's, and a
   # servers node's.
@@ -506,6 +523,32 @@ cn_live_only() {
   fi
 }
 
+# The runner, from the release this panel pins, as $CN_TMP/runner: its
+# manifest signed with the release key, naming the pinned version and
+# SHA-256s, and the file that SHA-256.
+cn_fetch_runner() {
+  CN_TMP=$(mktemp -d) || fail "$CN_FAILED"
+  say "Fetching the CloudNet runner $CN_RUNNER_VERSION ($CN_ARCH)..."
+  cn_fetch "$CN_RUNNER_BASE/aethera-runner-cloudnet-linux-$CN_ARCH" "$CN_TMP/runner" 400M
+  cn_fetch "$CN_RUNNER_BASE/${MANIFEST_NAME}" "$CN_TMP/manifest" 4K
+  cn_fetch "$CN_RUNNER_BASE/${SIGNATURE_NAME}" "$CN_TMP/manifest.sig" 1K
+  cat > "$CN_TMP/release.pem" <<'AETHERA_RELEASE_KEY'
+__CN_RELEASE_KEY__
+AETHERA_RELEASE_KEY
+  openssl pkeyutl -verify -pubin -inkey "$CN_TMP/release.pem" -rawin -in "$CN_TMP/manifest" -sigfile "$CN_TMP/manifest.sig" >/dev/null 2>&1 ||
+    fail "The runner's manifest is not signed with the release key: nothing of it is installed. $CN_FAILED"
+  cn_said=$(sed -n '2s/^version //p' "$CN_TMP/manifest")
+  [ "$cn_said" = "$CN_RUNNER_VERSION" ] ||
+    fail "The release's manifest names the runner \${cn_said:-of no version}, but this panel installs $CN_RUNNER_VERSION: nothing of it is installed. $CN_FAILED"
+  printf 'aethera-runner-cloudnet 1\\nversion %s\\nsha256 amd64 %s\\nsha256 arm64 %s\\n' \\
+    "$CN_RUNNER_VERSION" "$CN_RUNNER_SHA256_AMD64" "$CN_RUNNER_SHA256_ARM64" > "$CN_TMP/manifest.pinned"
+  cmp -s "$CN_TMP/manifest" "$CN_TMP/manifest.pinned" ||
+    fail "The release's manifest does not name the SHA-256s this panel pins: nothing of it is installed. $CN_FAILED"
+  cn_sha=$(sha256sum "$CN_TMP/runner" | cut -d' ' -f1)
+  [ "$cn_sha" = "$CN_RUNNER_SHA256" ] ||
+    fail "The runner downloaded is not the one its manifest names (its SHA-256 is $cn_sha): nothing of it is installed. $CN_FAILED"
+}
+
 # A unit file ($1) from stdin, root's, 0644.
 cn_unit() {
   cat > "$UNIT_DIR/$1" && chmod 0644 "$UNIT_DIR/$1" || fail "$CN_FAILED"
@@ -534,30 +577,9 @@ cn_install() {
   # (a removed ufw's stay, and its package takes them again).
   cn_ufw_none
 
-  # 2: the runner, from the release this panel pins: its manifest signed with
-  # the release key, naming the pinned version and SHA-256s, and the file
-  # that SHA-256.
+  # 2: the runner, checked.
   cn_step=2
-  CN_TMP=$(mktemp -d) || fail "$CN_FAILED"
-  say "Fetching the CloudNet runner $CN_RUNNER_VERSION ($CN_ARCH)..."
-  cn_fetch "$CN_RUNNER_BASE/aethera-runner-cloudnet-linux-$CN_ARCH" "$CN_TMP/runner" 400M
-  cn_fetch "$CN_RUNNER_BASE/${MANIFEST_NAME}" "$CN_TMP/manifest" 4K
-  cn_fetch "$CN_RUNNER_BASE/${SIGNATURE_NAME}" "$CN_TMP/manifest.sig" 1K
-  cat > "$CN_TMP/release.pem" <<'AETHERA_RELEASE_KEY'
-__CN_RELEASE_KEY__
-AETHERA_RELEASE_KEY
-  openssl pkeyutl -verify -pubin -inkey "$CN_TMP/release.pem" -rawin -in "$CN_TMP/manifest" -sigfile "$CN_TMP/manifest.sig" >/dev/null 2>&1 ||
-    fail "The runner's manifest is not signed with the release key: nothing of it is installed. $CN_FAILED"
-  cn_said=$(sed -n '2s/^version //p' "$CN_TMP/manifest")
-  [ "$cn_said" = "$CN_RUNNER_VERSION" ] ||
-    fail "The release's manifest names the runner \${cn_said:-of no version}, but this panel installs $CN_RUNNER_VERSION: nothing of it is installed. $CN_FAILED"
-  printf 'aethera-runner-cloudnet 1\\nversion %s\\nsha256 amd64 %s\\nsha256 arm64 %s\\n' \\
-    "$CN_RUNNER_VERSION" "$CN_RUNNER_SHA256_AMD64" "$CN_RUNNER_SHA256_ARM64" > "$CN_TMP/manifest.pinned"
-  cmp -s "$CN_TMP/manifest" "$CN_TMP/manifest.pinned" ||
-    fail "The release's manifest does not name the SHA-256s this panel pins: nothing of it is installed. $CN_FAILED"
-  cn_sha=$(sha256sum "$CN_TMP/runner" | cut -d' ' -f1)
-  [ "$cn_sha" = "$CN_RUNNER_SHA256" ] ||
-    fail "The runner downloaded is not the one its manifest names (its SHA-256 is $cn_sha): nothing of it is installed. $CN_FAILED"
+  cn_fetch_runner
   install -m 0755 -o root -g root "$CN_TMP/runner" "$CN_BIN/aethera-runner" || fail "$CN_FAILED"
   rm -f "$CN_TMP/runner"
 
@@ -865,8 +887,85 @@ cn_undo() {
   [ -z "$CN_ENROLLED" ] || say "The node was enrolled. Remove it in the panel, add it again, and run the new command."
 }
 
+# One update of the runner at a time: a file holding this shell's pid, made
+# only where there is none, the same the root helper takes for an update the
+# panel ordered. One whose process is gone was left behind.
+cn_update_lock() {
+  cn_pid=$(head -c 20 "$CN_HELPER_STATE/update.lock" 2>/dev/null) || cn_pid=
+  case "$cn_pid" in
+    "" | *[!0-9]*) ;;
+    *) kill -0 "$cn_pid" 2>/dev/null || rm -f "$CN_HELPER_STATE/update.lock" ;;
+  esac
+  (umask 077 && set -C && printf '%s\\n' "$$" > "$CN_HELPER_STATE/update.lock") 2>/dev/null ||
+    fail "An update of this runner is under way ($CN_HELPER_STATE/update.lock): try again in a few minutes. $CN_FAILED"
+  cn_locked=1
+}
+
+# --role cloudnet --update: this panel's runner in place of the node's, by
+# hand. Nothing else of the node changes, and CloudNet keeps running. Unlike
+# the update the panel orders, it takes an older version too: root decides.
+cn_update() {
+  CN_FAILED="The runner was not updated."
+  cn_machine
+  [ -f "$CN_ETC/cloudnet.json" ] ||
+    fail "This machine is not a CloudNet node: $CN_ETC/cloudnet.json is not there. To make it one, run the command the panel shows when you add a node."
+  [ -f "$CN_BIN/aethera-runner" ] && [ ! -L "$CN_BIN/aethera-runner" ] && [ -d "$CN_HELPER_STATE" ] ||
+    fail "The runner of this CloudNet node is not as the install left it ($CN_BIN/aethera-runner, $CN_HELPER_STATE). $CN_FAILED"
+  if [ "$(sha256sum "$CN_BIN/aethera-runner" | cut -d' ' -f1)" = "$CN_RUNNER_SHA256" ]; then
+    say "The runner is this panel's already ($CN_RUNNER_VERSION): nothing to update."
+    return 0
+  fi
+  umask 022
+  trap 'cn_update_undo' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  cn_fetch_runner
+  cn_update_lock
+  install -m 0755 -o root -g root "$CN_TMP/runner" "$CN_BIN/aethera-runner.new" || fail "$CN_FAILED"
+  say "Replacing the runner. CloudNet and its services keep running..."
+  cn_stopped=1
+  systemctl stop aethera-runner.service || fail "The runner did not stop. $CN_FAILED"
+  # The runner before gets its second name first; the new one then takes the
+  # first in one step.
+  rm -f "$CN_BIN/aethera-runner.old" && ln "$CN_BIN/aethera-runner" "$CN_BIN/aethera-runner.old" || fail "$CN_FAILED"
+  cn_replaced=1
+  mv -f "$CN_BIN/aethera-runner.new" "$CN_BIN/aethera-runner" || fail "$CN_FAILED"
+  # A session the new runner had before, if it ran here once, is none of now.
+  rm -f "$CN_STATE/session-ok" || fail "$CN_FAILED"
+  systemctl start aethera-runner.service || fail "The new runner did not start (journalctl -u aethera-runner). $CN_FAILED"
+  if ! cn_wait 60 cn_session_ok; then
+    journalctl -u aethera-runner -n 20 --no-pager >&2 || true
+    fail "The new runner did not reach the panel within a minute (see above). $CN_FAILED"
+  fi
+  trap - EXIT INT TERM HUP
+  rm -f "$CN_HELPER_STATE/update.lock"
+  rm -rf "$CN_TMP"
+  say "Done: the runner is $CN_RUNNER_VERSION. The one before is kept as $CN_BIN/aethera-runner.old."
+}
+
+# An update by hand that failed: the runner before is back and runs.
+cn_update_undo() {
+  set +e
+  # Nothing cuts it short: no hangup, no broken pipe, no second Ctrl-C.
+  trap '' HUP PIPE INT TERM
+  trap - EXIT
+  rm -f "$CN_BIN/aethera-runner.new"
+  if [ -n "$cn_replaced" ] && ! mv -f "$CN_BIN/aethera-runner.old" "$CN_BIN/aethera-runner"; then
+    say "The runner before could not be put back. It is $CN_BIN/aethera-runner.old: put it back as $CN_BIN/aethera-runner, then systemctl restart aethera-runner."
+  elif [ -n "$cn_stopped" ]; then
+    if systemctl restart aethera-runner.service; then
+      say "The runner before is back and runs."
+    else
+      say "The runner before is back, but did not start (journalctl -u aethera-runner)."
+    fi
+  fi
+  [ -z "$cn_locked" ] || rm -f "$CN_HELPER_STATE/update.lock"
+  [ -z "$CN_TMP" ] || rm -rf "$CN_TMP"
+}
+
 # --role cloudnet: the options a CloudNet node takes, the checks, the EULA,
-# the install.
+# the install; or with --update, the update alone.
 cn_main() {
   [ -n "$CN_RUNNER_VERSION" ] || fail "This panel build cannot install CloudNet nodes."
   # The longest waits, cut by this much: only the tests set it.
@@ -875,6 +974,16 @@ cn_main() {
     [1-9] | [1-9][0-9] | [1-9][0-9][0-9]) ;;
     *) CN_WAIT_SCALE=1 ;;
   esac
+  if [ "$MODE" = update ]; then
+    for cn_option in $OPTIONS; do
+      case "$cn_option" in
+        --role | --update) ;;
+        *) fail "$cn_option does not go with --role cloudnet --update, which takes no other option." ;;
+      esac
+    done
+    cn_update
+    return 0
+  fi
   for cn_option in $OPTIONS; do
     case "$cn_option" in
       --role | --token | --accept-eula | --proxy-port | --ca-cert) ;;

@@ -1,7 +1,7 @@
 import net from "node:net";
 import {
   HELPER_ANSWER_MAX,
-  HELPER_RUNTIME_MAX_MS,
+  helperRuntimeMaxMs,
   parseHelperAnswer,
   type HelperAnswer,
   type HelperRequest,
@@ -20,7 +20,7 @@ import {
  *
  * A helper the runner stopped waiting for may still be at work (it finishes
  * what it began). So the connection is kept until the helper closes it, at
- * most HELPER_RUNTIME_MAX_MS (systemd ends the helper by then), and
+ * most helperRuntimeMaxMs of its verb (the helper is ended by then), and
  * `closed` says when: the runner sends no other request before.
  *
  * `closed` is the connection's end, not the helper's: a helper that has
@@ -42,6 +42,21 @@ export const HELPER_ASK_MAX_MS = 40_000;
  * less left it is refused unsent, and the panel knows nothing changed.
  */
 export const HELPER_SEND_MIN_MS = 15_000;
+/**
+ * The same two for an update: its answer comes once the helper has copied
+ * and hashed the new runner (up to 256 MiB), which a slow disk takes its
+ * time for.
+ */
+export const HELPER_UPDATE_ASK_MAX_MS = 90_000;
+export const HELPER_UPDATE_SEND_MIN_MS = 60_000;
+
+/** How long a request may take the runner, and how much of that must be left when its turn comes. */
+export function askLimits(r: HelperRequest): { maxMs: number; sendMinMs: number } {
+  return r.verb === "update"
+    ? { maxMs: HELPER_UPDATE_ASK_MAX_MS, sendMinMs: HELPER_UPDATE_SEND_MIN_MS }
+    : { maxMs: HELPER_ASK_MAX_MS, sendMinMs: HELPER_SEND_MIN_MS };
+}
+
 const RETRIES = 2;
 const RETRY_PAUSE_MS = 1000;
 
@@ -58,7 +73,12 @@ type Attempt =
 
 /** Only the fields of the verb, whatever else the object holds. */
 function lineOf(r: HelperRequest): string {
-  const sent = r.verb === "openPort" || r.verb === "closePort" ? { verb: r.verb, port: r.port, proto: r.proto } : { verb: r.verb };
+  const sent =
+    r.verb === "openPort" || r.verb === "closePort"
+      ? { verb: r.verb, port: r.port, proto: r.proto }
+      : r.verb === "update"
+        ? { verb: r.verb, version: r.version }
+        : { verb: r.verb };
   return `${JSON.stringify(sent)}\n`;
 }
 
@@ -81,7 +101,7 @@ function attempt(socketPath: string, line: string, timeoutMs: number, holdMaxMs:
       settled = true;
       clearTimeout(timer);
       if (keep) {
-        // The helper may still be at work: its end closes the connection (or systemd's, at RuntimeMaxSec).
+        // The helper may still be at work: its end closes the connection.
         socket.removeAllListeners("data");
         socket.resume();
         hold = setTimeout(() => socket.destroy(), holdMaxMs);
@@ -133,16 +153,17 @@ function attempt(socketPath: string, line: string, timeoutMs: number, holdMaxMs:
 
 /**
  * One request to the root helper: its answer within `totalMs` (by default
- * HELPER_ASK_MAX_MS), and when its connection was closed.
+ * and at most its verb's, askLimits), and when its connection was closed.
  */
 export async function askHelper(
   r: HelperRequest,
   o: { socketPath?: string; timeoutMs?: number; totalMs?: number; holdMaxMs?: number } = {},
 ): Promise<HelperCall> {
   const socketPath = o.socketPath ?? (process.env.AETHERA_CLOUDNET_HELPER_SOCKET || HELPER_SOCKET);
-  const timeoutMs = o.timeoutMs ?? TIMEOUT_MS;
-  const holdMaxMs = o.holdMaxMs ?? HELPER_RUNTIME_MAX_MS;
-  const deadline = Date.now() + Math.min(o.totalMs ?? HELPER_ASK_MAX_MS, HELPER_ASK_MAX_MS);
+  const { maxMs } = askLimits(r);
+  const timeoutMs = o.timeoutMs ?? (r.verb === "update" ? maxMs : TIMEOUT_MS);
+  const holdMaxMs = o.holdMaxMs ?? helperRuntimeMaxMs(r);
+  const deadline = Date.now() + Math.min(o.totalMs ?? maxMs, maxMs);
   const line = lineOf(r);
   for (let tries = 0; ; tries++) {
     const { result, closed } = attempt(socketPath, line, Math.max(1, Math.min(timeoutMs, deadline - Date.now())), holdMaxMs);

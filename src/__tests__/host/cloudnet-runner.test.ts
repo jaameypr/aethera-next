@@ -130,6 +130,8 @@ async function handlers(options: { helper?: Helper; call?: (c: RestCall) => Prom
     relay: { call } as never,
     helper: options.helper ?? fakeHelper({ ok: true, ports: LIST }).helper,
     store: await store(),
+    update: async (_pin, install) => install(),
+    lastUpdate: async () => null,
     log: () => {},
   });
   return { h, call };
@@ -425,7 +427,8 @@ describe("the CloudNet runner's program", () => {
 
   beforeEach(() => {
     // Not root, unless a test says so.
-    actAs(1000);
+    // Its own files belong to who runs the tests.
+    actAs((realGetuid?.value as (() => number) | undefined)?.() || 1000);
     printed = [];
     errors = [];
     vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => void printed.push(args.join(" ")));

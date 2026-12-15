@@ -450,6 +450,8 @@ export const en = {
           UPDATE_BY_HAND: "to be updated by hand on the node",
           UPDATE_RUNNING: "updating already",
           RUNNER_TOO_NEW: "newer than this panel",
+          NO_RUNNER_IMAGE: "this panel build has no runner for it",
+          NO_CLOUDNET_RUNNER: "this panel build has no CloudNet runner",
           FAILED: "could not be started",
         },
         noneStarted: "No runner can be updated from here right now",

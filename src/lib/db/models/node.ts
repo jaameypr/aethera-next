@@ -67,7 +67,13 @@ export interface INode extends Document {
   /** The runner's Ed25519 public key (raw, base64url), bound at enrollment. */
   publicKey?: string;
   keyFingerprint?: string;
+  /** As its session said last, or its answer to the panel. */
   runnerVersion?: string;
+  /**
+   * As it last answered the panel (presence.ts). A session writes
+   * runnerVersion before the panel asks: this one still says what ran before.
+   */
+  askedVersion?: string;
   /** The protocol the runner speaks (messages.ts PROTOCOL); none before it said one. */
   runnerProtocol?: number;
   /** The image the runner's container runs, pinned by digest, as it says. */
@@ -128,6 +134,7 @@ const NodeSchema = new Schema<INode>({
   publicKey: { type: String },
   keyFingerprint: { type: String },
   runnerVersion: { type: String, maxlength: 64 },
+  askedVersion: { type: String, maxlength: 64 },
   runnerProtocol: { type: Number },
   runnerImage: { type: String, maxlength: 400 },
   update: {
