@@ -28,14 +28,16 @@ vi.mock("@/components/ui/dialog", () => ({
 import { RestoreBackupDialog } from "@/components/backups/restore-backup-dialog";
 import { restoreInToast } from "@/components/backups/follow-job";
 
+let refusal = { error: ENGLISH, code: "BACKUP_NOT_COMPLETED" };
 const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
   if (String(input).includes("/restore-to/") && init?.method === "POST") {
-    return Response.json({ error: ENGLISH, code: "BACKUP_NOT_COMPLETED" }, { status: 409 });
+    return Response.json(refusal, { status: 409 });
   }
   return new Response(null, { status: 404 });
 });
 
 beforeEach(() => {
+  refusal = { error: ENGLISH, code: "BACKUP_NOT_COMPLETED" };
   fetchMock.mockClear();
   for (const fn of Object.values(toast)) fn.mockReset();
   vi.stubGlobal("fetch", fetchMock);
@@ -43,6 +45,36 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+describe("a refused restore of a backup that was moved at every try", () => {
+  const german = () => i18n.t("servers.backups.backupMoved");
+  beforeEach(() => {
+    refusal = { error: "The backup was moved; try again", code: "BACKUP_MOVED" };
+  });
+
+  it("is said in the user's language, with what to do, in the restore dialog", async () => {
+    expect(german()).toMatch(/noch einmal/);
+    render(
+      <RestoreBackupDialog
+        open
+        onOpenChange={vi.fn()}
+        backupId="b1"
+        backupName="b1.tar.gz"
+        serverId="s1"
+        serverName="Survival"
+        availableComponents={["world"]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: i18n.t("backupDialogs.restore.restoreAll") }));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(german()));
+  });
+
+  it("is said so when a wizard's restore was refused", async () => {
+    const said = { restoring: () => "restoring", restored: "restored", failed: "failed", unknown: "unknown", moved: german() };
+    expect(await restoreInToast("b1", "s1", ["world"], said as never)).toBe(false);
+    expect(toast.error).toHaveBeenCalledWith(`failed: ${german()}`, expect.anything());
+  });
 });
 
 describe("a refused restore of a backup that was not completed", () => {

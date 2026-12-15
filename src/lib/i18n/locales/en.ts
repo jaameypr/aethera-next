@@ -2019,6 +2019,7 @@ export const en = {
       nodeRemoved: "Node {name} was removed. Its archive stays on that machine; only the entry can be deleted here.",
       archiveChanged: "The backup archive is not the one that was made: its checksum differs",
       notCompleted: "The backup was not completed, so its archive may be partial: it is not restored",
+      backupMoved: "The backup was being moved to another place. Start the restore again.",
       shareRunning: "This backup is being shared already: try again when that share has finished",
       restoreNoRoom:
         "There is not enough free space on the server's disk to restore this backup. Nothing was restored. Free up some space and try again.",
@@ -2830,9 +2831,9 @@ export const en = {
     noDiskRoom: "There is not enough free space on the panel's disk for this upload.",
     nodeNoDiskRoom: "There is not enough free space on the disk of the server's node for this upload.",
     diskFull: "The disk is full. Free up some space and try again.",
-    promised: "Your uploads under way already add up to as much as one upload may hold. Wait until one has finished.",
     tryAgain: "Try again",
     discard: "Discard",
+    promised: "Your uploads under way already add up to as much as one upload may hold. Wait until one has finished.",
     zipEntries: "The zip holds more than 200,000 entries.",
     zipNames: "The names of the files in the zip are too long altogether.",
     zipTooLarge: "The zip unpacks to more than {size}, more than an upload may hold.",

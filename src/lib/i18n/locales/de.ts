@@ -2030,6 +2030,7 @@ export const de = {
       nodeRemoved: "Node {name} wurde entfernt. Sein Archiv bleibt auf jener Maschine; hier lässt sich nur der Eintrag löschen.",
       archiveChanged: "Das Backup-Archiv ist nicht das, das erstellt wurde: seine Prüfsumme weicht ab",
       notCompleted: "Das Backup wurde nicht abgeschlossen, sein Archiv kann unvollständig sein: Es wird nicht wiederhergestellt",
+      backupMoved: "Das Backup wurde gerade an einen anderen Ort verschoben. Starte die Wiederherstellung noch einmal.",
       shareRunning: "Dieses Backup wird bereits geteilt: Versuche es erneut, wenn das Teilen abgeschlossen ist",
       restoreNoRoom:
         "Auf der Festplatte des Servers ist nicht genug Platz frei, um dieses Backup wiederherzustellen. Es wurde nichts wiederhergestellt. Mach etwas Platz frei und versuch es noch einmal.",
@@ -2847,9 +2848,9 @@ export const de = {
     noDiskRoom: "Auf der Platte des Panels ist nicht genug Platz für diesen Upload.",
     nodeNoDiskRoom: "Auf der Platte des Nodes, auf dem der Server liegt, ist nicht genug Platz für diesen Upload.",
     diskFull: "Die Platte ist voll. Mach etwas Platz frei und versuche es erneut.",
-    promised: "Deine laufenden Uploads sind zusammen schon so groß, wie ein Upload sein darf. Warte, bis einer fertig ist.",
     tryAgain: "Noch einmal versuchen",
     discard: "Verwerfen",
+    promised: "Deine laufenden Uploads sind zusammen schon so groß, wie ein Upload sein darf. Warte, bis einer fertig ist.",
     zipEntries: "Die Zip enthält mehr als 200.000 Einträge.",
     zipNames: "Die Namen der Dateien in der Zip sind zusammen zu lang.",
     zipTooLarge: "Die Zip ist entpackt größer als {size}, mehr darf ein Upload nicht sein.",

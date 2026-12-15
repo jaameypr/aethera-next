@@ -3,7 +3,7 @@ import { RESTORE_NO_ROOM_COW_TEXT, RESTORE_NO_ROOM_TEXT } from "@/host/rules/res
 import { renewalFor } from "@/lib/auth/session-renewal";
 import { PANEL_ANSWER_HEADER, PANEL_ANSWER_VALUE } from "@/lib/api/panel-answer";
 import { ARCHIVE_CHANGED } from "@/lib/utils/backup-checksum";
-import { BACKUP_NOT_COMPLETED } from "@/lib/utils/backup-status";
+import { BACKUP_MOVED, BACKUP_NOT_COMPLETED } from "@/lib/utils/backup-status";
 
 /**
  * A restore is a job: the panel answers when it is queued, and the job says
@@ -232,6 +232,8 @@ export interface RestoreToastText {
   archiveChanged?: string;
   /** Said when the restore of a backup that was not completed is refused (the panel says it in English). */
   notCompleted?: string;
+  /** Said when a restore is refused because its backup was moved each time it began (the panel says it in English). */
+  moved?: string;
   /** Said when the server's disk has not room for what the backup unpacks to (the job says it in English). */
   noRoom?: string;
   /** The same on a disk that copies on write, where deleting what the backup replaces first may make the room. */
@@ -361,7 +363,8 @@ export async function restoreInToast(
     jobId = data.jobId;
   } catch (err) {
     const reason = err instanceof Error ? err.message : "";
-    const said = reason === BACKUP_NOT_COMPLETED && text.notCompleted ? text.notCompleted : reason;
+    const said =
+      (reason === BACKUP_NOT_COMPLETED && text.notCompleted) || (reason === BACKUP_MOVED && text.moved) || reason;
     toast.error(failedText(text, said), { id });
     return false;
   }
