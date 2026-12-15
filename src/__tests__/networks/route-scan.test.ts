@@ -105,6 +105,8 @@ const SETTINGS = ["dynamic"];
  * here must ask requireNetworkPage or resolveNetworkAccess first.
  */
 const IMPORTERS: Record<string, string[]> = {
+  // The overview of every network: the page asks requirePermission("nodes.manage") first.
+  "src/app/(app)/admin/nodes/page.tsx": ["network-state"],
   // The nav entry: whether the user has any network.
   "src/app/(app)/layout.tsx": ["network-access"],
   // The pages: each asks requireNetworkPage first, the list shows only the user's own (page-scan.test.ts).
@@ -125,6 +127,14 @@ const IMPORTERS: Record<string, string[]> = {
   // Names and texts only, in the browser.
   "src/components/networks/add-network-member-dialog.tsx": ["permissions"],
   "src/components/networks/first-steps-when-empty.tsx": ["network-state"],
+  "src/components/networks/diagram/details.tsx": ["state-types", "tabs"],
+  "src/components/networks/diagram/model.ts": ["state-types"],
+  "src/components/networks/diagram/network-canvas.tsx": ["state-types"],
+  "src/components/networks/diagram/network-diagram.tsx": ["state-types", "tabs"],
+  "src/components/networks/diagram/network-list.tsx": ["state-types"],
+  "src/components/networks/diagram/network-picture.ts": ["state-types"],
+  "src/components/networks/diagram/texts.ts": ["state-types"],
+  "src/components/networks/diagram/use-network-state.ts": ["state-types"],
   "src/components/networks/network-card.tsx": ["permissions"],
   "src/components/networks/network-console.tsx": ["console-dialogs", "console-text"],
   "src/components/networks/network-first-steps.tsx": ["first-steps", "tabs"],

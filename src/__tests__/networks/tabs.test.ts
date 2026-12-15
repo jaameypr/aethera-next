@@ -6,26 +6,26 @@ import { networkPermissionsOf } from "@/lib/networks/permissions";
 // built yet are hidden for everyone.
 
 describe("the network tabs", () => {
-  it("shows a viewer the Services, Players, Nodes and Members tabs", () => {
-    expect(visibleTabs(networkPermissionsOf("viewer"))).toEqual(["services", "players", "nodes", "members"]);
+  it("shows a viewer the overview and the Services, Players, Nodes and Members tabs", () => {
+    expect(visibleTabs(networkPermissionsOf("viewer"))).toEqual(["overview", "services", "players", "nodes", "members"]);
   });
 
   it("shows a manager the Templates as well: the others are not built yet", () => {
-    expect(visibleTabs(networkPermissionsOf("manager"))).toEqual(["services", "templates", "players", "nodes", "members"]);
+    expect(visibleTabs(networkPermissionsOf("manager"))).toEqual(["overview", "services", "templates", "players", "nodes", "members"]);
   });
 
   it("shows an admin and the owner the Console and Settings as well", () => {
-    expect(visibleTabs(networkPermissionsOf("admin"))).toEqual(["services", "console", "templates", "players", "nodes", "members", "settings"]);
-    expect(visibleTabs(networkPermissionsOf("owner"))).toEqual(["services", "console", "templates", "players", "nodes", "members", "settings"]);
+    expect(visibleTabs(networkPermissionsOf("admin"))).toEqual(["overview", "services", "console", "templates", "players", "nodes", "members", "settings"]);
+    expect(visibleTabs(networkPermissionsOf("owner"))).toEqual(["overview", "services", "console", "templates", "players", "nodes", "members", "settings"]);
   });
 
-  it("lists the eight tabs in order, the console ready", () => {
+  it("lists the nine tabs in order, the overview first, the console ready", () => {
     expect(NETWORK_TABS.map((t) => t.id)).toEqual([
-      "services", "console", "templates", "players", "backups", "nodes", "members", "settings",
+      "overview", "services", "console", "templates", "players", "backups", "nodes", "members", "settings",
     ]);
     expect(NETWORK_TABS.find((t) => t.id === "console")).toMatchObject({ permission: "network.node-console", ready: true });
     expect(NETWORK_TABS.find((t) => t.id === "templates")).toMatchObject({ permission: "network.templates", ready: true });
-    expect(NETWORK_TABS.filter((t) => t.ready).map((t) => t.id)).toEqual(["services", "console", "templates", "players", "nodes", "members", "settings"]);
+    expect(NETWORK_TABS.filter((t) => t.ready).map((t) => t.id)).toEqual(["overview", "services", "console", "templates", "players", "nodes", "members", "settings"]);
   });
 
   it("shows nothing to who holds no permission", () => {
@@ -34,5 +34,7 @@ describe("the network tabs", () => {
 
   it("makes the link of a tab", () => {
     expect(networkTabHref("lobby", "nodes")).toBe("/networks/lobby/nodes");
+    // The overview is the network's start page itself.
+    expect(networkTabHref("lobby", "overview")).toBe("/networks/lobby");
   });
 });
