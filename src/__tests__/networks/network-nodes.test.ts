@@ -204,6 +204,7 @@ describe("the nodes of a network", () => {
     expect(Object.keys(body.nodes[0]).sort()).toEqual(["cloudnetVersion", "id", "name", "online", "state"]);
     expect(body.nodes[0]).toMatchObject({ name: "cn1", state: "active", online: true });
     expect(body.canManage).toBe(false);
+    expect(body.uninstall).toBeNull();
     expect(body.setup).toEqual({ ready: true });
   });
 
@@ -213,7 +214,21 @@ describe("the nodes of a network", () => {
     vi.mocked(setup.cloudnetSetup).mockReturnValueOnce({ ready: false, reason: "not-https" });
     const body = await (await callRoute(nodesRoute.GET, { method: "GET", user: f.users.manager, params: { key: f.key } })).json();
     expect(body.canManage).toBe(true);
+    expect(body.uninstall).toEqual({ keep: null, purge: null });
     expect(body.setup).toEqual({ ready: false, reason: "not-https" });
+  });
+
+  it("say what takes a node off its machine, to who may manage nodes", async () => {
+    const f = await networkFixture();
+    await grantNodesManage(f.users.manager);
+    vi.stubEnv("APP_PUBLIC_URL", "https://panel.example.com");
+    try {
+      const body = await (await callRoute(nodesRoute.GET, { method: "GET", user: f.users.manager, params: { key: f.key } })).json();
+      const keep = "curl -fsSL https://panel.example.com/api/nodes/install.sh | sudo sh -s -- --role cloudnet --uninstall";
+      expect(body.uninstall).toEqual({ keep, purge: `${keep} --purge` });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("leave out the nodes of other networks, and removed ones", async () => {

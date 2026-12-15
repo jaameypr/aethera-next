@@ -38,7 +38,7 @@ import { dropNode } from "./outbox";
 import { closeTransfersOf } from "./bulk";
 import { forgetNode, isConnected, isOnline, lastSeen } from "./presence";
 import { getLocalHost, LOCAL_HOST_ID, localHostOff } from "@/lib/hosts";
-import { panelUrl, scriptCommand } from "./setup";
+import { cloudnetUninstallCommand, panelUrl, scriptCommand } from "./setup";
 import { recordedSupport, settleRunnerUpdates, updatesItself } from "./node-update.service";
 import { supportOf, type RunnerSupport } from "./runner-support";
 import { APP_VERSION } from "@/lib/version";
@@ -512,8 +512,10 @@ export async function removeNode(
     servers: left.servers,
     backups: left.backups,
   });
+  if (roleOf(node) === "cloudnet") {
+    return { ...left, uninstall: cloudnetUninstallCommand(), purge: cloudnetUninstallCommand({ purge: true }) };
+  }
   const url = panelUrl();
-  // The servers install's --uninstall is not for a CloudNet node (its own comes with #65).
   const command = (flags: string) => (url.ok && roleOf(node) === "servers" ? scriptCommand(url.url, flags) : null);
   return { ...left, uninstall: command("--uninstall"), purge: command("--uninstall --purge") };
 }

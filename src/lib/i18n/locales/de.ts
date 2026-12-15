@@ -544,11 +544,9 @@ export const de = {
         purgeHint: "Beide fragen, bevor sie etwas entfernen. Was der zweite löscht, lässt sich nicht zurückholen.",
         noCommand:
           "Das Panel hat keine öffentliche https-Adresse, daher kann hier kein Befehl angezeigt werden. Führe auf dem Node das Installationsskript mit --uninstall aus.",
-        noCommandCloudnet:
-          "Einen CloudNet-Node nimmst du vorerst von Hand von seiner Maschine: Ein Befehl dafür kommt mit einem späteren Release. Bis dahin läuft CloudNet dort weiter, und die Ports, die du über das Panel geöffnet hast, bleiben in seiner Firewall (ufw) offen.",
       },
       residue: {
-        text: "CloudNet läuft auf der Maschine weiter, und die Ports, die du über das Panel geöffnet hast, bleiben in ihrer Firewall offen. Danach kann das Panel sie nicht mehr schließen: Das kannst nur noch du, auf der Maschine (ufw).",
+        text: "CloudNet läuft auf der Maschine weiter, und die Ports, die du über das Panel geöffnet hast, bleiben in ihrer Firewall offen. Danach kann das Panel sie nicht mehr schließen: Das macht der Deinstallationsbefehl, oder du selbst auf der Maschine (ufw).",
         offline: "Der Node ist offline, daher können seine Ports gerade nicht gelesen werden.",
         loading: "Die Ports des Nodes werden gelesen…",
         none: "Über das Panel ist kein Port geöffnet.",
@@ -2908,6 +2906,22 @@ export const de = {
       failed: "Der Befehl konnte nicht gesendet werden.",
       failedCode: "Der Befehl konnte nicht gesendet werden ({code}).",
       network: "Das Panel hat nicht geantwortet. Der Befehl wurde vielleicht gesendet: Prüfe die Ausgabe, bevor du ihn noch einmal sendest.",
+    },
+  },
+  networkUpdates: {
+    command: {
+      copy: "Befehl kopieren",
+      copied: "Kopiert",
+    },
+    uninstall: {
+      show: "Deinstallationsbefehl",
+      title: "{name} von der Maschine nehmen",
+      desc: "CloudNet und der Runner bleiben auf der Maschine, bis du sie dort deinstallierst. Führe dort einen dieser Befehle als root aus.",
+      keep: "CloudNet und den Runner entfernen; die Daten von CloudNet und die Backups bleiben, nur für root lesbar",
+      purge: "Dasselbe, und auch die Daten von CloudNet und die Backups löschen",
+      hint: "Beide fragen, bevor sie etwas entfernen. Die Services von CloudNet stoppen, Spieler darauf werden getrennt. Die Firewall wird wieder wie vor der Installation, außer du hast eigene Regeln hinzugefügt. Was der zweite löscht, lässt sich nicht zurückholen.",
+      noCommand: "Das Panel hat keine öffentliche https-Adresse und kann hier deshalb keinen Befehl anzeigen.",
+      onNode: "Ohne das Panel: Die Installation hat das Skript auf der Maschine gelassen",
     },
   },
 } satisfies TranslationDict;

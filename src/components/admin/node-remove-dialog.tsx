@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { UninstallCommands } from "@/components/networks/node-commands";
 import { useLocale } from "@/context/locale-context";
 import { formatBytes } from "@/lib/formatters";
 import { CloudnetResidue } from "./cloudnet-residue";
@@ -99,20 +100,22 @@ export function NodeRemoveDialog({
           <>
             <DialogHeader>
               <DialogTitle>{t("admin.nodes.removal.removedTitle", { name: node?.name ?? "" })}</DialogTitle>
-              <DialogDescription>{t("admin.nodes.removal.uninstallDesc")}</DialogDescription>
+              <DialogDescription>
+                {node?.role === "cloudnet"
+                  ? t("networkUpdates.uninstall.desc")
+                  : t("admin.nodes.removal.uninstallDesc")}
+              </DialogDescription>
             </DialogHeader>
-            {removed.uninstall && removed.purge ? (
+            {node?.role === "cloudnet" ? (
+              <UninstallCommands commands={{ keep: removed.uninstall, purge: removed.purge }} />
+            ) : removed.uninstall && removed.purge ? (
               <div className="space-y-3">
                 <CopyableField value={removed.uninstall} label={t("admin.nodes.removal.uninstall")} />
                 <CopyableField value={removed.purge} label={t("admin.nodes.removal.purge")} />
                 <p className="text-xs text-muted-foreground">{t("admin.nodes.removal.purgeHint")}</p>
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground">
-                {node?.role === "cloudnet"
-                  ? t("admin.nodes.removal.noCommandCloudnet")
-                  : t("admin.nodes.removal.noCommand")}
-              </p>
+              <p className="text-sm text-muted-foreground">{t("admin.nodes.removal.noCommand")}</p>
             )}
             <DialogFooter>
               <Button onClick={close}>{t("admin.nodes.close")}</Button>

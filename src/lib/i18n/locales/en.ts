@@ -539,11 +539,9 @@ export const en = {
         purgeHint: "Both ask before they remove anything. What the second deletes cannot be brought back.",
         noCommand:
           "The panel has no public https address, so no command can be shown here. On the node, run the install script with --uninstall.",
-        noCommandCloudnet:
-          "A CloudNet node is taken off its machine by hand for now: a command for it comes with a later release. Until then, CloudNet keeps running there, and the ports opened from the panel stay open in its firewall (ufw).",
       },
       residue: {
-        text: "CloudNet keeps running on the machine, and the ports opened from the panel stay open in its firewall. After this, the panel cannot close them any more: only you can, on the machine (ufw).",
+        text: "CloudNet keeps running on the machine, and the ports opened from the panel stay open in its firewall. After this, the panel cannot close them any more: the uninstall command does it, or you, on the machine (ufw).",
         offline: "The node is offline, so its ports cannot be read now.",
         loading: "Reading the node's ports…",
         none: "No port is open from the panel.",
@@ -2890,6 +2888,22 @@ export const en = {
       failed: "The command could not be sent.",
       failedCode: "The command could not be sent ({code}).",
       network: "The panel did not answer. The command may have been sent: check the output before you send it again.",
+    },
+  },
+  networkUpdates: {
+    command: {
+      copy: "Copy command",
+      copied: "Copied",
+    },
+    uninstall: {
+      show: "Uninstall command",
+      title: "Take {name} off its machine",
+      desc: "CloudNet and the runner stay on the machine until you uninstall them there. Run one of these on the machine as root.",
+      keep: "Remove CloudNet and the runner; CloudNet's data and the backups stay, readable by root only",
+      purge: "The same, and delete CloudNet's data and the backups as well",
+      hint: "Both ask before they remove anything. CloudNet's services stop and players on them are disconnected. The firewall goes back to how it was before the install, unless you added rules of your own. What the second deletes cannot be brought back.",
+      noCommand: "The panel has no public https address, so it has no command to show here.",
+      onNode: "Without the panel: the install left the script on the machine",
     },
   },
 } as const;
