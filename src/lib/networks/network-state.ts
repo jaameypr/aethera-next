@@ -1,9 +1,14 @@
 import "server-only";
 
 import { HostError } from "@/host/errors";
+import { connectDB } from "@/lib/db/connection";
+import { NetworkModel } from "@/lib/db/models/network";
+import { NodeModel } from "@/lib/db/models/node";
+import { onNodeConnected } from "@/lib/nodes/presence";
 import { canonicalId } from "./ids";
-import { NOTHING_KNOWN, readNetwork, type Known } from "./network-state-read";
-import { EMPTY_NETWORK_STATE, type NetworkServiceState, type NetworkState } from "./state-types";
+import { listNodesOfNetwork } from "./network-nodes";
+import { isLocal, lastHeardOf, NOTHING_KNOWN, readNetwork, type Known } from "./network-state-read";
+import { EMPTY_NETWORK_STATE, type NetworkOverview, type NetworkServiceState, type NetworkState } from "./state-types";
 
 /**
  * The live state of each network (#58): one feed for everyone who looks at
@@ -100,8 +105,9 @@ const isFresh = (feed: Feed) => Date.now() - feed.readAt < STATE_FRESH_MS;
 
 /**
  * The newest state of a network: as it is known if that is a few seconds old
- * at most, else read now. A node that takes too long is not waited for: then
- * it is the last known one, `stale`, with the problem TIMEOUT.
+ * at most, else read now. A CloudNet that takes too long is not waited for:
+ * then it is the last known one, with the problem TIMEOUT. That alone does
+ * not make it `stale`: while CloudNet stops a service it answers nothing.
  */
 export async function getNetworkState(networkId: string): Promise<NetworkState> {
   const id = canonicalId(networkId);
@@ -114,7 +120,7 @@ export async function getNetworkState(networkId: string): Promise<NetworkState> 
   });
   const tooLate = await Promise.race([read(id, feed), late]);
   clearTimeout(timer);
-  return tooLate ? { ...feed.known.state, stale: true, problem: "TIMEOUT" } : feed.known.state;
+  return tooLate ? { ...feed.known.state, problem: "TIMEOUT" } : feed.known.state;
 }
 
 /**
@@ -140,8 +146,8 @@ export function watchNetworkState(networkId: string, listener: (state: NetworkSt
  * The service of this network with this name, and the connected node to ask
  * about it: the one it runs on, or, while that one is away, another of its
  * cluster (which has none of its files). null: there is no such service.
- * While it cannot be known (no node is connected, or CloudNet does not
- * answer), it throws why.
+ * While that cannot be known (no node is connected, or CloudNet does not
+ * answer), it throws HOST_UNREACHABLE.
  */
 export async function serviceOf(
   networkId: string,
@@ -150,11 +156,74 @@ export async function serviceOf(
   const state = await getNetworkState(networkId);
   const service = state.services.find((one) => one.name === name);
   const connected = state.nodes.filter((node) => node.connected);
-  if (!service && !state.stale) return null;
+  if (!service && !state.stale && state.problem !== "TIMEOUT") return null;
   if (!service || connected.length === 0) {
     throw new HostError("HOST_UNREACHABLE", "No node of this network can say right now which services there are");
   }
   return { service, nodeId: (connected.find((node) => node.id === service.nodeId) ?? connected[0]).id };
+}
+
+/**
+ * Reads a network as soon as one of its nodes connects, whether someone
+ * looks or not: so there is a last known state when the node goes away
+ * again. Called once, when the panel starts.
+ */
+export function followNetworkNodes(): () => void {
+  return onNodeConnected(
+    async (nodeId) => {
+      await connectDB();
+      const node = await NodeModel.findById(nodeId).select("network").lean<{ network?: { toString(): string } }>();
+      if (!node?.network) return;
+      const id = node.network.toString();
+      await read(id, feedOf(id));
+    },
+    { roles: ["cloudnet"] },
+  );
+}
+
+/**
+ * Every network with its nodes and whether their runners are connected, by
+ * name. It asks for no right: only for who holds the global nodes.manage.
+ * That is no right to a network itself, so of what is in one there is only
+ * how much, as it was last known: no node is asked for it.
+ */
+export async function getNetworksOverview(): Promise<NetworkOverview[]> {
+  await connectDB();
+  const networks = await NetworkModel.find()
+    .select("_id key name")
+    .collation({ locale: "en", strength: 2 })
+    .sort({ name: 1, key: 1 })
+    .lean<{ _id: { toString(): string }; key: string; name: string }[]>();
+  return Promise.all(
+    networks.map(async ({ _id, key, name }) => {
+      const id = _id.toString();
+      const rows = (await listNodesOfNetwork(id)).filter((node) => node.state !== "revoked");
+      const heard = await lastHeardOf(rows.filter((node) => !node.online).map((node) => node.id));
+      const state = feeds().get(id)?.known.state;
+      const known = state && state.readAt !== null ? state : null;
+      return {
+        id,
+        key,
+        name,
+        players: known ? playerCount(known) : null,
+        nodes: rows.map((node) => ({
+          id: node.id,
+          name: node.name,
+          connected: node.online,
+          disconnectedSince: node.online ? null : (heard.get(node.id) ?? null),
+          local: isLocal(node),
+          services: known ? known.services.filter((service) => service.nodeId === node.id).length : null,
+        })),
+      };
+    }),
+  );
+}
+
+/** Online in the network: as many as are listed, or as its proxies count where the list is cut. */
+function playerCount(state: NetworkState): number | null {
+  if (!state.players) return null;
+  const proxies = state.services.filter((service) => service.kind === "proxy");
+  return Math.max(state.players.length, proxies.reduce((sum, proxy) => sum + (proxy.players ?? 0), 0));
 }
 
 /** For tests: nobody watches anything, and nothing is known. */
