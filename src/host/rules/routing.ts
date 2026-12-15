@@ -18,6 +18,13 @@ export const DOMAIN_MAX = 189;
 export const ROUTER_PORT = 25565;
 export const ROUTER_NAME = "aethera-router";
 export const ROUTER_NET = "aethera-router-net";
+/**
+ * The bridge of ROUTER_NET on the machine. One name, whatever the network's
+ * id: rules that let the router in (a CloudNet node on the panel's machine)
+ * name it, and still do after routing was turned off and on. With br-, since
+ * the install script's firewall takes that for Docker's. At most 15 characters.
+ */
+export const ROUTER_BRIDGE = "br-aethera-rt";
 /** The panel refuses a start whose software it cannot tell while several PROXY kinds may still be on (#93). */
 export const PROXY_KIND_UNKNOWN = "PROXY_KIND_UNKNOWN";
 export const PROXY_KIND_UNKNOWN_TEXT =

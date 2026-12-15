@@ -41,6 +41,12 @@ export type HostErrorCode =
    * the panel did not add): the panel neither opens nor closes it.
    */
   | "OPEN_OUTSIDE_PANEL"
+  /**
+   * A port on the CloudNet node of the panel's own machine (#64): the
+   * firewall there is its owner's, so nothing is opened or closed from the
+   * panel.
+   */
+  | "FIREWALL_NOT_OURS"
   /** The root helper of a CloudNet node did not answer. */
   | "HELPER_UNREACHABLE"
   /** The runner's line to the root helper was taken: the order was not sent, so nothing changed. */

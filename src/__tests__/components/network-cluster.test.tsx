@@ -38,6 +38,7 @@ const place = (id: string, name: string, over: Partial<ClusterNodeView> = {}): C
   canConnect: false,
   address: null,
   endpoint: { host: id === A ? "203.0.113.1" : "2001:db8::2", port: 51820, set: false },
+  local: null,
   ...over,
 });
 const job = (over: Partial<ClusterJobView>): ClusterJobView => ({
@@ -145,6 +146,46 @@ describe("a network's cluster in the Nodes tab", () => {
     fireEvent.click(dialog.getByRole("button", { name: "Connect and restart" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(sent(`POST ${API}/nodes/${B}/connect`)).toEqual([{ restart: true }, { restart: true }]);
+  });
+
+  it("says what it means for the panel's own machine before a node there is connected, and what its owner's firewall has to let in", async () => {
+    const here = { local: { servicePorts: [44955, 45954] as const }, endpoint: null };
+    cluster.nodes = [place(A, "vm-a", { link: "alone", ...here }), place(B, "vm-b", { link: "alone", canConnect: true })];
+    cluster.clustered = false;
+    await show();
+    fireEvent.click(await screen.findByRole("button", { name: "Connect vm-b" }));
+    const note = () => screen.getByTestId("panel-machine-note");
+    expect(note().textContent).toMatch(/vm-a runs on the panel's own machine/);
+    expect(note().textContent).toMatch(/Whoever takes over another node of this network can then run code on the panel's machine too, as CloudNet's user/);
+    expect(note().textContent).toMatch(/It is not known where the other nodes reach vm-a/);
+    // As narrow as it can be: the other nodes' addresses, and behind WireGuard its interface alone.
+    expect(note().querySelector("code")!.textContent!.split("\n")).toEqual([
+      "sudo ufw allow proto udp from 2001:db8::2 to any port 51820",
+      "sudo ufw allow in on aethera0 proto tcp to any port 1410,44955:45954",
+    ]);
+    expect(note().textContent).toMatch(/TCP ports 1410, 44955-45954 on the interface aethera0/);
+    cleanup();
+
+    // In a cluster that runs, every other node of it.
+    cluster.nodes = [
+      place(A, "vm-a"),
+      place(B, "vm-b"),
+      place("65f0000000000000000000c3", "vm-c", { link: "alone", canConnect: true, ...here, endpoint: { host: "203.0.113.3", port: 51820, set: true } }),
+    ];
+    language.now = "de";
+    await show();
+    fireEvent.click(await screen.findByRole("button", { name: "Verbinden vm-c" }));
+    expect(note().querySelector("code")!.textContent!.match(/from \S+/g)).toEqual(["from 203.0.113.1", "from 2001:db8::2"]);
+    expect(note().textContent).toMatch(/kann dann auch auf der Maschine des Panels Code ausführen/);
+    expect(note().textContent).not.toMatch(/nodes\.local|Es ist nicht bekannt/);
+    cleanup();
+
+    // Nothing of it where no node is there.
+    language.now = "en";
+    cluster.nodes = [place(A, "vm-a", { link: "alone" }), place(B, "vm-b", { link: "alone", canConnect: true })];
+    await show();
+    fireEvent.click(await screen.findByRole("button", { name: "Connect vm-b" }));
+    expect(screen.queryByTestId("panel-machine-note")).toBeNull();
   });
 
   it("restarts only the new node's CloudNet in a cluster that runs", async () => {

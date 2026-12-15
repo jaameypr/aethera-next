@@ -4,6 +4,7 @@
  * command the panel shows once. POSIX sh, since it is piped into `sh`.
  */
 
+import { LOCAL_PROXY_PORT_DEFAULT, LOCAL_SERVICE_PORTS_DEFAULT } from "@/host/rules/local-node";
 import { FIREWALL_SYNC } from "./firewall-sync";
 import { cloudnetFunctions, type CloudnetInstall } from "./install-cloudnet";
 import { FIREWALL_COMMAND } from "./install-firewall-command";
@@ -51,6 +52,7 @@ const TEMPLATE = `#!/bin/sh
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --firewall
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --firewall-off
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --token <token> --role cloudnet [--accept-eula] [--proxy-port <port>]
+#   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --token <token> --role cloudnet --force-local [--memory <MB>] [--service-ports <from>-<to>]
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --role cloudnet --update
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --role cloudnet --uninstall [--purge] [--yes]
 #
@@ -121,6 +123,17 @@ const TEMPLATE = `#!/bin/sh
 #                       (https://aka.ms/MinecraftEULA) without being asked
 #   --proxy-port <port> with --role cloudnet: the proxy's port, open over tcp
 #                       (default 25565)
+#   --force-local       with --role cloudnet, on the panel's own machine and no
+#                       other: put the CloudNet node next to the panel, kept out
+#                       of its folders, its database and Docker, and with a limit
+#                       on its memory. One such node at most. The firewall and
+#                       Docker stay as they are; the proxy's port is ${LOCAL_PROXY_PORT_DEFAULT} then,
+#                       which only the panel's router uses
+#   --memory <MB>       with --force-local: the most memory CloudNet may take (by
+#                       default what the panel and its servers leave, half of the
+#                       machine's at most)
+#   --service-ports <from>-<to>  with --force-local: the ports CloudNet's
+#                       services get (default ${LOCAL_SERVICE_PORTS_DEFAULT.join("-")})
 #
 # It checks that this is Linux on amd64 or arm64, run as root, and not the
 # panel's own machine; installs Docker if it is missing (after asking);
@@ -163,6 +176,9 @@ ROLE=
 OPTIONS=
 ACCEPT_EULA=
 PROXY_PORT=
+FORCE_LOCAL=
+MEMORY=
+SERVICE_PORTS=
 
 warn() { printf '[aethera] %s\\n' "$*" >&2; }
 say() { printf '[aethera] %s\\n' "$*"; }
@@ -426,6 +442,9 @@ while [ $# -gt 0 ]; do
     --role) need_value "$@"; ROLE=$2; shift 2 ;;
     --accept-eula) ACCEPT_EULA=1; shift ;;
     --proxy-port) need_value "$@"; PROXY_PORT=$2; shift 2 ;;
+    --force-local) FORCE_LOCAL=1; shift ;;
+    --memory) need_value "$@"; MEMORY=$2; shift 2 ;;
+    --service-ports) need_value "$@"; SERVICE_PORTS=$2; shift 2 ;;
     *) fail "Unknown option: $1" ;;
   esac
 done
@@ -441,6 +460,7 @@ case "$ROLE" in
 esac
 [ -z "$ACCEPT_EULA" ] || fail "--accept-eula is for a CloudNet node (--role cloudnet)."
 [ -z "$PROXY_PORT" ] || fail "--proxy-port is for a CloudNet node (--role cloudnet)."
+[ -z "$FORCE_LOCAL$MEMORY$SERVICE_PORTS" ] || fail "--force-local, --memory and --service-ports are for a CloudNet node (--role cloudnet)."
 
 # ── This machine ────────────────────────────────────────────────────────────
 

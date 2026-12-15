@@ -6,6 +6,8 @@ export class FakeRoutingDocker implements RoutingDocker {
   networks = new Map<string, RoutingNetwork>();
   images = new Set<string>();
   dockerVersion = "28.0.0";
+  /** This machine's address on Docker's bridge. */
+  bridge: string | null = "172.17.0.1";
   calls: string[] = [];
   private listeners = new Set<(e: { action: "create" | "destroy"; labels: Record<string, string> }) => void>();
   private opened = new Set<() => void>();
@@ -70,8 +72,15 @@ export class FakeRoutingDocker implements RoutingDocker {
   async listNetworks() {
     return [...this.networks.values()];
   }
-  async createNetwork(o: { name: string; labels: Record<string, string>; subnet?: string }) {
+  async bridgeGateway() {
+    this.calls.push("bridgeGateway");
+    return this.bridge;
+  }
+  /** The bridge a network was made with a name for. */
+  bridges = new Map<string, string>();
+  async createNetwork(o: { name: string; labels: Record<string, string>; subnet?: string; bridge?: string }) {
     this.calls.push(`createNetwork ${o.name}`);
+    if (o.bridge) this.bridges.set(o.name, o.bridge);
     this.networks.set(o.name, { name: o.name, labels: o.labels, subnets: o.subnet ? [o.subnet] : [] });
   }
   async removeNetwork(name: string) {

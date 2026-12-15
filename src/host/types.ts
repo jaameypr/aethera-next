@@ -38,14 +38,34 @@ export interface ServerRef {
 
 export type ProxyKind = "paper" | "fabric" | "neoforge";
 
-/** Why a route is left out of the routes file. name-twice: the wish names it for two servers, so neither has it. */
-export type RouteReason = "no-container" | "not-a-server" | "other-server" | "not-on-network" | "no-port" | "name-twice";
+/**
+ * Why a route is left out of the routes file. name-twice: the wish names it
+ * for two servers, so neither has it. no-bridge: CloudNet's route, on a
+ * machine whose Docker has no bridge network to reach it by.
+ */
+export type RouteReason =
+  | "no-container"
+  | "not-a-server"
+  | "other-server"
+  | "not-on-network"
+  | "no-port"
+  | "name-twice"
+  | "no-bridge";
+
+/** A hostname for the proxy of the CloudNet node on this machine (#64): its port, at the bridge's own address. */
+export interface CloudnetRoute {
+  name: string;
+  port: number;
+  proxyProtocol: boolean;
+}
 
 export interface RoutingWish {
   /** The host's players' domain; null: routing off here (then `routes` is empty). */
   domain: string | null;
   /** Never a hostname or a backend: the host makes both. */
   routes: { name: string; server: ServerRef }[];
+  /** On the panel's own machine only: no node takes a wish with it. */
+  cloudnet?: CloudnetRoute;
 }
 
 export interface RoutingState {

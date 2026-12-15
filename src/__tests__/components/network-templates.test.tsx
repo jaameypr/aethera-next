@@ -323,7 +323,7 @@ describe("a zip on its way", () => {
     expect(said).toContain("The disk is full");
     await act(async () => options.action.onClick({ preventDefault() {} }));
     expect(vi.mocked(upload.as!).mock.calls[1].slice(1, 4)).toEqual([file, "template-zip", { name: "base.zip" }]);
-    expect(toast.success).toHaveBeenCalledWith("base.zip was unpacked: 3 files");
+    expect(toast.success).toHaveBeenCalledWith("base.zip was unpacked. Files: 3");
   });
 });
 

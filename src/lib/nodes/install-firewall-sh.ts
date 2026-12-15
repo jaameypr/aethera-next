@@ -36,6 +36,41 @@ PROC_DIR=${FIREWALL_PATHS.PROC_DIR}
 # SSH ports the firewall keeps open at most, as many as its status names.
 SSH_PORTS_MAX=${FIREWALL_SSH_PORTS_MAX}
 
+# Whether a default route of the machine leaves through docker0 or a br-*
+# interface: fw_route says which route, fw_bridge through which.
+fw_route_bridge() {
+  for fw_ip in "" -6; do
+    fw_route="\${fw_ip:+IPv6 }default route"
+    # $fw_ip unquoted: no word for IPv4.
+    fw_bridge=$(ip $fw_ip route show default 2>/dev/null | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p' | grep -Ex 'docker0|br-.*' | head -n 1)
+    [ -z "$fw_bridge" ] || return 0
+  done
+  return 1
+}
+
+# The bridges of Docker's networks $1..., by name, a line each: br- and the
+# first 12 of the network's id, or as its options name it.
+fw_bridge_names() {
+  docker network inspect --format '{{.Id}} {{index .Options "com.docker.network.bridge.name"}}' "$@" 2>/dev/null |
+    awk '{ if (NF > 1 && $2 != "<no") print $2; else print "br-" substr($1, 1, 12) }'
+}
+
+# The bridges of all of Docker's networks, by name, a line each.
+fw_docker_bridges() {
+  fw_ids=$(docker network ls -q --no-trunc --filter driver=bridge 2>/dev/null) || fw_ids=
+  # $fw_ids unquoted: one id per word.
+  [ -z "$fw_ids" ] || fw_bridge_names $fw_ids
+}
+
+# Whether the machine has a br-* interface that is no bridge of Docker's: fw_link is the first.
+fw_foreign_bridge() {
+  fw_names=$(fw_docker_bridges) || fw_names=
+  for fw_link in $(ip -o link show 2>/dev/null | awk -F': ' '{ sub(/@.*/, "", $2); print $2 }' | grep '^br-'); do
+    printf '%s\\n' "$fw_names" | grep -Fqx -- "$fw_link" || return 0
+  done
+  return 1
+}
+
 # What --firewall needs of the machine, asked without Docker. SSH_PORTS gets
 # the ports SSH listens on, which stay open (fw_ssh_ports).
 firewall_check_machine() {
@@ -59,12 +94,9 @@ firewall_check_machine() {
   done
   # Aethera's block takes what comes in on docker0 and br-* as Docker's own:
   # with a default route through one of them, the outside would be too.
-  fw_bridge=$(ip route show default 2>/dev/null | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p' | grep -Ex 'docker0|br-.*' | head -n 1)
-  [ -z "$fw_bridge" ] ||
-    fail "This machine's default route leaves through $fw_bridge, a Docker bridge: --firewall cannot tell outside from inside."
-  fw_bridge=$(ip -6 route show default 2>/dev/null | sed -n 's/.* dev \\([^ ]*\\).*/\\1/p' | grep -Ex 'docker0|br-.*' | head -n 1)
-  [ -z "$fw_bridge" ] ||
-    fail "This machine's IPv6 default route leaves through $fw_bridge, a Docker bridge: --firewall cannot tell outside from inside."
+  if fw_route_bridge; then
+    fail "This machine's $fw_route leaves through $fw_bridge, a Docker bridge: --firewall cannot tell outside from inside."
+  fi
 
   fw_ssh_ports "--firewall" "--firewall turns nothing on."
 
@@ -246,19 +278,10 @@ firewall_check_docker() {
     fi
   done
   # The block takes what comes in on a br-* interface for Docker's own: each
-  # must be a Docker network's bridge, named br- and the first 12 of its id,
-  # or as its options name it.
-  fw_ids=$(docker network ls -q --no-trunc --filter driver=bridge 2>/dev/null) || fw_ids=
-  fw_names=
-  if [ -n "$fw_ids" ]; then
-    # $fw_ids unquoted: one id per word.
-    fw_names=$(docker network inspect --format '{{.Id}} {{index .Options "com.docker.network.bridge.name"}}' $fw_ids 2>/dev/null |
-      awk '{ if (NF > 1 && $2 != "<no") print $2; else print "br-" substr($1, 1, 12) }') || fw_names=
+  # must be a Docker network's bridge.
+  if fw_foreign_bridge; then
+    fail "$fw_link is not the bridge of a Docker network, but --firewall takes every br-* interface for Docker's: rename it, or do not use --firewall."
   fi
-  for fw_link in $(ip -o link show 2>/dev/null | awk -F': ' '{ sub(/@.*/, "", $2); print $2 }' | grep '^br-'); do
-    printf '%s\\n' "$fw_names" | grep -Fqx -- "$fw_link" ||
-      fail "$fw_link is not the bridge of a Docker network, but --firewall takes every br-* interface for Docker's: rename it, or do not use --firewall."
-  done
 }
 
 # The data directory of the runner on this machine, for --firewall alone.

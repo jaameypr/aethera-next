@@ -45,6 +45,7 @@ const NETWORK_CHANGES = new Set([
   "NETWORK_MEMBER_ADDED",
   "NETWORK_MEMBER_ROLE_CHANGED",
   "NETWORK_MEMBER_REMOVED",
+  "NETWORK_ROUTE_CHANGED",
   "NETWORK_CLOUDNET_UPDATED",
   "NETWORK_DELETED",
 ]);
@@ -72,6 +73,12 @@ const PLAYER_ACTIONS = new Set(["NETWORK_PLAYER_KICKED", "NETWORK_PLAYER_SENT"])
 
 const CONSOLE_OUTCOMES: Record<string, string> = { hint: "NETWORK_CONSOLE_COMMAND_HINT", refused: "NETWORK_CONSOLE_COMMAND_REFUSED" };
 
+/** NODE_ENROLL_REFUSED's `reason`, for a runner that said it is on the panel's own machine: its own label. */
+const LOCAL_REFUSALS: Record<string, string> = {
+  "local-proof": "NODE_ENROLL_REFUSED_LOCAL_PROOF",
+  "local-taken": "NODE_ENROLL_REFUSED_LOCAL_TAKEN",
+  "local-ports": "NODE_ENROLL_REFUSED_LOCAL_PORTS",
+};
 /** A change to a network's template (templates.service.ts): `result: "failed"` when it failed, with part of it maybe made. */
 const TEMPLATE_CHANGE = /^NETWORK_TEMPLATE_/;
 /** The entries that hold a command somebody typed. */
@@ -230,6 +237,17 @@ export function activityLabelParts(
       .split("{command}")
       .flatMap((text, i) => [...(i > 0 ? [{ command }] : []), ...(text ? [{ text: interpolate(text, vars) }] : [])]);
   }
+  // A CloudNet node on the panel's own machine, and why a runner that said it is there was refused.
+  if (action === "NODE_ADDED" && details.local === true) key = "NODE_ADDED_LOCAL";
+  if (
+    action === "NODE_ENROLL_REFUSED" &&
+    typeof details.reason === "string" &&
+    Object.hasOwn(LOCAL_REFUSALS, details.reason)
+  ) {
+    key = LOCAL_REFUSALS[details.reason];
+  }
+  // A network's hostname on the panel's router, set or changed (the plain label), or taken away.
+  if (action === "NETWORK_ROUTE_CHANGED" && details.to == null) key = "NETWORK_ROUTE_CHANGED_GONE";
   // A server switched to a name (the plain label), renamed, or switched back to its own port.
   if (action === "SERVER_ROUTING_CHANGED") {
     if (details.change === "renamed") key = "SERVER_ROUTING_CHANGED_RENAMED";

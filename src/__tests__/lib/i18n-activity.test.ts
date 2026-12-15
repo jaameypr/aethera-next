@@ -41,6 +41,7 @@ describe("the network actions (#57)", () => {
     "NETWORK_MEMBER_ROLE_CHANGED",
     "NETWORK_MEMBER_REMOVED",
     "NETWORK_CONSOLE_COMMAND",
+    "NETWORK_ROUTE_CHANGED",
   ] as const;
   const ran = { networkName: "Hub", command: "<b>tasks list</b>", outcome: "requested" };
 
@@ -92,6 +93,19 @@ describe("the network actions (#57)", () => {
   it("does not read placeholders inside the command", () => {
     const label = formatActivityLabel(buildT(en), "NETWORK_CONSOLE_COMMAND", "ada", { ...ran, command: "say {actor}" });
     expect(label).toContain("say {actor}");
+  });
+
+  it("says which hostname a network got, and which one it lost (#64)", () => {
+    for (const dict of [en, de]) {
+      const t = buildT(dict);
+      const set = formatActivityLabel(t, "NETWORK_ROUTE_CHANGED", "ada", { networkName: "Hub", from: "old", to: "lobby" });
+      expect(set).toContain("lobby");
+      expect(set).not.toContain("null");
+      const gone = formatActivityLabel(t, "NETWORK_ROUTE_CHANGED", "ada", { networkName: "Hub", from: "lobby", to: null });
+      expect(gone).toContain("lobby");
+      expect(gone).not.toContain("null");
+      expect(gone).not.toBe(formatActivityLabel(t, "NETWORK_ROUTE_CHANGED", "ada", { networkName: "Hub", from: null, to: "lobby" }));
+    }
   });
 
   it("names the member and the network of a member change", () => {

@@ -1,6 +1,6 @@
 import { sha256Hex } from "../protocol/codec";
 import { generateKeyPair, isPublicKey, publicKeyOf, signBytes, verifyBytes } from "../protocol/keys";
-import { isHostname, isNodeId, isPanelUrl, RUNNER_ROUTES, statement, type NodeRole } from "../protocol/messages";
+import { isHostname, isNodeId, isPanelUrl, parseLocalClaim, RUNNER_ROUTES, statement, type LocalClaim, type NodeRole } from "../protocol/messages";
 import { PanelClient } from "./client";
 import { loadKey, loadState, saveState, storeKey, type RunnerState } from "./state";
 import { RUNNER_VERSION } from "./version";
@@ -20,6 +20,8 @@ export async function enroll(options: {
   hostname?: string;
   /** What this runner is for; "servers" when none is named. */
   role?: NodeRole;
+  /** A CloudNet runner on the panel's own machine: its proof, its ports and its memory. */
+  local?: LocalClaim;
 }): Promise<RunnerState> {
   const panelUrl = options.panelUrl.replace(/\/+$/, "");
   if (!isPanelUrl(panelUrl)) throw new Error("The panel's address must be https (and nothing but an address)");
@@ -51,6 +53,7 @@ export async function enroll(options: {
       // A name the panel would refuse is left out rather than fail the enrollment.
       ...(isHostname(options.hostname) ? { hostname: options.hostname } : {}),
       ...(options.role === "cloudnet" ? { role: "cloudnet" } : {}),
+      ...(options.role === "cloudnet" && options.local ? { local: parseLocalClaim(options.local) } : {}),
     },
     { auth: false },
   )) as Record<string, unknown>;

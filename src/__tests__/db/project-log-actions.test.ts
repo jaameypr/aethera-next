@@ -22,6 +22,7 @@ describe("the action groups", () => {
       "NETWORK_CREATED",
       "NETWORK_UPDATED",
       "NETWORK_CONSOLE_COMMAND",
+      "NETWORK_ROUTE_CHANGED",
       "NETWORK_PLAYER_KICKED",
       "NETWORK_PLAYER_SENT",
       "NETWORK_TEMPLATE_CREATED",

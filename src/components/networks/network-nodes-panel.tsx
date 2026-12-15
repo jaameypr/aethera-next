@@ -17,6 +17,7 @@ import {
 import { EmptyState } from "@/components/ui/empty-state";
 import { StatusBadge } from "@/components/ui/status-badge";
 import { CloudnetResidue } from "@/components/admin/cloudnet-residue";
+import { LocalNodeBadge } from "@/components/admin/local-node-badge";
 import { NodePortsDialog } from "@/components/admin/node-ports-dialog";
 import { RunnerBadge, RunnerNote, RunnerUpdateButton, type RunnerNode, type RunnerSupportView } from "@/components/admin/node-runner";
 import { useLocale } from "@/context/locale-context";
@@ -25,6 +26,7 @@ import { cn } from "@/lib/utils";
 import { AddNetworkNodeDialog } from "./add-network-node-dialog";
 import { networkErrorText } from "./error-text";
 import { SetupProblemText } from "./install-command";
+import { LocalNodeCard } from "./local-node-card";
 import { ConnectNodeDialog, NodeEndpointDialog, RemoveNodeDialog, StandaloneDialog } from "./network-cluster-dialogs";
 import { NetworkCloudnetCard, type CloudnetView } from "./network-cloudnet-card";
 import { NetworkClusterStatus } from "./network-cluster-status";
@@ -38,6 +40,8 @@ interface NetworkNodeView {
   state: "pending" | "active" | "revoked" | "removed";
   online: boolean;
   cloudnetVersion: string | null;
+  /** It runs on the panel's own machine (#64). */
+  local?: boolean;
 }
 
 interface RunnerView {
@@ -51,6 +55,8 @@ interface NodesAnswer {
   nodes: NetworkNodeView[];
   canManage: boolean;
   setup: CloudnetSetupView;
+  /** Whether a CloudNet node may still be added on the panel's own machine; only for who may add one. */
+  localPlace?: "free" | "taken";
   /** The network's CloudNet version, and its update. */
   cloudnet?: CloudnetView;
   /** What each active node's runner needs, by node id, and how one is updated by hand; null for who may not manage nodes. */
@@ -303,6 +309,7 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                   ) : (
                     <StatusBadge variant="disabled">{t("networks.nodes.offline")}</StatusBadge>
                   )}
+                  {node.local && <LocalNodeBadge />}
                   {place && node.state !== "pending" && (place.link !== "alone" || (several && node.state === "active")) && (
                     <StatusBadge hideDot variant={place.link === "connected" ? "enabled" : place.link === "apart" ? "stopped" : "default"}>
                       {t(`networkCluster.link.${place.link}`)}
@@ -441,12 +448,17 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
         })}
       </div>
 
+      {data?.nodes.some((node) => node.local && node.state === "active") && (
+        <LocalNodeCard networkKey={networkKey} clustered={cluster.view?.clustered === true} />
+      )}
+
       {canManage && (
         <>
           <AddNetworkNodeDialog
             networkKey={networkKey}
             open={adding !== null}
             fixedName={adding?.fixedName}
+            localPlace={data?.localPlace}
             onAdded={() => void load(true)}
             onClose={(changed) => {
               setAdding(null);
@@ -495,8 +507,9 @@ export function NetworkNodesPanel({ networkKey }: { networkKey: string }) {
                 </DialogTitle>
                 <DialogDescription>{t("networks.nodes.revokeDesc")}</DialogDescription>
               </DialogHeader>
+              {revoking?.local && <p className="text-sm text-muted-foreground">{t("nodes.local.leaves")}</p>}
               {revoking && several && <p className="text-sm text-muted-foreground">{t("networkCluster.stillIn.note")}</p>}
-              {revoking && (
+              {revoking && !revoking.local && (
                 <CloudnetResidue node={revoking} portsUrl={`/api/networks/${networkKey}/nodes/${revoking.id}/ports`} />
               )}
               {armed && (

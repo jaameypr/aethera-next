@@ -30,6 +30,7 @@ import {
   UPDATE_RESTART_DELAY_MS,
   UPDATE_WAIT_MS,
 } from "@/host/cloudnet/helper/update";
+import { linkProblem } from "@/host/cloudnet/helper/links";
 import { helperOptions, limitHelper, SESSION_OK_FILE, UPDATE_DIR } from "@/host/cloudnet/main";
 import { DEFAULT_STATE_DIR } from "@/host/runner/state";
 
@@ -698,6 +699,82 @@ describe("how long a helper runs", () => {
     ended.end();
     vi.advanceTimersByTime(HELPER_RUNTIME_MAX_MS);
     expect(exit).not.toHaveBeenCalled();
+  });
+});
+
+describe("the machine's links, on the panel's own machine (#64)", () => {
+  const V4 = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n";
+  const v4 = (link: string, destination = "00000000", mask = "00000000") =>
+    `${link}\t${destination}\t0100000A\t0003\t0\t0\t0\t${mask}\t0\t0\t0\n`;
+  const v6 = (link: string, destination = "0".repeat(32), length = "00") =>
+    `${destination} ${length} ${"0".repeat(32)} 00 fe80${"0".repeat(27)}1 00000400 00000001 00000000 00000003 ${link.padStart(8)}\n`;
+  const DOCKERS = ["lo", "eth0", "docker0", "br-0123456789ab", "br-aethera-rt", "veth1a2b3c4"];
+  const NEVER = v6("lo", undefined, "00");
+
+  async function links(o: { links?: string[]; v4?: string; v6?: string | null; bridges?: string } = {}) {
+    const at = { proc: path.join(dir, "proc"), sys: path.join(dir, "net"), bridges: path.join(dir, "bridges.nft") };
+    for (const folder of [at.proc, at.sys]) {
+      await rm(folder, { recursive: true, force: true });
+      await mkdir(folder);
+    }
+    for (const link of o.links ?? DOCKERS) await writeFile(path.join(at.sys, link), "");
+    await writeFile(path.join(at.proc, "route"), V4 + (o.v4 ?? v4("eth0") + v4("docker0", "000011AC", "0000FFFF")));
+    if (o.v6 !== null) await writeFile(path.join(at.proc, "ipv6_route"), o.v6 ?? v6("eth0") + v6("br-0123456789ab", `fe80${"0".repeat(28)}`, "40") + NEVER);
+    await writeFile(
+      at.bridges,
+      o.bridges ?? '# Aethera\ndefine router_bridges = { "br-aethera-rt" }\ndefine docker_bridges = { "br-0123456789ab", "docker0" }\n',
+    );
+    return linkProblem(at);
+  }
+
+  it("are right with Docker's bridges, the router's, and a route out of the machine's own", async () => {
+    expect(await links()).toBeNull();
+    expect(await links({ v6: null })).toBeNull();
+    expect(await links({ links: [...DOCKERS, "br0"], v4: v4("br0") })).toBeNull();
+    // A network made since the install: named as Docker names one.
+    expect(await links({ links: [...DOCKERS, "br-fedcba987654"] })).toBeNull();
+    expect(await links({ links: [...DOCKERS, "br-own"], bridges: 'define docker_bridges = { "br-own", "br-aethera-rt" }\n' })).toBeNull();
+  });
+
+  it("are wrong with a br-* bridge that is none of Docker's, or a default route through one", async () => {
+    expect(await links({ links: [...DOCKERS, "br-lan"] })).toMatch(/^br-lan is named like a bridge of Docker's.*such as br0/);
+    expect(await links({ v4: v4("eth0") + v4("br-0123456789ab") })).toMatch(/default route leaves through br-0123456789ab.*such as br0/);
+    expect(await links({ v4: v4("docker0") })).toMatch(/^This machine's default route leaves through docker0/);
+    expect(await links({ v6: v6("eth0") + v6("br-lan") })).toMatch(/^This machine's IPv6 default route leaves through br-lan/);
+  });
+
+  it("stop an update before anything is touched", async () => {
+    await release();
+    await refused({ machine: async () => "br-lan is named like a bridge of Docker's" }, /^br-lan is named like/);
+    const { system, events } = machine();
+    await (await runUpdate(options(system, { machine: async () => null }))).finish();
+    expect(events).toEqual(["restart new"]);
+  });
+
+  it("are asked about by the program's own helper, on the panel's machine alone", async () => {
+    let local: object | undefined = { servicePorts: [44955, 45954] };
+    vi.resetModules();
+    vi.doMock("@/host/cloudnet/config", async (original) => ({ ...(await original<object>()), loadCloudnetConfig: async () => ({ local }) }));
+    vi.doMock("@/host/cloudnet/helper/links", () => ({ linkProblem: async () => "br-lan" }));
+    vi.doMock("@/host/cloudnet/helper/update", async (original) => ({
+      ...(await original<object>()),
+      runUpdate: async (o: Parameters<typeof runUpdate>[0]) => ({ answer: { ok: true, state: String(await o.machine!()) }, finish: async () => {} }),
+    }));
+    vi.doMock("@/host/cloudnet/helper/cloudnet-work", async (original) => ({ ...(await original<object>()), stageCloudnetUpdate: async () => "staged" }));
+    try {
+      const { helperOptions: fresh } = await import("@/host/cloudnet/main");
+      const { update, updateCloudnet } = fresh("1-2-3", { input: new PassThrough(), output: new PassThrough(), signal: new AbortController().signal });
+      const order = {} as Parameters<NonNullable<typeof updateCloudnet>>[0];
+      expect((await update!("99.0.0")).answer.state).toBe("br-lan");
+      // CloudNet's own update ends with a start of CloudNet, which these rules go with.
+      await expect(updateCloudnet!(order)).rejects.toThrow("br-lan");
+      local = undefined;
+      expect((await update!("99.0.0")).answer.state).toBe("null");
+      expect(await updateCloudnet!(order)).toBe("staged");
+    } finally {
+      for (const name of ["config", "helper/links", "helper/update", "helper/cloudnet-work"]) vi.doUnmock(`@/host/cloudnet/${name}`);
+      vi.resetModules();
+    }
   });
 });
 

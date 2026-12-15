@@ -59,6 +59,7 @@ import { parseCloudnetUpdateState } from "./cloudnet-releases";
 import { parseClusterConfigAnswer, parseClusterStatus, parseStoppingAnswer } from "./cluster";
 import type { HostErrorDetail, RoomFigures } from "../errors";
 import type { BackupProgress, ContainerMetrics, HostCapacity, HostContainerEvent, LogLine } from "../types";
+import { LOCAL_MEMORY_MIN_MB, localPortsProblem, type LocalPorts } from "../rules/local-node";
 
 export { ProtocolError };
 
@@ -844,6 +845,40 @@ export interface EnrollRequest {
   hostname?: string;
   /** What the runner is for; "servers" when it names none (every runner before PROTOCOL 5). */
   role: NodeRole;
+  /** Sent only by a CloudNet runner whose install ran on the panel's own machine (--force-local). */
+  local?: LocalClaim;
+}
+
+/**
+ * "I am on the panel's own machine": a wish until the panel finds the proof
+ * in its own Docker (rules/local-node.ts). With it the ports CloudNet has
+ * there, and the most memory it may take.
+ */
+export interface LocalClaim extends LocalPorts {
+  /** 32 random bytes: the proof's label is the hash of this and the install token. */
+  nonce: string;
+  memoryMaxMb: number;
+  /** The node id of a servers runner on the same machine, whose servers' ports count too. */
+  serversNode?: string;
+}
+
+/** More than any machine has: the claim's memory is shown, never used to give any out. */
+const LOCAL_MEMORY_MOST_MB = 64 * 1024 * 1024;
+
+export function parseLocalClaim(value: unknown): LocalClaim {
+  const o = object(value, ["nonce", "proxyPort", "servicePorts", "memoryMaxMb"], ["serversNode"]);
+  const range = list(o.servicePorts, 2, "ports of a range");
+  if (range.length !== 2) fail("Not a range of ports");
+  const [from, to] = range.map((one) => whole(one, 1, 65535, "a port"));
+  const ports: LocalPorts = { proxyPort: whole(o.proxyPort, 1, 65535, "a port"), servicePorts: [from, to] };
+  const problem = localPortsProblem(ports);
+  if (problem) fail(problem);
+  return {
+    nonce: bytesOf(o.nonce, 32, "a nonce"),
+    ...ports,
+    memoryMaxMb: whole(o.memoryMaxMb, LOCAL_MEMORY_MIN_MB, LOCAL_MEMORY_MOST_MB, "a memory limit"),
+    ...(o.serversNode !== undefined ? { serversNode: nodeId(o.serversNode) } : {}),
+  };
 }
 
 export function isNodeRole(value: unknown): value is NodeRole {
@@ -851,12 +886,13 @@ export function isNodeRole(value: unknown): value is NodeRole {
 }
 
 export function parseEnrollRequest(body: unknown): EnrollRequest {
-  const o = object(body, ["token", "publicKey", "proof", "runnerVersion"], ["hostname", "role"]);
+  const o = object(body, ["token", "publicKey", "proof", "runnerVersion"], ["hostname", "role", "local"]);
   if (!isPublicKey(o.publicKey)) fail("Not a public key");
   if (o.hostname !== undefined && !isHostname(o.hostname)) {
     fail("Not a host name");
   }
   if (o.role !== undefined && !isNodeRole(o.role)) fail("Not a role");
+  if (o.local !== undefined && o.role !== "cloudnet") fail("Only a CloudNet node can be on the panel's machine");
   return {
     role: (o.role as NodeRole | undefined) ?? "servers",
     token: bytesOf(o.token, 32, "a token"),
@@ -864,6 +900,7 @@ export function parseEnrollRequest(body: unknown): EnrollRequest {
     proof: bytesOf(o.proof, 64, "a signature"),
     runnerVersion: version(o.runnerVersion),
     ...(o.hostname !== undefined ? { hostname: o.hostname as string } : {}),
+    ...(o.local !== undefined ? { local: parseLocalClaim(o.local) } : {}),
   };
 }
 

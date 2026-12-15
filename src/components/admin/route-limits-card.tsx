@@ -24,6 +24,8 @@ interface RouteHoldView {
   hostName: string | null;
   name: string;
   projectKey: string | null;
+  /** The CloudNet network it is held for, by name (#64). */
+  network?: string;
   until: string;
 }
 
@@ -97,7 +99,9 @@ function HeldNames() {
                 <tr key={key} className="border-t">
                   <td className="py-1 font-mono">{hold.name}</td>
                   <td className="py-1">{hold.host === "local" ? t("admin.routing.limits.thisMachine") : (hold.hostName ?? hold.host)}</td>
-                  <td className="py-1">{hold.projectKey ?? t("admin.routing.limits.deletedProject")}</td>
+                  <td className="py-1">{hold.network
+                      ? t("nodes.local.heldFor", { name: hold.network })
+                      : (hold.projectKey ?? t("admin.routing.limits.deletedProject"))}</td>
                   <td className="py-1">{untilText(hold.until)}</td>
                   <td className="py-1 text-right">
                     <Button

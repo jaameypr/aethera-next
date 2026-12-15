@@ -11,6 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useLocale } from "@/context/locale-context";
 import { useMediaQuery } from "@/lib/hooks/use-client-store";
+import { onlyOnPanelMachine } from "@/lib/networks/first-steps";
 import type { NetworkState } from "@/lib/networks/state-types";
 import { networkTabHref, type NetworkTabId } from "@/lib/networks/tabs";
 import { cn } from "@/lib/utils";
@@ -115,12 +116,12 @@ export function NetworkDiagram({
         {view === "list" ? (
           <div className="space-y-6">
             <NetworkList state={state} onOpen={setOpen} />
-            {empty && <EmptyNetwork networkKey={networkKey} canUseConsole={tabs.includes("console")} />}
+            {empty && <EmptyNetwork networkKey={networkKey} canUseConsole={tabs.includes("console")} local={onlyOnPanelMachine(state.nodes)} />}
           </div>
         ) : nothingRead && view === "logical" ? (
           <EmptyState icon={<Layers className="h-6 w-6" />} title={t(`${K}.nothingRead`)} description={t(`${K}.nothingReadHint`)} />
         ) : empty && view === "logical" ? (
-          <EmptyNetwork networkKey={networkKey} canUseConsole={tabs.includes("console")} />
+          <EmptyNetwork networkKey={networkKey} canUseConsole={tabs.includes("console")} local={onlyOnPanelMachine(state.nodes)} />
         ) : (
           <Board state={state} places={shown.places} view={view} open={open} context={context} onClose={() => setOpen(null)} />
         )}
@@ -140,7 +141,7 @@ function LinkButton({ href, children }: { href: string; children: React.ReactNod
 }
 
 /** CloudNet runs, and has no game mode yet: where one is made, and how to begin. */
-function EmptyNetwork({ networkKey, canUseConsole }: { networkKey: string; canUseConsole: boolean }) {
+function EmptyNetwork({ networkKey, canUseConsole, local }: { networkKey: string; canUseConsole: boolean; local: boolean }) {
   const { t } = useLocale();
   return (
     <div className="space-y-4">
@@ -152,7 +153,7 @@ function EmptyNetwork({ networkKey, canUseConsole }: { networkKey: string; canUs
           canUseConsole ? <LinkButton href={networkTabHref(networkKey, "console")}>{t(`${K}.openConsole`)}</LinkButton> : undefined
         }
       />
-      <NetworkFirstSteps networkKey={networkKey} canUseConsole={canUseConsole} />
+      <NetworkFirstSteps networkKey={networkKey} canUseConsole={canUseConsole} local={local} />
     </div>
   );
 }

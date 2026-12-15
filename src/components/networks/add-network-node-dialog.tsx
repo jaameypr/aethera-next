@@ -13,10 +13,22 @@ import {
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { useLocale } from "@/context/locale-context";
 import { useNetworkNodeWait } from "@/lib/hooks/use-network-node-wait";
-import { addNetworkNode, isProxyPortText, NODE_NAME, type AddedNode } from "./add-node";
+import {
+  addNetworkNode,
+  isLocalProxyPortText,
+  isProxyPortText,
+  LOCAL_PROXY_PORT,
+  LOCAL_SERVICE_PORTS,
+  NODE_NAME,
+  type AddedNode,
+} from "./add-node";
 import { InstallCommand, NodeWaitStatus } from "./install-command";
+
+/** Minecraft's own port, which a node of its own machine starts from. */
+const PROXY_PORT = "25565";
 
 /**
  * Adds a CloudNet node to a network from its Nodes tab (the only place that
@@ -30,24 +42,31 @@ import { InstallCommand, NodeWaitStatus } from "./install-command";
  * An answer that comes after the dialog was closed is not shown (its install
  * command must not be in the dialog opened next); `onAdded` still says that a
  * node was added.
+ *
+ * The switch for the panel's own machine (#64) changes the command and the
+ * port it starts from, nothing else: the node is marked once it proved to be
+ * there. `localPlace` says whether such a node may still be added.
  */
 export function AddNetworkNodeDialog({
   networkKey,
   open,
   fixedName,
+  localPlace = "taken",
   onClose,
   onAdded,
 }: {
   networkKey: string;
   open: boolean;
   fixedName?: string;
+  localPlace?: "free" | "taken";
   onClose: (changed: boolean) => void;
   /** A node was added (or got a new command), also when its answer came after the dialog was closed. */
   onAdded?: () => void;
 }) {
   const { t } = useLocale();
   const [name, setName] = useState("");
-  const [proxyPort, setProxyPort] = useState("25565");
+  const [proxyPort, setProxyPort] = useState(PROXY_PORT);
+  const [local, setLocal] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<AddedNode | null>(null);
@@ -62,7 +81,8 @@ export function AddNetworkNodeDialog({
     if (open) setName(fixedName ?? "");
     if (!open) {
       setName("");
-      setProxyPort("25565");
+      setProxyPort(PROXY_PORT);
+      setLocal(false);
       setError(null);
       setAdded(null);
       setBusy(false);
@@ -76,13 +96,21 @@ export function AddNetworkNodeDialog({
     return () => clearInterval(timer);
   }, [added, waiting]);
 
-  const valid = NODE_NAME.test(name) && isProxyPortText(proxyPort);
+  const portTaken = local ? isLocalProxyPortText(proxyPort) : isProxyPortText(proxyPort);
+  const valid = NODE_NAME.test(name) && portTaken;
+
+  /** The port each place starts from, unless the user typed one of their own. */
+  const switchLocal = (next: boolean) => {
+    setLocal(next);
+    const [from, to] = next ? [PROXY_PORT, String(LOCAL_PROXY_PORT)] : [String(LOCAL_PROXY_PORT), PROXY_PORT];
+    setProxyPort((port) => (port.trim() === from ? to : port));
+  };
 
   const submit = async (nodeName: string) => {
     const mine = opening.current;
     setBusy(true);
     setError(null);
-    const result = await addNetworkNode(networkKey, nodeName, Number(proxyPort.trim()), t);
+    const result = await addNetworkNode(networkKey, nodeName, Number(proxyPort.trim()), t, { local });
     if (result.ok) onAdded?.();
     if (mine !== opening.current) return;
     setBusy(false);
@@ -123,6 +151,33 @@ export function AddNetworkNodeDialog({
               />
               <p className="text-xs text-muted-foreground">{t("networks.wizard.nodeNameHint")}</p>
             </div>
+            <div className="space-y-2 rounded-md border border-border px-3 py-2">
+              <div className="flex items-center justify-between gap-3">
+                <Label htmlFor="network-node-local">{t("nodes.local.switch")}</Label>
+                <Switch
+                  id="network-node-local"
+                  checked={local}
+                  disabled={localPlace === "taken"}
+                  aria-describedby="network-node-local-hint"
+                  onCheckedChange={switchLocal}
+                />
+              </div>
+              <div id="network-node-local-hint" className="space-y-1 text-xs text-muted-foreground">
+                {localPlace === "taken" ? (
+                  <p>{t("nodes.local.taken")}</p>
+                ) : local ? (
+                  <>
+                    <p>{t("nodes.local.runIt")}</p>
+                    <p>
+                      {t("nodes.local.mayUse", { from: LOCAL_SERVICE_PORTS.from, to: LOCAL_SERVICE_PORTS.to })}
+                    </p>
+                    <p>{t("nodes.local.cannotReach")}</p>
+                  </>
+                ) : (
+                  <p>{t("nodes.local.switchHint")}</p>
+                )}
+              </div>
+            </div>
             <div className="space-y-1.5">
               <Label htmlFor="network-node-port">{t("networks.wizard.proxyPort")}</Label>
               <Input
@@ -135,12 +190,17 @@ export function AddNetworkNodeDialog({
                 onChange={(e) => setProxyPort(e.target.value)}
               />
               <p className="text-xs text-muted-foreground">
-                {isProxyPortText(proxyPort) ? t("networks.wizard.proxyPortHint") : t("networks.wizard.portRule")}
+                {local
+                  ? t(portTaken ? "nodes.local.portHint" : "nodes.local.portRule", {
+                      from: LOCAL_SERVICE_PORTS.from,
+                      to: LOCAL_SERVICE_PORTS.to,
+                    })
+                  : t(portTaken ? "networks.wizard.proxyPortHint" : "networks.wizard.portRule")}
               </p>
             </div>
             <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-sm text-warning">
               <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-              <span>{t("networks.install.rootWarning")}</span>
+              <span>{t(local ? "nodes.local.rootWarning" : "networks.install.rootWarning")}</span>
             </div>
             {error && <p className="text-sm text-destructive">{error}</p>}
             <DialogFooter>

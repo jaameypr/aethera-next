@@ -613,6 +613,8 @@ export const de = {
           WRONG_ROLE: "Das ist kein CloudNet-Node.",
           OPEN_OUTSIDE_PANEL:
             "Dieser Port ist schon außerhalb des Panels offen: Jemand hat ihn von Hand in ufw geöffnet. Das Panel lässt ihn, wie er ist; schließ ihn in ufw, wenn du ihn hier verwalten willst.",
+          FIREWALL_NOT_OURS:
+            "Dieser Node läuft auf der Maschine des Panels. Ihre Firewall gehört dir: Öffne oder schließe den Port dort selbst.",
           HELPER_BUSY: "Der Firewall-Helfer des Nodes arbeitet noch an einer früheren Anfrage, daher wurde nichts geändert. Versuch es in einer Minute noch einmal.",
           BUSY: "Änderungen für diesen Node laufen noch. Versuch es gleich noch einmal.",
         },
@@ -2615,6 +2617,13 @@ export const de = {
       NODE_REMOVED: "{actor} hat den Node {node} entfernt",
       NODE_CHANGED: "{actor} hat die Einstellungen des Nodes {node} geändert",
       NODE_ENROLL_REFUSED: "Ein Runner wurde als Node {node} abgewiesen",
+      NODE_ADDED_LOCAL: "{actor} hat den Node {node} auf der Maschine des Panels hinzugefügt",
+      NODE_ENROLL_REFUSED_LOCAL_PROOF:
+        "Ein Runner wurde als Node {node} abgewiesen: Er gab an, auf der Maschine des Panels zu sein, und konnte es nicht beweisen",
+      NODE_ENROLL_REFUSED_LOCAL_TAKEN:
+        "Ein Runner wurde als Node {node} abgewiesen: Auf der Maschine des Panels läuft schon ein CloudNet-Node",
+      NODE_ENROLL_REFUSED_LOCAL_PORTS:
+        "Ein Runner wurde als Node {node} abgewiesen: Port {port} auf der Maschine des Panels hat schon ein Server oder der Router",
       PANEL_MOVE_PREPARED: "{actor} hat einen Umzug des Panels vorbereitet",
       PANEL_MAINTENANCE_ENDED: "{actor} hat die Wartung des Panels beendet",
       SERVER_MOVED: "{actor} hat Server {server} von {from} nach {to} umgezogen",
@@ -2668,6 +2677,8 @@ export const de = {
       NETWORK_CONSOLE_COMMAND_HINT:
         "{actor} hat „{command}“ im Netzwerk {network} eingegeben; die Konsole hat mit einem Hinweis geantwortet",
       NETWORK_CONSOLE_COMMAND_REFUSED: "{actor} hat „{command}“ im Netzwerk {network} eingegeben; der Befehl wurde abgelehnt",
+      NETWORK_ROUTE_CHANGED: "{actor} hat dem Netzwerk {network} den Hostnamen {to} auf dem Router des Panels gegeben",
+      NETWORK_ROUTE_CHANGED_GONE: "{actor} hat dem Netzwerk {network} den Hostnamen {from} weggenommen",
       NETWORK_PLAYER_KICKED: "{actor} hat {player} aus dem Netzwerk {network} geworfen",
       NETWORK_PLAYER_KICKED_REFUSED: "{actor} wollte {player} aus dem Netzwerk {network} werfen; es wurde nicht ausgeführt",
       NETWORK_PLAYER_SENT: "{actor} hat {player} im Netzwerk {network} zu {server} geschickt",
@@ -2862,6 +2873,7 @@ export const de = {
         NETWORK_MEMBER_ROLE_CHANGED: "Netzwerkrolle geändert",
         NETWORK_MEMBER_REMOVED: "Netzwerkmitglied entfernt",
         NETWORK_CONSOLE_COMMAND: "Befehl in der CloudNet-Konsole",
+        NETWORK_ROUTE_CHANGED: "Hostname des Netzwerks geändert",
         NETWORK_PLAYER_KICKED: "Spieler geworfen",
         NETWORK_PLAYER_SENT: "Spieler geschickt",
         NETWORK_TEMPLATE_CREATED: "Template angelegt",
@@ -3082,6 +3094,102 @@ export const de = {
       failed: "Der Befehl konnte nicht gesendet werden.",
       failedCode: "Der Befehl konnte nicht gesendet werden ({code}).",
       network: "Das Panel hat nicht geantwortet. Der Befehl wurde vielleicht gesendet: Prüfe die Ausgabe, bevor du ihn noch einmal sendest.",
+    },
+  },
+  nodes: {
+    local: {
+      badge: "Auf der Maschine des Panels",
+      badgeTitle:
+        "Dieser CloudNet-Node läuft auf derselben Maschine wie das Panel, von ihm abgeschottet und mit einer Grenze für seinen Speicher.",
+      switch: "Auf der Maschine des Panels",
+      switchHint: "Für ein Panel ohne zweite Maschine. CloudNet läuft dann neben dem Panel und seinen Servern.",
+      taken: "Auf der Maschine des Panels läuft schon ein CloudNet-Node. Mehr als einen gibt es dort nicht.",
+      runIt:
+        "Führe den Befehl selbst auf der Maschine aus, auf der das Panel läuft: Das Panel installiert dort nichts von sich aus.",
+      mayUse:
+        "CloudNet bekommt einen Teil des Arbeitsspeichers und die Ports {from} bis {to} und den des Proxys. Die Installation nennt beides, bevor sie etwas ändert, und fragt nur, ob du die EULA annimmst. Für eine andere Grenze häng --memory und eine Zahl in MB an den Befehl an.",
+      cannotReach:
+        "CloudNet kommt nicht an das Panel, seine Datenbank, seine Dateien, Docker oder deine anderen Server. Die Festplatte teilen sie sich: Behalte ihren freien Platz im Blick.",
+      portHint: "Hier lauscht der Proxy für den Router des Panels, nicht für Spieler von außen.",
+      portRule: "Ein Port von 1024 bis 65535, keiner von 1410, 2812 und 51820 und keiner von {from} bis {to}.",
+      rootWarning:
+        "Die Installation läuft als root auf der Maschine des Panels und richtet CloudNet neben dem Panel ein. CloudNet führt Plugins aus: Nimm nur solche, denen du vertraust.",
+      exists:
+        "Auf der Maschine des Panels läuft schon ein CloudNet-Node. Entferne ihn zuerst oder füge diesen auf einer anderen Maschine hinzu.",
+      figures: "Proxy auf Port {proxy}, Services auf {from} bis {to}, höchstens {memory} Arbeitsspeicher",
+      leaves:
+        "CloudNet läuft auf der Maschine des Panels weiter, bis du es dort deinstallierst: Führe das Installationsskript mit --role cloudnet --uninstall aus.",
+      ports: {
+        description: "Die Ports, die {name} auf der Maschine des Panels benutzt.",
+        notOurs:
+          "Das Panel fasst die Firewall dieser Maschine nicht an. Du musst keinen dieser Ports öffnen: Spieler kommen über den Router des Panels herein. Nur wenn du diesen Node mit Nodes auf anderen Maschinen verbindest, muss eine Firewall diese hereinlassen; Verbinden nennt dir dann die Befehle.",
+        proxy: "Für den Proxy reserviert",
+        services: "Für die Services reserviert",
+        address: "Der Router erreicht den Proxy unter {address}.",
+        noAddress: "Docker hat auf dieser Maschine kein Bridge-Netz, deshalb erreicht der Router des Panels den Proxy nicht.",
+        outside:
+          "CloudNet lauscht auch auf {ports}, außerhalb seiner Ports. Einer deiner Server könnte einen davon brauchen. Lass die Ports deiner Tasks zwischen {from} und {to}.",
+      },
+      heldFor: "Netzwerk {name}",
+      route: {
+        title: "So kommen Spieler hinein",
+        intro: "Der Router des Panels gibt einen Hostnamen an den Proxy dieses Netzwerks weiter. Ein eigener Port ist zum Internet nicht offen.",
+        hostOff: "Die Maschine des Panels hat keine eigenen Server und damit keinen Router, der einen Hostnamen weitergibt. Über das Panel erreichen Spieler den Proxy dieses Netzwerks nicht.",
+        noDomain: "Die Maschine des Panels hat noch keine Spieler-Domain. Lege eine unter Admin, Nodes fest, dann kann dieses Netzwerk einen Hostnamen bekommen.",
+        none: "Dieses Netzwerk hat noch keinen Hostnamen.",
+        name: "Hostname",
+        nameHint: "Ein Name unter der Domain der Panel-Maschine. Kein Server dort darf ihn haben.",
+        proxy: "Adressen der Spieler weitergeben (PROXY-Protokoll)",
+        proxyHint:
+          "Ist das aus, kommt für den Proxy jeder Spieler vom Router: Sperren nach Adresse greifen nicht, und Velocity bremst Beitritte von einer Adresse (login-ratelimit).",
+        proxyWarning:
+          "Der Proxy muss darauf eingestellt sein, sonst kommt niemand hinein: haproxy-protocol = true in velocity.toml oder proxy_protocol: true in BungeeCords config.yml. Trag es in das Template des Proxys ein und stoppe danach den Service des Proxys.",
+        save: "Hostnamen speichern",
+        remove: "Hostnamen wegnehmen",
+        saved: "Spieler kommen jetzt über {hostname} hinein.",
+        removed: "Der Hostname ist weg. Er bleibt noch eine Weile für dieses Netzwerk reserviert.",
+        live: "Wird weitergegeben",
+        notLive: "Wird nicht weitergegeben",
+        unknown: "Noch nicht bekannt",
+        noBridge: "Docker hat auf dieser Maschine kein Bridge-Netz. Der Router erreicht den Proxy deshalb nicht.",
+        nameTwice: "Ein Server auf dieser Maschine hat denselben Namen. Er führt deshalb zu keinem von beiden.",
+        routerDown: "Der Router läuft nicht. Sieh unter Admin, Nodes nach.",
+        loadFailed: "Der Hostname des Netzwerks konnte nicht geladen werden.",
+        saveFailed: "Der Hostname konnte nicht geändert werden.",
+        retry: "Noch einmal versuchen",
+        noNode: "Dieses Netzwerk hat keinen Node auf der Maschine des Panels mehr.",
+        off: "Die Maschine des Panels hat keine eigenen Server und damit keinen Router.",
+        held: "Dieser Name wurde vor Kurzem aufgegeben. Er bleibt bis {until} für den reserviert, der ihn hatte.",
+        taken: "Ein Server auf der Maschine des Panels hat diesen Namen.",
+        setup: "Lass den Proxy für den Router lauschen",
+        setupIntro: "Gib das in die Konsole von CloudNet ein (Konsole), mit dem Namen deines Proxy-Tasks statt Proxy:",
+        setupCluster:
+          "Die Nodes dieses Netzwerks teilen sich ihre Tasks. Gib dem Proxy auf dieser Maschine deshalb einen eigenen Task, der an diesen Node gebunden ist, und gib die Befehle mit dessen Namen ein. Die Proxys auf den anderen Nodes behalten ihren.",
+        setupPort: "Der Port, auf dem der Router anklopft",
+        setupAddress: "Die Adresse, die der Router erreicht; auf dieser Maschine nicht zum Internet offen",
+        setupAfter: "Stoppe danach den Service des Proxys. Der nächste, der startet, lauscht dort.",
+      },
+      walls: {
+        kept: "Die Regeln, die CloudNet vom Panel fernhalten, stehen. Sie werden jede halbe Minute geprüft.",
+        failed:
+          "Die Regeln, die CloudNet vom Panel fernhalten, ließen sich nicht laden. Plugins könnten jetzt an das Panel und seine Datenbank. Stoppe CloudNet auf dieser Maschine (systemctl stop cloudnet) und sieh nach, warum: journalctl -u aethera-cloudnet-walls",
+        unknown:
+          "Gerade sagt niemand, ob die Regeln stehen, die CloudNet vom Panel fernhalten. Bleibt das so, obwohl der Node verbunden ist, sieh auf dieser Maschine nach: systemctl status aethera-cloudnet-walls.timer",
+        lost: "Zuletzt fehlten sie oder waren geändert und wurden neu geladen: {time}. Meist hat ein anderes Programm die Firewall geleert, etwa nft flush ruleset oder ein Neustart von nftables.service. Bis zu eine halbe Minute lang war CloudNet nicht abgeschottet.",
+      },
+      cluster: {
+        title: "{node} läuft auf der Maschine des Panels",
+        risk: "Wer einen anderen Node dieses Netzwerks übernimmt, kann dann auch auf der Maschine des Panels Code ausführen, als Benutzer von CloudNet. Verbinde nur Maschinen, denen du so vertraust wie dieser.",
+        stays:
+          "Die Abschottung von CloudNet bleibt: Solcher Code kommt nicht an das Panel, seine Datenbank, seine Dateien, Docker oder deine anderen Server. Festplatte und Internetanschluss teilt er sich mit ihnen.",
+        address: "Es ist nicht bekannt, wo die anderen Nodes {node} erreichen. Setz zuerst unter Adresse die öffentliche IP-Adresse der Maschine des Panels.",
+        firewall:
+          "Das Panel fasst die Firewall dieser Maschine nicht an. Ist dort eine an, lass die anderen Nodes auf der Maschine des Panels herein, bevor du verbindest:",
+        ufw: "Mit ufw",
+        otherFirewall:
+          "Mit einer anderen Firewall: UDP-Port 51820 von diesen Adressen und die TCP-Ports {ports} auf dem Interface aethera0. Auch die Firewall deines Anbieters muss den UDP-Port durchlassen.",
+        endpoint: "Dieser Node läuft auf der Maschine des Panels, und das Panel sieht nicht, unter welcher Adresse andere ihn erreichen. Trag die öffentliche IP-Adresse dieser Maschine ein.",
+      },
     },
   },
   // CloudNet (#57): the first proxy and lobby of a network, and the console's notes about who can reach what.
@@ -3497,6 +3605,13 @@ export const de = {
         "Hält eine Lobby am Laufen. CloudNet startet sie, sobald die Downloads fertig sind; das kann ein paar Minuten dauern.",
       proxyStart:
         "Hält einen Proxy am Laufen. Der Befehl service list zeigt, wann beide laufen; dann können Spieler über die Adresse des Nodes beitreten.",
+    },
+    // On the panel's own machine (#64), in place of the step or note of that name.
+    local: {
+      proxyAddress: "Macht den Proxy für den Router des Panels erreichbar. Auf dieser Maschine ist diese Adresse nicht zum Internet offen. Nur ein Proxy darf sie haben.",
+      proxyStart:
+        "Hält einen Proxy am Laufen. Der Befehl service list zeigt, wann beide laufen. Gib dem Netzwerk dann im Tab Nodes einen Hostnamen: Darüber treten Spieler bei, durch den Router des Panels.",
+      port: "Der Port, auf dem der Router des Panels den Proxy sucht. Hast du bei der Installation des Nodes einen anderen gewählt, setz den ein.",
     },
     otherPort:
       "Nur wenn du bei der Installation des Nodes einen anderen Port als 25565 für Spieler gewählt hast: Setz ihn anstelle von <port> ein.",
@@ -3949,7 +4064,7 @@ export const de = {
     reach: {
       loopback:
         "Diese Server lauschen auf 127.0.0.1, deshalb erreicht sie ein Proxy auf einem anderen Node nicht: {services}. Starte sie neu. Bleibt es dabei, ist in ihrem Task eine eigene Adresse eingetragen.",
-      port: "Der Port dieser Server gehört nicht zu denen, die sich die Nodes gegenseitig öffnen, deshalb erreicht sie ein Proxy auf einem anderen Node nicht: {services}. Setz den Startport ihres Tasks auf 44955 oder höher.",
+      port: "Der Port dieser Server gehört nicht zu denen, die sich die Nodes gegenseitig öffnen, deshalb erreicht sie ein Proxy auf einem anderen Node nicht: {services}. Setz den Startport ihres Tasks auf 44955 oder höher. Auf der Maschine des Panels muss es einer der Ports sein, die für die Services des Nodes reserviert sind.",
       open: "Diese Server lauschen auf einer Adresse außerhalb des Clusters: {services}. Wer einen davon am Proxy vorbei erreicht, kann dort unter jedem Namen spielen. Nimm die Adresse aus ihrem Task und öffne ihre Ports nicht.",
     },
     connect: {
@@ -4009,7 +4124,6 @@ export const de = {
       busy: "Die Nodes dieses Netzwerks werden gerade schon geändert. Warte, bis das fertig ist.",
       restartUnconfirmed: "Dabei startet CloudNet neu, und das wurde nicht bestätigt.",
       isFirst: "Die anderen Nodes sind mit diesem verbunden. Verbinde einen der anderen.",
-      localNode: "Einer der Nodes ist auf der Maschine des Panels. Dort richtet das Panel keinen Cluster ein.",
       nodeOffline: "Ein Node, der dafür gebraucht wird, ist nicht mit dem Panel verbunden.",
       noEndpoint: "Es ist nicht bekannt, wo ein Node erreicht wird. Setz es unter Adresse.",
       badEndpoint:
@@ -4020,7 +4134,7 @@ export const de = {
       noRange: "Es ist kein privater Adressbereich mehr übrig, den keine der Maschinen nutzt. Die Netze und Routen der hier genannten Maschinen sind im Weg.",
       rangeUsed: "Die hier genannte Maschine nutzt den privaten Adressbereich des Netzwerks schon oder hat eine Route dorthin. Dort wurde nichts geändert.",
       noHandshake:
-        "Die Nodes erreichen sich nicht über WireGuard. Prüf ihre Adressen und ob die Firewall deines Anbieters den UDP-Port 51820 durchlässt. Kein CloudNet wurde neu gestartet.",
+        "Die Nodes erreichen sich nicht über WireGuard. Prüf ihre Adressen und ob die Firewall deines Anbieters den UDP-Port 51820 durchlässt. Auf der Maschine des Panels muss ihn auch deine eigene Firewall hereinlassen: Verbinden nennt dir die Befehle. Kein CloudNet wurde neu gestartet.",
       firstNotBack:
         "CloudNet auf dem ersten Node kam mit der neuen Adresse nicht zurück. Es wurde wieder so eingerichtet wie vorher. Mehr sagen die Konsole des Nodes und sein Log.",
       notBack: "CloudNet auf dem Node kam mit der neuen Adresse nicht zurück. Die anderen Nodes laufen weiter. Mehr sagt das Log des Nodes.",

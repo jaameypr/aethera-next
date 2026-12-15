@@ -68,6 +68,18 @@ vi.mock("@/lib/nodes/presence", async (importOriginal) => ({
   isOnline: () => true,
   isConnected: () => true,
 }));
+// The panel's own machine, with its router: for a network whose node is there (#64).
+vi.mock("@/lib/hosts", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@/lib/hosts")>();
+  const { fakeHost } = await import("../nodes/harness/fake-host");
+  const { host } = fakeHost("local");
+  return {
+    ...real,
+    panelEngineId: async () => "engine-one",
+    getLocalHost: () => host,
+    hostFor: (record: Parameters<typeof real.hostFor>[0]) => (real.isLocalHost(record) ? host : real.hostFor(record)),
+  };
+});
 // The changes of a cluster take minutes and have their own tests: here they are asked for, logged, and over at once.
 vi.mock("@/lib/networks/cluster-job", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/networks/cluster-job")>();
@@ -207,6 +219,21 @@ const stopped = async () => {
 const runnerSaysNew = async () =>
   (await import("@/lib/nodes/node-update.service")).noteRunnerVersion(node, { version: RUNNER, protocol: PROTOCOL } as never, null);
 
+/** The node runs on the panel's own machine, whose servers have a domain; `name`: the network's under it. */
+const onPanelMachine = (name?: string) => async () => {
+  const { SystemSettingsModel } = await import("@/lib/db/models/system-settings");
+  await SystemSettingsModel.updateOne({ key: "system" }, { $set: { playersDomain: "mc.example.com" } }, { upsert: true });
+  // The test before this one had such a node, and the name.
+  await models.node.updateMany({}, { $unset: { local: 1 } });
+  await models.network.updateMany({}, { $unset: { localRoute: 1 } });
+  await (await import("@/lib/db/models/route-hold")).RouteHoldModel.deleteMany({});
+  await models.node.updateOne(
+    { _id: node },
+    { $set: { local: { engine: "engine-one", hosts: ["local"], proxyPort: 44950, servicePorts: [44955, 45954], memoryMaxMb: 4096, at: new Date() } } },
+  );
+  if (name) await models.network.updateOne({ _id: f.id }, { $set: { localRoute: { name, proxyProtocol: false } } });
+};
+
 const COMMAND = "tasks task Lobby set minServiceCount 2 --force";
 const PORT = { port: 25570, proto: "udp" };
 
@@ -223,6 +250,17 @@ const LOGGED: Record<string, Row[]> = {
       },
       writes: "NETWORK_DELETED",
     },
+  ],
+  "networks/[key]/local-route PUT": [
+    {
+      title: "a network gets a hostname",
+      call: after(onPanelMachine(), { body: { name: "lobby", proxyProtocol: true } }),
+      writes: "NETWORK_ROUTE_CHANGED",
+      details: () => ({ from: null, to: "lobby", proxyProtocol: true }),
+    },
+  ],
+  "networks/[key]/local-route DELETE": [
+    { title: "a network's hostname is taken away", call: after(onPanelMachine("lobby"), {}), writes: "NETWORK_ROUTE_CHANGED", details: () => ({ from: "lobby", to: null }) },
   ],
   "networks/[key]/members POST": [
     { title: "a member is added", call: async () => ({ body: { userId: f.users.outsider, role: "viewer" } }), writes: "NETWORK_MEMBER_ADDED", details: () => ({ role: "viewer" }) },

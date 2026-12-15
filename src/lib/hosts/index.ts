@@ -1,5 +1,6 @@
 import "server-only";
 
+import { timingSafeEqual } from "node:crypto";
 import path from "node:path";
 import * as orchestrator from "@/lib/docker/orchestrator";
 import * as storage from "@/lib/docker/storage";
@@ -8,12 +9,16 @@ import { assertPlainName, isInsideDir } from "@/host/paths";
 import {
   createLocalHost,
   createPanelStore,
+  engineId,
   listDataFolders,
   LOCAL_HOST_ID,
+  volumeLabel,
   type DataFolder,
   type LocalHost,
 } from "@/host/local";
+import { sha256Hex } from "@/host/protocol/codec";
 import { isNodeId } from "@/host/protocol/messages";
+import { LOCAL_PROOF_LABEL, LOCAL_PROOF_VOLUME, localProofText } from "@/host/rules/local-node";
 import type { Host, PanelStore, ServerRef } from "@/host/types";
 import { isOnline } from "@/lib/nodes/presence";
 import { createRemoteHost } from "@/lib/nodes/remote-host";
@@ -87,6 +92,41 @@ export async function startLocalRouting(): Promise<void> {
 export async function removeLeftoverProbes(): Promise<number> {
   if (localHostOff()) return 0;
   return builtLocalHost().ports.removeLeftovers();
+}
+
+let ownEngineId: string | null = null;
+
+/**
+ * The id of the Docker the panel itself runs in, which says on which machine
+ * it is: another one after the panel moved. Null while Docker does not
+ * answer. The panel keeps its socket with AETHERA_LOCAL_HOST=off too, so
+ * this is answered then as well.
+ */
+export async function panelEngineId(): Promise<string | null> {
+  if (ownEngineId) return ownEngineId;
+  try {
+    ownEngineId = await engineId(await orchestrator.getDockerClient());
+  } catch {
+    // No Docker to ask: asked again the next time.
+  }
+  return ownEngineId;
+}
+
+/**
+ * Whether who made this proof did so on the panel's own machine: the install
+ * left a volume in the Docker there whose label is the hash of its nonce and
+ * its install token (see rules/local-node). Only who controls that Docker
+ * can, and nothing a runner merely says about its machine counts.
+ */
+export async function isPanelMachine(nonce: string, token: string): Promise<boolean> {
+  let said: string | null;
+  try {
+    said = await volumeLabel(await orchestrator.getDockerClient(), LOCAL_PROOF_VOLUME, LOCAL_PROOF_LABEL);
+  } catch {
+    return false;
+  }
+  if (said === null || !/^[0-9a-f]{64}$/.test(said)) return false;
+  return timingSafeEqual(Buffer.from(said, "hex"), Buffer.from(sha256Hex(localProofText(nonce, token)), "hex"));
 }
 
 const remoteHosts = new Map<string, Host>();

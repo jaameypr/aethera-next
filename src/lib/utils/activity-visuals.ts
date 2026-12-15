@@ -88,6 +88,7 @@ const ACTIVITY_VISUALS: Record<string, ActivityVisual> = {
   NETWORK_MEMBER_ROLE_CHANGED: { Icon: Users, className: "text-warning" },
   NETWORK_MEMBER_REMOVED: { Icon: UserMinus, className: "text-destructive" },
   NETWORK_CONSOLE_COMMAND: { Icon: TerminalSquare, className: "text-info" },
+  NETWORK_ROUTE_CHANGED: { Icon: Network, className: "text-warning" },
   NETWORK_PLAYER_KICKED: { Icon: UserMinus, className: "text-warning" },
   NETWORK_PLAYER_SENT: { Icon: Network, className: "text-info" },
   NETWORK_TEMPLATE_CREATED: { Icon: FolderPlus, className: "text-brand" },

@@ -22,6 +22,12 @@ vi.mock("@/lib/nodes/cloudnet.service", async (importOriginal) => ({
   setNodeClusterConfig: (id: string, spec: ClusterConfigSpec | null) => world.now.config(id, spec),
   stopNodeCloudnet: (id: string) => world.now.stop(id),
 }));
+// Which Docker the panel runs in: what says whether a node is on its own machine.
+const docker = vi.hoisted(() => ({ engine: "engine-one" as string | null }));
+vi.mock("@/lib/hosts", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/hosts")>()),
+  panelEngineId: async () => docker.engine,
+}));
 // Who is a peer is checked where the order is given, so that part is the panel's own.
 vi.mock("@/lib/nodes/outbox", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/nodes/outbox")>()),
@@ -244,6 +250,68 @@ describe("the second node of a network", () => {
     expect([a.run!.id, b.run!.id]).toEqual(["Node-1", "vm-b"]);
   });
 
+  describe("with a node on the panel's own machine", () => {
+    const PORTS = [44955, 45954];
+    const mark = (one: Vm) =>
+      NodeModel.updateOne(
+        { _id: one.id },
+        { $set: { local: { engine: "engine-one", hosts: ["local"], proxyPort: 44950, servicePorts: PORTS, memoryMaxMb: 4096, at: new Date() } } },
+      );
+    const shown = async (manage = true) => (await view.clusterView(f.id, { manage })).nodes;
+    beforeEach(() => {
+      docker.engine = "engine-one";
+    });
+
+    it("goes like any other, once an admin said where the others reach it", async () => {
+      const a = await vm("vm-a");
+      const b = await vm("vm-b");
+      await mark(a);
+      // It calls the panel from inside the machine: that address is no other's to use, and is not shown as one.
+      await expect(connect.connectNode(f.id, b.id, actor)).rejects.toMatchObject({ code: "CLUSTER_NO_ENDPOINT", nodes: ["vm-a"] });
+      expect((await shown())[0]).toMatchObject({ endpoint: null, local: { servicePorts: PORTS } });
+      expect((await shown())[1]).toMatchObject({ canConnect: true, local: null });
+
+      await view.setNodeEndpoint(f.id, a.id, actor, { host: "203.0.113.77" });
+      expect(await join(b)).toMatchObject({ state: "done", error: null });
+      expect(b.wireguard?.peers.map((peer) => peer.host)).toEqual(["203.0.113.77"]);
+      expect((await nodeDoc(a)).cluster).toMatchObject({ state: "member" });
+      // Its ports are the node admins' to see.
+      expect((await shown(false)).map((one) => one.local)).toEqual([null, null]);
+    });
+
+    it("can be the one that joins", async () => {
+      await vm("vm-a");
+      const b = await vm("vm-b");
+      await mark(b);
+      await view.setNodeEndpoint(f.id, b.id, actor, { host: "203.0.113.77" });
+      expect((await shown())[1]).toMatchObject({ canConnect: true });
+      expect(await join(b)).toMatchObject({ state: "done", error: null });
+    });
+
+    it("is an ordinary one once the panel runs elsewhere", async () => {
+      const a = await vm("vm-a");
+      await mark(a);
+      docker.engine = "engine-two";
+      expect((await shown())[0]).toMatchObject({ local: null, endpoint: { host: "203.0.113.1", set: false } });
+    });
+
+    it("has its servers reached at its own ports alone", () => {
+      const at = (taskName: string, node: string, port: number) => ({
+        configuration: {
+          serviceId: { taskName, taskServiceId: 1, nameSplitter: "-", nodeUniqueId: node, uniqueId: "aaaaaaaa-0000-4000-8000-000000000001", environmentName: "MINECRAFT_SERVER" },
+        },
+        lifeCycle: "RUNNING",
+        processSnapshot: { pid: 4242 },
+        connectedTime: 1_797_000_005_000,
+        address: { host: node === "here" ? "10.64.1.1" : "10.64.1.2", port },
+      });
+      const services = { services: [at("Fits", "here", 45000), at("Above", "here", 46000), at("Far", "there", 46000)] };
+      const nodesAt = new Map([["here", "10.64.1.1"], ["there", "10.64.1.2"]]);
+      expect(cloudnet.reachOf(services, nodesAt, new Map([["here", [44955, 45954] as const]]))).toEqual([{ service: "Above-1", problem: "port" }]);
+      expect(cloudnet.reachOf(services, nodesAt)).toEqual([]);
+    });
+  });
+
   it("is refused, with the reason and before anything is done, while it cannot work", async () => {
     const a = await vm("vm-a");
     const first = { statusCode: 409, code: "CLUSTER_IS_FIRST" };
@@ -254,9 +322,6 @@ describe("the second node of a network", () => {
     a.online = false;
     await refused("CLUSTER_NODE_OFFLINE");
     a.online = true;
-    await NodeModel.collection.updateOne({ name: "vm-a" }, { $set: { local: { since: 1 } } });
-    await refused("CLUSTER_LOCAL_NODE");
-    await NodeModel.collection.updateOne({ name: "vm-a" }, { $unset: { local: 1 } });
     await NodeModel.updateOne({ _id: b.id }, { $set: { seenAddress: "::ffff:203.0.113.1" } });
     await refused("CLUSTER_SAME_ENDPOINT");
     await NodeModel.updateOne({ _id: b.id }, { $unset: { seenAddress: 1 } });
@@ -512,7 +577,10 @@ describe("what a node says of itself", () => {
     expect(await join(c)).toMatchObject({ state: "done" });
     // One on the panel's own machine calls from inside it.
     const local = await vm("vm-local");
-    await NodeModel.collection.updateOne({ name: "vm-local" }, { $set: { local: { since: 1 } } });
+    await NodeModel.updateOne(
+      { _id: local.id },
+      { $set: { local: { engine: "engine-one", hosts: ["local"], proxyPort: 44950, servicePorts: [44955, 45954], memoryMaxMb: 4096, at: new Date() } } },
+    );
     await calledFrom(local, "172.18.0.1");
     expect((await tab()).nodes.at(-1)).toMatchObject({ name: "vm-local", endpoint: null });
     await expect(view.setNodeEndpoint(f.id, b.id, actor, { host: (await rangeOf()).replace(".0/24", ".9") })).rejects.toMatchObject({ code: "CLUSTER_BAD_ENDPOINT" });

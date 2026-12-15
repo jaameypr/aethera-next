@@ -26,7 +26,7 @@ import { INSERT_WAIT_MS, takeConsoleInserts } from "@/components/networks/consol
 import { FirstStepsWhenEmpty } from "@/components/networks/first-steps-when-empty";
 import { NetworkFirstSteps } from "@/components/networks/network-first-steps";
 import { consoleNoteFor, dialogHintFor } from "@/lib/networks/console-dialogs";
-import { FIRST_STEPS, PROXY_PORT_COMMAND } from "@/lib/networks/first-steps";
+import { FIRST_STEPS, LOCAL_PROXY_PORT_COMMAND, onlyOnPanelMachine, PROXY_PORT_COMMAND } from "@/lib/networks/first-steps";
 import { EMPTY_NETWORK_STATE } from "@/lib/networks/state-types";
 
 const COMMANDS: string[] = FIRST_STEPS.flatMap((part) => part.steps.map((step) => step.command));
@@ -46,7 +46,7 @@ afterEach(() => {
 
 describe("the commands", () => {
   it("are ones the console takes, each a single line and no dialog", () => {
-    for (const command of [...COMMANDS, PROXY_PORT_COMMAND]) {
+    for (const command of [...COMMANDS, PROXY_PORT_COMMAND, LOCAL_PROXY_PORT_COMMAND]) {
       expect(consoleCommandProblem(command), command).toBeNull();
       expect(dialogHintFor(command), command).toBeNull();
     }
@@ -127,6 +127,22 @@ describe("the card", () => {
     expect(taken).toEqual([]);
   });
 
+  it("on the panel's own machine, has the port the panel's router knocks on, and a hostname in place of an open port", () => {
+    render(<NetworkFirstSteps networkKey="lobby" canUseConsole local />);
+    const text = document.body.textContent!;
+    expect(text).toContain("tasks task Proxy set startPort 44950");
+    expect(text).not.toContain(PROXY_PORT_COMMAND);
+    expect(text).toContain("Lets the panel's router reach the proxy.");
+    expect(text).toContain("Then give the network a hostname on its Nodes tab");
+    expect(text).not.toMatch(/from outside\.|at the node's address|networkFirstSteps\./);
+    cleanup();
+    lang.value = "de";
+    render(<NetworkFirstSteps networkKey="lobby" canUseConsole local />);
+    expect(document.body.textContent).not.toMatch(/networkFirstSteps\.|von außen|\bSie\b/);
+    // With a node elsewhere, players come in through the proxy there.
+    expect([[], [{ local: true }], [{ local: true }, { local: false }]].map(onlyOnPanelMachine)).toEqual([false, true, false]);
+  });
+
   it("is not there for who may not use the console", () => {
     show(false);
     expect(document.body.textContent).toBe("");
@@ -150,6 +166,12 @@ describe("beside the console", () => {
     render(await beside());
     expect(getNetworkState).toHaveBeenCalledWith("net1");
     expect(screen.getByRole("region")).toBeTruthy();
+  });
+
+  it("knows a network that runs on the panel's machine alone", async () => {
+    getNetworkState.mockResolvedValue({ ...READ, nodes: [{ local: true }] });
+    render(await beside());
+    expect(document.body.textContent).toContain("tasks task Proxy set startPort 44950");
   });
 
   it.each([

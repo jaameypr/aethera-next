@@ -6,7 +6,7 @@ import { ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader } from "@/components/ui/card";
 import { useLocale } from "@/context/locale-context";
-import { FIRST_STEPS, PROXY_PORT_COMMAND } from "@/lib/networks/first-steps";
+import { FIRST_STEPS, LOCAL_PROXY_PORT_COMMAND, PROXY_PORT_COMMAND } from "@/lib/networks/first-steps";
 import { networkTabHref } from "@/lib/networks/tabs";
 import { insertIntoConsole } from "./console-insert";
 
@@ -14,9 +14,11 @@ import { insertIntoConsole } from "./console-insert";
  * How a network gets its first proxy and lobby: the single commands of
  * CloudNet's console, in order, with what each is for. A button puts its
  * command into the console's input, on this page or on the Console tab, and
- * never sends it. Who may not use the console sees nothing of it.
+ * never sends it. Who may not use the console sees nothing of it. `local`:
+ * the network's only node is on the panel's own machine, where players come
+ * in through the panel's router.
  */
-export function NetworkFirstSteps({ networkKey, canUseConsole }: { networkKey: string; canUseConsole: boolean }) {
+export function NetworkFirstSteps({ networkKey, canUseConsole, local = false }: { networkKey: string; canUseConsole: boolean; local?: boolean }) {
   const { t } = useLocale();
   const router = useRouter();
   const id = useId();
@@ -42,12 +44,16 @@ export function NetworkFirstSteps({ networkKey, canUseConsole }: { networkKey: s
               <ol className="space-y-3">
                 {part.steps.map((step) => (
                   <li key={step.id}>
-                    <Step text={t(`networkFirstSteps.steps.${step.id}`)} command={step.command} onInsert={insert} />
+                    <Step text={t(`networkFirstSteps.${local && LOCAL_TEXTS.has(step.id) ? "local" : "steps"}.${step.id}`)} command={step.command} onInsert={insert} />
                   </li>
                 ))}
               </ol>
               {part.id === "proxy" && (
-                <Step text={t("networkFirstSteps.otherPort")} command={PROXY_PORT_COMMAND} onInsert={insert} />
+                <Step
+                  text={t(`networkFirstSteps.${local ? "local.port" : "otherPort"}`)}
+                  command={local ? LOCAL_PROXY_PORT_COMMAND : PROXY_PORT_COMMAND}
+                  onInsert={insert}
+                />
               )}
             </div>
           ))}
@@ -60,6 +66,9 @@ export function NetworkFirstSteps({ networkKey, canUseConsole }: { networkKey: s
     </section>
   );
 }
+
+/** The steps that mean something else on the panel's machine. */
+const LOCAL_TEXTS: ReadonlySet<string> = new Set(["proxyAddress", "proxyStart"]);
 
 function Step({ text, command, onInsert }: { text: string; command: string; onInsert: (command: string) => void }) {
   const { t } = useLocale();

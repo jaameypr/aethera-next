@@ -4,6 +4,7 @@ import path from "node:path";
 import { writeWhole } from "../local/write-whole";
 import { fail, list, object, whole } from "../protocol/check";
 import { isCloudnetVersion, PORT_MIN } from "../protocol/cloudnet";
+import { LOCAL_MEMORY_MIN_MB, localPortsProblem } from "../rules/local-node";
 
 /**
  * What a CloudNet runner is told by its install, and nothing it can change
@@ -44,6 +45,17 @@ export interface CloudnetConfig {
   servicePorts?: [number, number];
   /** When the owner accepted Mojang's EULA at the install. */
   eulaAcceptedAt: string;
+  /** Only on the panel's own machine (#64, --force-local): what CloudNet may use there. */
+  local?: LocalConfig;
+}
+
+export interface LocalConfig {
+  /** The ports CloudNet's services are kept to. */
+  servicePorts: [from: number, to: number];
+  /** The most memory all of CloudNet may take (its unit's MemoryMax). */
+  memoryMaxMb: number;
+  /** The address the panel's router reaches a proxy at: Docker's own bridge. Null where Docker has none. */
+  proxyAddress: string | null;
 }
 
 const FIELDS = [
@@ -70,12 +82,31 @@ const REST_USER = /^[a-zA-Z0-9]{4,16}$/;
 /** Printable ASCII without a space: typed into CloudNet's console as one word by the install. */
 const REST_PASSWORD = /^[\x21-\x7e]{6,128}$/;
 
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?!$)|$)){4}$/;
+
 function port(value: unknown, what: string): number {
   return whole(value, 1, 65535, what);
 }
 
+function parseLocal(v: unknown, proxyPort: number): LocalConfig {
+  const o = object(v, ["servicePorts", "memoryMaxMb", "proxyAddress"]);
+  const range = list(o.servicePorts, 2, "ports of a range").map((one) => port(one, "a service port"));
+  if (range.length !== 2) fail("Not a range of ports");
+  const servicePorts: [number, number] = [range[0], range[1]];
+  const problem = localPortsProblem({ proxyPort, servicePorts });
+  if (problem) fail(problem);
+  if (o.proxyAddress !== null && (typeof o.proxyAddress !== "string" || !IPV4.test(o.proxyAddress))) {
+    fail("Not the address of Docker's bridge");
+  }
+  return {
+    servicePorts,
+    memoryMaxMb: whole(o.memoryMaxMb, LOCAL_MEMORY_MIN_MB, Number.MAX_SAFE_INTEGER, "a memory limit"),
+    proxyAddress: o.proxyAddress as string | null,
+  };
+}
+
 export function parseCloudnetConfig(v: unknown): CloudnetConfig {
-  const o = object(v, FIELDS, ["servicePorts"]);
+  const o = object(v, FIELDS, ["servicePorts", "local"]);
   if (typeof o.cloudnetDir !== "string" || o.cloudnetDir.length > FOLDER_MAX || !FOLDER.test(o.cloudnetDir)) {
     fail("Not CloudNet's folder");
   }
@@ -86,10 +117,15 @@ export function parseCloudnetConfig(v: unknown): CloudnetConfig {
   const restPort = port(o.restPort, "CloudNet's REST port");
   const wireguardPort = port(o.wireguardPort, "WireGuard's port");
   const sshPorts = list(o.sshPorts, SSH_PORTS_MAX, "SSH ports").map((one) => port(one, "an SSH port"));
-  if (sshPorts.length < 1) fail("No SSH port");
+  const local = o.local === undefined ? undefined : parseLocal(o.local, proxyPort);
+  // A machine of CloudNet's own is reached over SSH only; the panel's may have no SSH server.
+  if (sshPorts.length < 1 && !local) fail("No SSH port");
   // Each port has one purpose: a proxy on SSH's port, or two of CloudNet's on one, is no install's.
   const all = [...sshPorts, proxyPort, nodePort, restPort, wireguardPort];
   if (new Set(all).size !== all.length) fail("A port is named twice");
+  if (local && all.some((one) => one >= local.servicePorts[0] && one <= local.servicePorts[1])) {
+    fail("A port is one of the services' too");
+  }
   if (o.restUrl !== `http://127.0.0.1:${restPort}`) fail("CloudNet's REST address is not http://127.0.0.1 at its REST port");
   if (typeof o.eulaAcceptedAt !== "string" || !UTC_TIME.test(o.eulaAcceptedAt)) fail("Not when the EULA was accepted");
   const accepted = new Date(o.eulaAcceptedAt);
@@ -102,6 +138,11 @@ export function parseCloudnetConfig(v: unknown): CloudnetConfig {
     if (from === undefined || to === undefined || more !== undefined || from > to) fail("Not the first and last port of services");
     servicePorts = [from, to];
   }
+  // What a peer of a cluster may reach goes by the first, the panel's own rules by the second: one range.
+  if (local) {
+    servicePorts ??= local.servicePorts;
+    if (servicePorts.some((one, i) => one !== local.servicePorts[i])) fail("The services' ports are named twice, and differ");
+  }
   return {
     cloudnetDir: o.cloudnetDir,
     restUrl: o.restUrl,
@@ -113,6 +154,7 @@ export function parseCloudnetConfig(v: unknown): CloudnetConfig {
     wireguardPort,
     ...(servicePorts ? { servicePorts } : {}),
     eulaAcceptedAt: o.eulaAcceptedAt,
+    ...(local ? { local } : {}),
   };
 }
 

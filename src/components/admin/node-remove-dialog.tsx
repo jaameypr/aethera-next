@@ -40,7 +40,15 @@ export function NodeRemoveDialog({
   node,
   onClose,
 }: {
-  node: { id: string; name: string; role?: "servers" | "cloudnet"; state?: string; online?: boolean } | null;
+  node: {
+    id: string;
+    name: string;
+    role?: "servers" | "cloudnet";
+    state?: string;
+    online?: boolean;
+    /** It runs on the panel's own machine (#64). */
+    local?: object | null;
+  } | null;
   onClose: (changed: boolean) => void;
 }) {
   const { t } = useLocale();
@@ -137,7 +145,8 @@ export function NodeRemoveDialog({
               </p>
             )}
             {failed && <p className="text-sm text-destructive">{t("admin.nodes.errors.load")}</p>}
-            {node?.role === "cloudnet" && node.state !== "pending" && (
+            {node?.local && <p className="text-sm text-muted-foreground">{t("nodes.local.leaves")}</p>}
+            {node?.role === "cloudnet" && !node.local && node.state !== "pending" && (
               <CloudnetResidue node={node} onClosingChange={setClosingPorts} />
             )}
             {holds && (
