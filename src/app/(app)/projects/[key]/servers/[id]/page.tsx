@@ -6,6 +6,7 @@ import { getServer } from "@/lib/services/server.service";
 import { canAccessServer, getServerUserContext } from "@/lib/services/server-access";
 import { connectDB } from "@/lib/db/connection";
 import { UserModel } from "@/lib/db/models/user";
+import { ProjectModel } from "@/lib/db/models/project";
 import { ServerDetailTabs } from "@/components/servers/ServerDetailTabs";
 import { PageHeader } from "@/components/layout/page-header";
 import { CrumbLabel } from "@/components/layout/crumbs";
@@ -49,18 +50,25 @@ export default async function ServerDetailPage({ params }: Props) {
   const canMove = role === "owner" || role === "admin";
 
   // Resolve usernames for access entries — only expose to users with settings permission.
-  let resolvedAccess: { userId: string; username: string; permissions: string[] }[] = [];
+  let resolvedAccess: { userId: string; username: string; permissions: string[]; ownerOnly: boolean }[] = [];
   if (canSettings && server.access?.length) {
     await connectDB();
     const userIds = server.access.map((a) => a.userId.toString());
-    const users = await UserModel.find({ _id: { $in: userIds } })
-      .select("_id username")
-      .lean();
+    const [users, project] = await Promise.all([
+      UserModel.find({ _id: { $in: userIds } }).select("_id username").lean(),
+      ProjectModel.findOne({ key }).select("owner members").lean(),
+    ]);
     const userMap = new Map(users.map((u) => [u._id.toString(), u.username as string]));
+    // The owner's and the admins' access is the owner's to change (see assertMayChangeServerAccess).
+    const ownerOnly = new Set([
+      ...(project ? [project.owner.toString()] : []),
+      ...(project?.members.filter((m) => m.role === "admin").map((m) => m.userId.toString()) ?? []),
+    ]);
     resolvedAccess = server.access.map((a) => ({
       userId: a.userId.toString(),
       username: userMap.get(a.userId.toString()) ?? a.userId.toString(),
       permissions: a.permissions,
+      ownerOnly: ownerOnly.has(a.userId.toString()),
     }));
   }
 
@@ -181,6 +189,7 @@ export default async function ServerDetailPage({ params }: Props) {
             isOwner={isOwner}
             userPermissions={userPermissions}
             canMove={canMove}
+            inProject={role !== null}
           />
         </ServerMoveProvider>
       </div>

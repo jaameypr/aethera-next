@@ -57,7 +57,8 @@ interface ServerPlain {
   javaArgs?: string;
   javaVersion?: string;
   startOnBoot: boolean;
-  access: { userId: string; username: string; permissions: string[] }[];
+  /** `ownerOnly`: the project's owner or an admin, whose access only the owner changes. */
+  access: { userId: string; username: string; permissions: string[]; ownerOnly?: boolean }[];
   createdAt: string;
   /** The node the server is on; none for this machine. */
   node?: { name: string } | null;
@@ -83,6 +84,8 @@ interface Props {
   userPermissions: string[];
   /** May move the server to another host (the project's owner and admins). */
   canMove?: boolean;
+  /** Owns or is a member of the server's project (else here by a server-level grant). */
+  inProject?: boolean;
 }
 
 type GroupId = "server" | "content" | "game" | "manage";
@@ -97,7 +100,14 @@ interface TabDef {
 
 const GROUP_ORDER: GroupId[] = ["server", "content", "game", "manage"];
 
-export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions, canMove = false }: Props) {
+export function ServerDetailTabs({
+  server,
+  projectKey,
+  isOwner,
+  userPermissions,
+  canMove = false,
+  inProject = true,
+}: Props) {
   const { t } = useLocale();
   const searchParams = useSearchParams();
   // Radix needs the real orientation for arrow-key navigation; the layout
@@ -328,7 +338,12 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions,
         )}
         {visibleValues.has("access") && (
           <TabsContent value="access" className="lg:mt-0">
-            <ServerAccessTab serverId={server._id} access={server.access} />
+            <ServerAccessTab
+              serverId={server._id}
+              access={server.access}
+              isOwner={isOwner}
+              held={userPermissions}
+            />
           </TabsContent>
         )}
         {visibleValues.has("settings") && (
@@ -340,6 +355,7 @@ export function ServerDetailTabs({ server, projectKey, isOwner, userPermissions,
               hostRemoved={server.hostRemoved}
               canMove={canMove}
               routingHost={server.routingHost}
+              inProject={inProject}
             />
           </TabsContent>
         )}

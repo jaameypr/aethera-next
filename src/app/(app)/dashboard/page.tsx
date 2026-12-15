@@ -22,7 +22,7 @@ export default async function DashboardPage() {
   const [user, projects, canCreate, allRoles] = await Promise.all([
     getUserById(session.userId),
     listProjects(session.userId),
-    checkPermission(session.userId, "projects.create"),
+    checkPermission(session.userId, "project.create"),
     listAllRoles(),
   ]);
 

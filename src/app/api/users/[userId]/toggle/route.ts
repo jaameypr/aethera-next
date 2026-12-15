@@ -2,8 +2,9 @@ import { NextRequest } from "next/server";
 import { withPermission } from "@/lib/auth/guards";
 import { getUserById, setEnabled } from "@/lib/services/user.service";
 import { errorResponse } from "@/lib/api/errors";
+import { assertMayManageUser } from "@/lib/services/grant-limits";
 
-export const POST = withPermission("admin.users", async (req: NextRequest, { params }) => {
+export const POST = withPermission("admin.users", async (req: NextRequest, { session, params }) => {
   try {
     const body = await req.json();
     const { enabled } = body;
@@ -20,7 +21,8 @@ export const POST = withPermission("admin.users", async (req: NextRequest, { par
       return Response.json({ error: "User not found" }, { status: 404 });
     }
 
-    await setEnabled(params.userId, enabled);
+    const checked = await assertMayManageUser(session.userId, params.userId, "toggle");
+    await setEnabled(params.userId, enabled, checked);
     return Response.json({ success: true, enabled });
   } catch (error) {
     return errorResponse(error);
