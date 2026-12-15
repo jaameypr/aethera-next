@@ -4,11 +4,13 @@ import {
   PORT_MIN,
   PROXY_PORT_DEFAULT,
   PUBLIC_ADDRESS_NAME,
+  RELAY_BODY_MAX,
   WIREGUARD_PORT,
 } from "@/host/protocol/cloudnet";
 import { SERVICE_PORTS } from "@/host/protocol/cluster";
 import { isVersion } from "@/host/protocol/messages";
 import { MANIFEST_NAME, SIGNATURE_NAME } from "@/host/protocol/release";
+import { CONSOLE_LINE_MAX } from "@/lib/networks/console-text";
 import {
   ADOPTIUM_KEY,
   ADOPTIUM_REPOSITORY,
@@ -148,6 +150,15 @@ export const SERVICE_STOP_SECONDS = 60;
  * reboot.target forces it.
  */
 export const CLOUDNET_STOP_SECONDS = 15 * SERVICE_STOP_SECONDS;
+/**
+ * The last lines of a service's console that CloudNet keeps: what its log
+ * and its console in the panel start with. CloudNet's own number, 65, is
+ * less than a server writes while it starts. They come in one answer, every
+ * second while somebody watches: as many as fit into the relay's
+ * (RELAY_BODY_MAX) with each as long as a line is ever shown
+ * (CONSOLE_LINE_MAX).
+ */
+export const SERVICE_LOG_LINES = Math.floor(RELAY_BODY_MAX / CONSOLE_LINE_MAX);
 
 export const CLOUDNET_FUNCTIONS = `# ── A CloudNet node (--role cloudnet) ───────────────────────────────────────
 
@@ -796,6 +807,7 @@ RuntimeDirectory=cloudnet
 RuntimeDirectoryMode=0700
 Environment=CLOUDNET_CONFIG_LISTENERS=127.0.0.1%%$CN_NODE_PORT CLOUDNET_CONFIG_HOSTADDRESS=127.0.0.1 CLOUDNET_CONFIG_IPWHITELIST=127.0.0.1 CLOUDNET_CONFIG_JVMCOMMAND=$JAVA25
 Environment=CLOUDNET_CONFIG_IPALIASES=${PUBLIC_ADDRESS_NAME};$CN_PUBLIC_ADDRESS CLOUDNET_CONFIG_PROCESSTERMINATIONTIMEOUTSECONDS=${SERVICE_STOP_SECONDS}
+Environment=CLOUDNET_CONFIG_MAXSERVICECONSOLELOGCACHESIZE=${SERVICE_LOG_LINES - 1}
 ExecStartPre=/usr/bin/mkfifo -m 0600 $CN_CONSOLE
 ExecStartPre=/bin/sh -c '[ ! -e $CN_HELPER_STATE/cluster/cluster.json ] || exec $CN_BIN/aethera-runner cloudnet-config'
 ExecStart=/bin/sh -c 'exec 3<>$CN_CONSOLE; exec "\\$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' $JAVA25
