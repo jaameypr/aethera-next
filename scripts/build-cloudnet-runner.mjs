@@ -50,7 +50,12 @@ export function seaConfigFor(outDir) {
   };
 }
 
-export async function buildCloudnetRunner({ outDir, version } = {}) {
+/**
+ * `plugins` are esbuild's, for the Docker test alone: its releases are signed
+ * with a throwaway key, which its runner must hold (harness/cloudnet-bundle.mjs).
+ * The command has no option for them: what it builds holds the release key.
+ */
+export async function buildCloudnetRunner({ outDir, version, plugins = [] } = {}) {
   const dir = path.resolve(outDir ?? path.join(REPO, "dist", "cloudnet"));
   await mkdir(dir, { recursive: true });
   const bundle = path.join(dir, "runner.cjs");
@@ -66,6 +71,7 @@ export async function buildCloudnetRunner({ outDir, version } = {}) {
     sourcemap: false,
     legalComments: "none",
     logLevel: "warning",
+    plugins,
     define: {
       "process.env.AETHERA_RUNTIME_VERSION": JSON.stringify(version || defaultVersion()),
     },

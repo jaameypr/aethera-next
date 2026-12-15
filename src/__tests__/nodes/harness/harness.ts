@@ -205,25 +205,32 @@ export function version(): string {
   return (JSON.parse(readFileSync(path.join(REPO, "package.json"), "utf-8")) as { version: string }).version;
 }
 
-/** Where cloudnetRunnerBinary builds, in the checkout (sea-config.json names it relative to it). */
-const CLOUDNET_OUT = "dist/cloudnet-test";
-
 /**
  * The CloudNet runner of this checkout as a release builds it
  * (release.yml's cloudnet-runner job): the bundle with `version`, then a
  * single executable made by the Node that Dockerfile.runner pins, in a
  * container of the harness. Returns the executable's path on this machine
  * (linux, this machine's architecture).
+ *
+ * `releaseKeyPem`: the key it takes updates from, in place of the release's
+ * (cloudnet-bundle.mjs). `name`: the folder under dist/ it builds in, for
+ * more than one build at a time.
  */
-export function cloudnetRunnerBinary(runnerVersion: string, log: (line: string) => void = console.log): string {
+export function cloudnetRunnerBinary(
+  runnerVersion: string,
+  o: { releaseKeyPem?: string; name?: string } = {},
+  log: (line: string) => void = console.log,
+): string {
   if (!/^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/.test(runnerVersion)) throw new Error(`Not a version: ${runnerVersion}`);
-  const out = path.join(REPO, CLOUDNET_OUT);
+  // In the checkout: sea-config.json names it relative to it.
+  const dist = `dist/${o.name ?? "cloudnet-test"}`;
+  const out = path.join(REPO, dist);
   rmSync(out, { recursive: true, force: true });
   log(`Bundling the CloudNet runner ${runnerVersion}...`);
-  const bundle = spawnSync(process.execPath, ["scripts/build-cloudnet-runner.mjs", "--out", CLOUDNET_OUT, "--version", runnerVersion], {
-    cwd: REPO,
-    encoding: "utf-8",
-  });
+  const build = o.releaseKeyPem
+    ? ["src/__tests__/nodes/harness/cloudnet-bundle.mjs", dist, runnerVersion, o.releaseKeyPem]
+    : ["scripts/build-cloudnet-runner.mjs", "--out", dist, "--version", runnerVersion];
+  const bundle = spawnSync(process.execPath, build, { cwd: REPO, encoding: "utf-8" });
   if (bundle.status !== 0) throw new Error(`The CloudNet runner's bundle failed: ${bundle.stdout}${bundle.stderr}`);
   const nodeImage = /^FROM (node:\S+)/m.exec(readFileSync(path.join(REPO, "Dockerfile.runner"), "utf-8"))?.[1];
   if (!nodeImage) throw new Error("Dockerfile.runner pins no Node image");
@@ -231,7 +238,7 @@ export function cloudnetRunnerBinary(runnerVersion: string, log: (line: string) 
   docker(["rm", "-f", "nodes-test-cn-sea"]);
   must(
     docker(
-      ["run", "--rm", "--name", "nodes-test-cn-sea", "-v", `${REPO}:/w`, "-w", "/w", nodeImage, "node", "--build-sea", `${CLOUDNET_OUT}/sea-config.json`],
+      ["run", "--rm", "--name", "nodes-test-cn-sea", "-v", `${REPO}:/w`, "-w", "/w", nodeImage, "node", "--build-sea", `${dist}/sea-config.json`],
       { timeoutMs: 600_000 },
     ),
     "the single executable",

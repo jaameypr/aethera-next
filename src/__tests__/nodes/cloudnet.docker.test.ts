@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { createHash, generateKeyPairSync, sign } from "node:crypto";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { MongoMemoryServer } from "mongodb-memory-server";
@@ -31,6 +31,9 @@ import { nodeMaker } from "./maker";
 // with systemd, against the test panel over https: the CloudNet runner of
 // this checkout as a release builds it, published as a test release (a
 // throwaway key signs its manifest), and the real CloudNet, Java and ufw.
+// Rows 11a to 11d: the runner's update, its way back, a downgrade, and the
+// update by hand, from three test releases the node finds by
+// AETHERA_RELEASE_BASE, signed with the key the test's runners hold.
 // Every "Done when" of the CloudNet node's install, in order, on one machine
 // per distribution. Opt in: it downloads Java and CloudNet, and takes about
 // half an hour.
@@ -54,6 +57,15 @@ const MACHINES = [
 ];
 const LOOP_MACHINE = { name: "nodes-test-cn-loop", image: "debian:12", ip: "172.31.250.29" };
 const RELEASE_PATH = "/test/cloudnet/";
+/** The releases a runner updates itself from: <path>v<version>/<asset>. */
+const UPDATES_PATH = "/test/releases/";
+/**
+ * How long the panel takes at most to note a new runner: it asks one that was
+ * away for less than a minute when its next turn comes, once a minute.
+ */
+const NOTED_MS = 75_000;
+/** A runner that does not start. */
+const DEAD_RUNNER = "#!/bin/sh\nexit 1\n";
 const MINUTE = 60_000;
 
 let harness: Harness;
@@ -61,6 +73,17 @@ let mongo: MongoMemoryServer;
 let panel: TestPanel;
 let release: string;
 let runnerVersion: string;
+/** A test release: its version, its executable's SHA-256s, its folder on this machine. */
+interface TestRelease {
+  version: string;
+  sha256: { amd64: string; arm64: string };
+  dir: string;
+}
+/** What is installed, a newer runner that works, and a newer still that does not start. */
+let first: TestRelease;
+let next: TestRelease;
+let dead: TestRelease;
+let updates: typeof import("@/lib/nodes/node-update.service");
 let nodes: typeof import("@/lib/nodes/node.service");
 let setup: typeof import("@/lib/nodes/setup");
 let cloudnet: typeof import("@/lib/nodes/cloudnet.service");
@@ -130,22 +153,37 @@ function withPanel() {
 
     // The CloudNet runner of this checkout, as a test release: its manifest
     // signed with a throwaway key, served by the test panel.
+    // The test's runners hold that key in place of the release's, so they
+    // take updates it signed.
     runnerVersion = version();
-    const binary = cloudnetRunnerBinary(runnerVersion);
-    release = mkdtempSync(path.join(os.tmpdir(), "aethera-cn-release-"));
-    copyFileSync(binary, path.join(release, cloudnetAsset("amd64")));
-    const amd64 = createHash("sha256").update(readFileSync(binary)).digest("hex");
-    // No arm64 executable is built here: its SHA-256 is one no file has.
-    const arm64 = "0".repeat(64);
-    const manifest = manifestText(runnerVersion, { amd64, arm64 });
     const keys = generateKeyPairSync("ed25519");
-    writeFileSync(path.join(release, MANIFEST_NAME), manifest);
-    writeFileSync(path.join(release, SIGNATURE_NAME), sign(null, Buffer.from(manifest), keys.privateKey));
+    const releaseKeyPem = keys.publicKey.export({ type: "spki", format: "pem" }).toString();
+    release = mkdtempSync(path.join(os.tmpdir(), "aethera-cn-release-"));
+    const publish = (v: string, binary: string | Buffer): TestRelease => {
+      const dir = path.join(release, `v${v}`);
+      mkdirSync(dir);
+      const at = path.join(dir, cloudnetAsset("amd64"));
+      if (typeof binary === "string") copyFileSync(binary, at);
+      else writeFileSync(at, binary);
+      const amd64 = createHash("sha256").update(readFileSync(at)).digest("hex");
+      // No arm64 executable is built here: its SHA-256 is one no file has.
+      const sha256 = { amd64, arm64: "0".repeat(64) };
+      const manifest = manifestText(v, sha256);
+      writeFileSync(path.join(dir, MANIFEST_NAME), manifest);
+      writeFileSync(path.join(dir, SIGNATURE_NAME), sign(null, Buffer.from(manifest), keys.privateKey));
+      return { version: v, sha256, dir };
+    };
+    // Newer than the checkout's: a pre-release of the patch after it (one of its own version would be older).
+    const [, major, minor, patch] = /^(\d+)\.(\d+)\.(\d+)/.exec(runnerVersion)!;
+    const after = `${major}.${minor}.${Number(patch) + 1}`;
+    first = publish(runnerVersion, cloudnetRunnerBinary(runnerVersion, { releaseKeyPem }));
+    next = publish(`${after}-test.2`, cloudnetRunnerBinary(`${after}-test.2`, { releaseKeyPem, name: "cloudnet-test-next" }));
+    dead = publish(`${after}-test.3`, Buffer.from(DEAD_RUNNER));
     const install: CloudnetInstall = {
-      version: runnerVersion,
-      sha256: { amd64, arm64 },
+      version: first.version,
+      sha256: first.sha256,
       base: `${harness.panelUrl}${RELEASE_PATH.replace(/\/$/, "")}`,
-      releaseKeyPem: keys.publicKey.export({ type: "spki", format: "pem" }).toString(),
+      releaseKeyPem,
     };
 
     await mongoose.disconnect();
@@ -155,11 +193,13 @@ function withPanel() {
     process.env.JWT_SECRET = "test-jwt-secret-that-is-long-enough-for-hmac-256";
     process.env.APP_PUBLIC_URL = harness.panelUrl;
     process.env.AETHERA_RUNNER_IMAGE = harness.runnerImage;
-    process.env.AETHERA_CLOUDNET_RUNNER = `${runnerVersion} ${amd64} ${arm64}`;
+    pin(first);
     await (await import("@/lib/db/connection")).connectDB();
     nodes = await import("@/lib/nodes/node.service");
     setup = await import("@/lib/nodes/setup");
     cloudnet = await import("@/lib/nodes/cloudnet.service");
+    updates = await import("@/lib/nodes/node-update.service");
+    updates.watchRunnerUpdates();
     presence = await import("@/lib/nodes/presence");
     sessions = await import("@/lib/nodes/sessions");
     outbox = await import("@/lib/nodes/outbox");
@@ -172,7 +212,12 @@ function withPanel() {
       port: PANEL_PORT,
       cert: harness.cert,
       key: harness.key,
-      routes: [...installScriptWith(install), ...serveFiles(RELEASE_PATH, release), ...(await runnerRoutes())],
+      routes: [
+        ...installScriptWith(install),
+        ...serveFiles(RELEASE_PATH, first.dir),
+        ...[first, next, dead].flatMap((r) => serveFiles(`${UPDATES_PATH}v${r.version}/`, r.dir)),
+        ...(await runnerRoutes()),
+      ],
     });
     await panel.start();
   }, 30 * MINUTE);
@@ -184,6 +229,11 @@ function withPanel() {
     await mongo?.stop();
     if (release) rmSync(release, { recursive: true, force: true });
   }, 2 * MINUTE);
+}
+
+/** The CloudNet runner the panel pins, as the build of a release sets it. */
+function pin(r: TestRelease) {
+  process.env.AETHERA_CLOUDNET_RUNNER = `${r.version} ${r.sha256.amd64} ${r.sha256.arm64}`;
 }
 
 /** A fresh VM with systemd and SSH, as a provider gives one. */
@@ -266,11 +316,21 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       }
     }
 
+    /** The SHA-256 of a file on the machine, "" when there is none. */
+    const sha = (at: string) => exec(m.name, `sha256sum ${at} 2>/dev/null | cut -d' ' -f1`).out.trim();
+    const BIN = "/usr/local/bin/aethera-runner";
+    /** A port opens and closes: the runner, its helper and their socket work as before an update. */
+    async function helperWorks() {
+      await cloudnet.openNodePort(nodeId, { port: 25572, proto: "tcp" }, admin);
+      expect(ok(exec(m.name, "ufw status"), "ufw status")).toContain("25572/tcp");
+      await cloudnet.closeNodePort(nodeId, { port: 25572, proto: "tcp" }, admin);
+    }
+
     afterAll(() => removeMachine(m.name), 2 * MINUTE);
     // A row that fails shows what the runner and CloudNet said.
     beforeEach(({ onTestFailed }) => {
       onTestFailed(() => {
-        const journal = exec(m.name, "journalctl -a --no-pager -o short-precise -u aethera-runner -u cloudnet -n 60 2>&1; systemctl --no-pager status aethera-runner cloudnet 2>&1 | head -n 20");
+        const journal = exec(m.name, "journalctl -a --no-pager -o short-precise -u aethera-runner -u cloudnet -u 'aethera-cloudnet-helper@*' -n 60 2>&1; systemctl --no-pager status aethera-runner cloudnet 2>&1 | head -n 20");
         console.log(`--- ${m.name}: the runner's and CloudNet's journal\n${journal.out}`);
       });
     });
@@ -496,6 +556,132 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       expect((await row(nodeId))?.online).toBe(true);
     }, 5 * MINUTE);
 
+    it("11a: the panel updates the runner: the node is back as the new version within 2 minutes, the runner before kept", async () => {
+      ok(
+        exec(
+          m.name,
+          [
+            "set -e",
+            "mkdir -p /etc/systemd/system/aethera-runner.service.d",
+            `printf '[Service]\nEnvironment=AETHERA_RELEASE_BASE=%s\n' '${harness.panelUrl}${UPDATES_PATH.replace(/\/$/, "")}' > /etc/systemd/system/aethera-runner.service.d/test-releases.conf`,
+            "systemctl daemon-reload",
+            "systemctl restart aethera-runner",
+          ].join("\n"),
+        ),
+        "the test releases' address",
+      );
+      await new Promise((r) => setTimeout(r, 5000));
+      await until("online", () => presence.isOnline(nodeId), MINUTE);
+      const invocation = () => ok(exec(m.name, "systemctl show cloudnet -p InvocationID --value"), "InvocationID").trim();
+      const cloudnetWas = invocation();
+      pin(next);
+      const started = Date.now();
+      expect(await updates.startRunnerUpdate(nodeId, admin)).toEqual({ state: "updating" });
+      await until("the new version", async () => (await row(nodeId))?.runnerVersion === next.version, 2 * MINUTE);
+      console.log(`--- ${m.name}: updated in ${Math.round((Date.now() - started) / 1000)} s`);
+      await until("the update's end", async () => !(await row(nodeId))?.update, NOTED_MS);
+      expect(sha(BIN)).toBe(next.sha256.amd64);
+      expect(sha(`${BIN}.old`)).toBe(first.sha256.amd64);
+      expect(ok(exec(m.name, `stat -c '%U:%G %a' ${BIN}`), "stat").trim()).toBe("root:root 755");
+      await until("the helper's result", () => exec(m.name, "grep -q '\"ok\":true' /var/lib/aethera/cloudnet-helper/last-update.json").status === 0, 30_000);
+      expect(exec(m.name, `test -e ${BIN}.new || test -e /var/lib/aethera-runner/update || test -e /var/lib/aethera/cloudnet-helper/update.lock`).status).not.toBe(0);
+      expect((await audited("NODE_UPDATED")).filter((d) => d.nodeId === nodeId)).toEqual([
+        expect.objectContaining({ result: "updated", from: first.version, to: next.version }),
+      ]);
+      // CloudNet ran on.
+      expect(invocation()).toBe(cloudnetWas);
+      await until("online", () => presence.isOnline(nodeId), MINUTE);
+      await helperWorks();
+    }, 8 * MINUTE);
+
+    it("11b: a new runner that does not start is taken out again: the node is back as it was within 3 minutes, and says why", async () => {
+      pin(dead);
+      const started = Date.now();
+      await updates.startRunnerUpdate(nodeId, admin);
+      await until("the failure", async () => (await row(nodeId))?.update?.state === "failed", 3 * MINUTE);
+      console.log(`--- ${m.name}: taken back in ${Math.round((Date.now() - started) / 1000)} s`);
+      const shown = await row(nodeId);
+      expect(shown?.update?.error).toContain("The new runner had no session with the panel within 120 s");
+      expect(shown?.runnerVersion).toBe(next.version);
+      expect(sha(BIN)).toBe(next.sha256.amd64);
+      expect(exec(m.name, `test -e ${BIN}.old || test -e ${BIN}.new`).status).not.toBe(0);
+      expect((await audited("NODE_UPDATED")).filter((d) => d.nodeId === nodeId).at(-1)).toMatchObject({
+        result: "failed",
+        from: next.version,
+        to: dead.version,
+      });
+      await until("online", () => presence.isOnline(nodeId), MINUTE);
+      await helperWorks();
+    }, 8 * MINUTE);
+
+    it("11c: an older release is refused, by the runner and by the root helper, and so is a link the runner's user makes", async () => {
+      const order = (r: TestRelease) =>
+        refusal(outbox.sendOrder(nodeId, "cloudnet.update", { version: r.version, sha256: r.sha256 }, 2 * MINUTE));
+      expect(await order(first)).toBe("UPDATE_REFUSED");
+      // As the runner's user, past the runner: the helper itself is asked.
+      const ask = (v: string) =>
+        exec(
+          m.name,
+          `runuser -u aethera-runner -- perl -MIO::Socket::UNIX -e 'my $s = IO::Socket::UNIX->new(Peer => "/run/aethera-cloudnet-helper.sock") or die $!; print $s "{\\"verb\\":\\"update\\",\\"version\\":\\"${v}\\"}\\n"; $s->flush; print <$s>;'`,
+        ).out.trim();
+      const put = async (r: TestRelease, more: string) =>
+        ok(
+          await execAsync(
+            m.name,
+            [
+              "set -e",
+              "cat > /tmp/put.sh <<'EOF'",
+              "set -e",
+              "rm -rf /var/lib/aethera-runner/update && mkdir /var/lib/aethera-runner/update && cd /var/lib/aethera-runner/update",
+              ...(
+                [
+                  [MANIFEST_NAME, "manifest"],
+                  [SIGNATURE_NAME, "manifest.sig"],
+                  [cloudnetAsset("amd64"), "aethera-runner"],
+                ] as const
+              ).map(([asset, name]) => `curl -fsS -o ${name} ${harness.panelUrl}${UPDATES_PATH}v${r.version}/${asset}`),
+              more,
+              "EOF",
+              "runuser -u aethera-runner -- sh /tmp/put.sh",
+            ].join("\n"),
+          ),
+          "a release in the runner's folder",
+        );
+      await put(first, "true");
+      expect(JSON.parse(ask(first.version))).toMatchObject({ ok: false, code: "UPDATE_REFUSED", message: expect.stringContaining("is not newer") });
+      for (const [more, text] of [
+        ["mv aethera-runner ../x && ln -s ../x aethera-runner", "is a link"],
+        ["mv manifest ../x && ln -s ../x manifest", "is a link"],
+        ["cd .. && mv update x && ln -s x update", "is a link"],
+        ["rm aethera-runner && mkfifo aethera-runner", "is not a plain file"],
+        ["printf x >> aethera-runner", "SHA-256"],
+      ]) {
+        await put(dead, more);
+        expect(JSON.parse(ask(dead.version)), more).toMatchObject({ ok: false, code: "UPDATE_REFUSED", message: expect.stringContaining(text) });
+        ok(exec(m.name, "rm -rf /var/lib/aethera-runner/update /var/lib/aethera-runner/x"), "clean the folder");
+      }
+      expect(sha(BIN)).toBe(next.sha256.amd64);
+      expect(exec(m.name, `test -e ${BIN}.old || test -e ${BIN}.new`).status).not.toBe(0);
+      expect(presence.isOnline(nodeId)).toBe(true);
+    }, 8 * MINUTE);
+
+    it("11d: the update by hand puts this panel's runner in place, an older one too", async () => {
+      pin(first);
+      const run = await execAsync(m.name, `curl -fsSL ${harness.panelUrl}/api/nodes/install.sh | sh -s -- --role cloudnet --update`, {
+        timeoutMs: 5 * MINUTE,
+      });
+      expect(run.out).toContain(`Done: the runner is ${first.version}. The one before is kept as ${BIN}.old.`);
+      expect(run.status).toBe(0);
+      expect(sha(BIN)).toBe(first.sha256.amd64);
+      expect(sha(`${BIN}.old`)).toBe(next.sha256.amd64);
+      await until("its version", async () => (await row(nodeId))?.runnerVersion === first.version, MINUTE);
+      await until("online", () => presence.isOnline(nodeId), MINUTE);
+      const last = async () => (await audited("NODE_UPDATED")).filter((d) => d.nodeId === nodeId).at(-1);
+      await until("the update in the audit log", async () => (await last())?.byHand === true, NOTED_MS);
+      expect(await last()).toMatchObject({ result: "updated", byHand: true, from: next.version, to: first.version });
+      await helperWorks();
+    }, 10 * MINUTE);
+
     it("12: the servers install is refused on a CloudNet node", async () => {
       const { token } = await nodes.addNode(`servers-${m.name.slice(-6)}`, await nodeMaker(admin));
       const run = await execAsync(m.name, `curl -fsSL ${harness.panelUrl}/api/nodes/install.sh | sh -s -- --token ${token} --ca-cert ${CA_FILE}`, {
@@ -506,7 +692,8 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
     }, 5 * MINUTE);
 
     it("14: two helper requests at once, tcp and udp of one port, both go through, five times", async () => {
-      const since = ok(exec(m.name, "date +%s"), "date").trim();
+      // A second of its own: the journal is read from a whole second on, and row 11d asked the helper a moment ago.
+      const since = ok(exec(m.name, "sleep 1; date +%s"), "date").trim();
       for (let round = 0; round < 5; round++) {
         await Promise.all([
           cloudnet.openNodePort(nodeId, { port: 25571, proto: "tcp" }, admin),
