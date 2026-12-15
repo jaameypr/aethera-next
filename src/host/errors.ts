@@ -73,7 +73,7 @@ export interface RoomFigures {
  * alone.
  */
 export interface HostErrorDetail {
-  /** What the refusal is, where its code says too little (NO_DISK_ROOM for a REFUSED). */
+  /** What the refusal is, where its code says too little (NO_DISK_ROOM for a REFUSED). From a node: one of rules/host-reasons.ts. */
   reason?: string;
   /** The limit the refusal names, in bytes. */
   limit?: number;
