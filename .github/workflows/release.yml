@@ -67,6 +67,9 @@ jobs:
   cloudnet-sign:
     needs: [cloudnet-runner]
     runs-on: ubuntu-latest
+    # The release key is this environment's secret: its reviewers and its
+    # rule of v* tags decide who can reach it, not write access alone.
+    environment: release
     outputs:
       pin: ${{ steps.manifest.outputs.pin }}
 
@@ -147,6 +150,15 @@ jobs:
       - name: The tag is the version in package.json
         run: node .github/scripts/version.mjs check-tag
 
+      # The executables, the manifest and its signature that cloudnet-sign
+      # checked: the very bytes the panel image is pinned to. Fetched before
+      # any image is pushed, so a missing one fails the release first.
+      - name: Fetch the CloudNet runner and its signed manifest
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: aethera-runner-cloudnet-release
+          path: dist/release
+
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
 
@@ -209,14 +221,6 @@ jobs:
           build-args: |
             AETHERA_RUNNER_IMAGE=ghcr.io/jaameypr/aethera-runner:${{ steps.runner-meta.outputs.version }}@${{ steps.runner.outputs.digest }}
             AETHERA_CLOUDNET_RUNNER=${{ needs.cloudnet-sign.outputs.pin }}
-
-      # The executables, the manifest and its signature that cloudnet-sign
-      # checked: the very bytes the panel image is pinned to.
-      - name: Fetch the CloudNet runner and its signed manifest
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: aethera-runner-cloudnet-release
-          path: dist/release
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
