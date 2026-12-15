@@ -978,6 +978,11 @@ export const en = {
       nodesOne: "1 node, {online} online",
       nodesMany: "{nodes} nodes, {online} online",
     },
+    notFound: {
+      title: "There is nothing here",
+      text: "This page does not exist, or you are not a member of the network. If you need it, ask the network's owner to add you.",
+      back: "To the networks",
+    },
     roles: {
       owner: "Owner",
       admin: "Admin",

@@ -987,6 +987,11 @@ export const de = {
       nodesOne: "1 Node, {online} online",
       nodesMany: "{nodes} Nodes, {online} online",
     },
+    notFound: {
+      title: "Hier ist nichts",
+      text: "Diese Seite gibt es nicht, oder du bist kein Mitglied des Netzwerks. Wenn du sie brauchst, bitte den Eigentümer des Netzwerks, dich hinzuzufügen.",
+      back: "Zu den Netzwerken",
+    },
     roles: {
       owner: "Eigentümer",
       admin: "Admin",
