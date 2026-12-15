@@ -948,6 +948,7 @@ function TreeNode({
   // A source that lists by folder is asked for one only when it is opened.
   const [open, setOpen] = useState(depth < 1 && !can.listsByFolder);
   const [reading, setReading] = useState(false);
+  const picker = useRef<HTMLInputElement>(null);
   const unread = can.listsByFolder && node.children === undefined;
 
   async function readFolder() {
@@ -1098,17 +1099,10 @@ function TreeNode({
             </ContextMenuItem>
           )}
           {can.upload && (
-            // Custom label-based item so the file picker opens correctly
-            <label className="flex w-full cursor-default select-none items-center gap-2 rounded-sm px-2 py-1.5 text-sm outline-none transition-colors hover:bg-muted">
-              <Upload className="h-4 w-4 shrink-0" />
+            <ContextMenuItem onSelect={() => picker.current?.click()}>
+              <Upload />
               {t("servers.files.uploadHere")}
-              <input
-                type="file"
-                multiple
-                className="hidden"
-                onChange={(e) => onUploadInput(e, node.path)}
-              />
-            </label>
+            </ContextMenuItem>
           )}
           {can.removeFolder && (
             <>
@@ -1123,6 +1117,17 @@ function TreeNode({
             </>
           )}
         </ContextMenuContent>
+        {/* Outside the menu, which is gone before the files are chosen. */}
+        {can.upload && (
+          <input
+            ref={picker}
+            type="file"
+            multiple
+            data-testid={`upload-into-${node.path}`}
+            className="hidden"
+            onChange={(e) => onUploadInput(e, node.path)}
+          />
+        )}
       </ContextMenu>
     );
   }
