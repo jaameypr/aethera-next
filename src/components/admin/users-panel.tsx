@@ -235,6 +235,13 @@ export function AdminUsersPanel({ initialUsers, roles, imports, offer }: AdminUs
         toast.error(accessRefusalText(t, result));
         return;
       }
+      if (result) {
+        toast.error(
+          t("admin.users.ownsNetworks", { name: deleteConfirm.username, networks: result.ownedNetworks.join(", ") }),
+        );
+        setDeleteConfirm(null);
+        return;
+      }
       setUsers((prev) => prev.filter((u) => u._id !== deleteConfirm._id));
       toast.success(t("admin.users.userDeleted", { name: deleteConfirm.username }));
       setDeleteConfirm(null);

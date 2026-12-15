@@ -282,35 +282,25 @@ describe("the runner's support and its update", () => {
     expect(support.runnerSupport({ version: "1.2.0", protocol: PROTOCOL }, panel)).toBe("too-old");
   });
 
-  it("reads the role from the record: a CloudNet node does not update itself, one from before roles does", async () => {
+  it("is newer, and goes on being served, when the runner's version is above the panel's and the panel knows its protocol", () => {
+    const panel = { version: "1.4.0", image: IMAGE };
+    for (const version of ["1.4.1", "1.5.0-rc.1", "2.0.0"]) {
+      expect(support.runnerSupport({ version, protocol: PROTOCOL, role: "cloudnet" }, panel), version).toBe("newer");
+    }
+    expect(support.isServed("newer")).toBe(true);
+    expect(support.runnerSupport({ version: "1.4.0-rc.1", protocol: PROTOCOL, role: "cloudnet" }, panel)).toBe("update");
+    // Not to be told: a panel build that does not know its version, a runner without a readable one.
+    expect(support.runnerSupport({ version: "1.4.0", protocol: PROTOCOL, role: "cloudnet" }, { version: "0.0.0", image: null })).toBe("update");
+    expect(support.runnerSupport({ version: null, protocol: PROTOCOL, role: "cloudnet" }, panel)).toBe("update");
+  });
+
+  it("reads the role from the record: a CloudNet node updates itself, and one from before roles does", async () => {
     const cn = await node("cloudnet");
     const legacy = await node("legacy");
     const cnDoc = (await NodeModel.findById(cn.id).lean())!;
     const legacyDoc = (await NodeModel.findById(legacy.id).lean())!;
-    expect(updates.updatesItself(cnDoc)).toBe(false);
+    expect(updates.updatesItself(cnDoc)).toBe(true);
     expect(updates.updatesItself(legacyDoc)).toBe(true);
-  });
-
-  it("sends no update to a CloudNet node, and refuses one ordered for it with WRONG_ROLE", async () => {
-    process.env.AETHERA_RUNNER_IMAGE = IMAGE;
-    const cn = await node("cloudnet", "lobby", { runnerVersion: "0.9.0" });
-    seen(cn.id);
-    const given = vi.fn();
-    outbox.subscribe(cn.id, given);
-    const all = await updates.startAllRunnerUpdates(admin.toString());
-    expect(all.started).toEqual([]);
-    expect(all.skipped.map((s) => s.nodeId)).not.toContain(cn.id);
-    const one = updates.startRunnerUpdate(cn.id, admin.toString());
-    await expect(one).rejects.toBeInstanceOf(HttpError);
-    await expect(one).rejects.toMatchObject({ statusCode: 409, code: "WRONG_ROLE" });
-    expect((await NodeModel.findById(cn.id).lean())?.update).toBeUndefined();
-    expect(given).not.toHaveBeenCalled();
-  });
-
-  it("leaves a CloudNet node's record alone when its runner says its version", async () => {
-    const cn = await node("cloudnet", "lobby", { update: { to: IMAGE, by: admin, at: new Date(0), state: "running" } });
-    await updates.noteRunnerVersion(cn.id, { version: "1.2.3", protocol: PROTOCOL, image: IMAGE }, null);
-    expect((await NodeModel.findById(cn.id).lean())?.update?.state).toBe("running");
   });
 });
 

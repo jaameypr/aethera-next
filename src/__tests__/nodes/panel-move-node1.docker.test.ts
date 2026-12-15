@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { CA_FILE, NODE1, PANEL_PORT, exec, execAsync, resetNode1, up, type Harness } from "./harness/harness";
 import { TestPanel, runnerRoutes } from "./harness/test-panel";
+import { nodeMaker } from "./maker";
 
 // Moving the panel, as a node lives it: the stand-in VM nodes-test-node1 with
 // the runner built from this checkout and a server running on it, and the
@@ -202,7 +203,7 @@ describe.skipIf(!ENABLED)("moving the panel: a node on the stand-in VM follows, 
     await ProjectModel.create({ name: "Proj", key: PROJECT, owner: ADMIN, members: [] });
     await (await import("@/lib/docker/event-listener")).listenToNodes();
 
-    const added = await nodes.addNode("node1", ADMIN);
+    const added = await nodes.addNode("node1", await nodeMaker(ADMIN));
     nodeId = added.nodeId;
     const command = `${setup.installCommand(oldUrl, added.token)} --ca-cert ${CA_FILE} --allowed-images nodes-test-mc`;
     const run = await execAsync(NODE1.name, command, { timeoutMs: 300_000 });

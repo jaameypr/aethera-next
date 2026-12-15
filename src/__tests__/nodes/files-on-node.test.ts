@@ -12,6 +12,7 @@ import { sizeInside } from "@/host/local/contained-file";
 import type { Host, ServerRef } from "@/host/types";
 import { b64url } from "@/host/protocol/codec";
 import { TOTAL_HASH_HEADER } from "@/host/protocol/messages";
+import { nodeMaker } from "./maker";
 
 // A server's files on a node, with the runner program, the panel's real
 // routes (bulk pieces included) and a real folder on the runner's side, in
@@ -192,7 +193,7 @@ function nodeHost(data: string): Host {
 }
 
 async function nodeRunning(name = "node-a"): Promise<Running> {
-  const { token, nodeId } = await nodes.addNode(name, OWNER);
+  const { token, nodeId } = await nodes.addNode(name, await nodeMaker());
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "aethera-node-"));
   await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch });
   const data = path.join(root, `node-${++counter}`);

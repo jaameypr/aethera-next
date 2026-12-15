@@ -14,6 +14,7 @@ import {
   type Harness,
 } from "./harness/harness";
 import { TestPanel, runnerRoutes } from "./harness/test-panel";
+import { nodeMaker } from "./maker";
 
 // The install command on plain Debian and Ubuntu machines without Docker,
 // against the test panel over https: the only question it asks is whether
@@ -71,7 +72,7 @@ describe.skipIf(!ENABLED)("the install command on a plain Debian and Ubuntu", ()
   }, 120_000);
 
   it("Debian, nobody at a terminal: installs nothing and says what to do", async () => {
-    const { token } = await nodes.addNode("debian-quiet", admin);
+    const { token } = await nodes.addNode("debian-quiet", await nodeMaker(admin));
     const run = await execAsync(DEBIAN.name, `${setup.installCommand(harness.panelUrl, token)} --ca-cert ${CA_FILE}`);
     expect(run.status).not.toBe(0);
     expect(run.out).toMatch(/nobody to ask/);
@@ -79,7 +80,7 @@ describe.skipIf(!ENABLED)("the install command on a plain Debian and Ubuntu", ()
   });
 
   it("Debian: asks whether to install Docker, and at no stops without a trace", async () => {
-    const { token } = await nodes.addNode("debian-no", admin);
+    const { token } = await nodes.addNode("debian-no", await nodeMaker(admin));
     const run = await typed(DEBIAN.name, setup.installCommand(harness.panelUrl, token), "n\n");
     expect(questions(run.out)).toBe(1);
     expect(run.out).toMatch(/A node needs Docker/);
@@ -88,7 +89,7 @@ describe.skipIf(!ENABLED)("the install command on a plain Debian and Ubuntu", ()
   });
 
   it("a fresh Ubuntu: one command, one question (Docker), then an online node", async () => {
-    const { nodeId, token } = await nodes.addNode("ubuntu", admin);
+    const { nodeId, token } = await nodes.addNode("ubuntu", await nodeMaker(admin));
     const run = await typed(UBUNTU.name, setup.installCommand(harness.panelUrl, token), "y\n", 900_000);
     expect(questions(run.out)).toBe(1);
     expect(run.out).toMatch(/The runner runs/);

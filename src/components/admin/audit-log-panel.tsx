@@ -42,7 +42,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { cn } from "@/lib/utils";
 import { useLocale } from "@/context/locale-context";
-import { formatActivityLabel } from "@/lib/utils/activity-format";
+import { ActivityLabel } from "@/components/activity/activity-label";
 import { activityVisual } from "@/lib/utils/activity-visuals";
 import { ACTION_GROUPS, ALL_ACTIONS } from "@/lib/utils/activity-groups";
 import type { ProjectLogAction } from "@/lib/db/models/project-log";
@@ -698,12 +698,7 @@ export function AuditLogPanel({
                                 style={{ transitionTimingFunction: SPRING }}
                               >
                                 <p className="text-sm leading-snug">
-                                  {formatActivityLabel(
-                                    t,
-                                    entry.action,
-                                    entry.actorUsername,
-                                    entry.details,
-                                  )}
+                                  <ActivityLabel action={entry.action} actor={entry.actorUsername} details={entry.details} />
                                 </p>
                                 <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-muted-foreground">
                                   <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2 py-0.5 font-mono text-[11px]">

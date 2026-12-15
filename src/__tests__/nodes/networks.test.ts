@@ -2,9 +2,10 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { HttpError } from "@/lib/api/errors";
+import { CLOUDNET_VERSION } from "@/lib/nodes/cloudnet-pins";
 
-// A network is the minimal record a CloudNet node belongs to (#56): a name,
-// a key like a project's, and who made it. Until clusters, a network has one
+// A network is the record a CloudNet node belongs to (#56, #57): a name, a
+// key like a project's, and who made it. Until clusters, a network has one
 // live node.
 
 let mongo: MongoMemoryServer;
@@ -66,15 +67,21 @@ describe("a network's key", () => {
 });
 
 describe("creating a network", () => {
-  it("keeps its trimmed name, its key and its owner, and logs it with the nodes", async () => {
+  it("keeps its trimmed name, its key and its owner, and logs it under the network", async () => {
     const made = await networks.createNetwork("  Main network ", "main", owner.toString());
-    expect(made).toEqual({ id: expect.stringMatching(/^[a-f0-9]{24}$/), name: "Main network", key: "main" });
+    expect(made).toEqual({
+      id: expect.stringMatching(/^[a-f0-9]{24}$/),
+      name: "Main network",
+      key: "main",
+      description: "",
+      cloudnetVersion: CLOUDNET_VERSION,
+    });
     const doc = await NetworkModel.findById(made.id).lean();
     expect(doc).toMatchObject({ name: "Main network", key: "main" });
     expect(doc?.owner.toString()).toBe(owner.toString());
     expect(doc?.createdAt).toBeInstanceOf(Date);
     const log = await ProjectLogModel.findOne({ action: "NETWORK_CREATED" }).lean();
-    expect(log?.projectKey).toBe("_nodes");
+    expect(log?.projectKey).toBe(`_network:${made.id}`);
     expect(log?.actor.toString()).toBe(owner.toString());
     expect(log?.details).toEqual({ networkId: made.id, networkName: "Main network", networkKey: "main" });
   });
@@ -103,31 +110,5 @@ describe("creating a network", () => {
     await expect(networks.createNetwork("x".repeat(40), "long", owner.toString())).resolves.toMatchObject({
       name: "x".repeat(40),
     });
-  });
-});
-
-describe("the free networks", () => {
-  it("are those without a pending or active node", async () => {
-    const pending = await networks.createNetwork("Pending", "pending", owner.toString());
-    const active = await networks.createNetwork("Active", "active", owner.toString());
-    const revoked = await networks.createNetwork("Revoked", "revoked", owner.toString());
-    const removed = await networks.createNetwork("Removed", "removed", owner.toString());
-    const unused = await networks.createNetwork("Unused", "unused", owner.toString());
-    const node = (name: string, network: string, state: string) =>
-      NodeModel.create({ name, createdBy: owner, role: "cloudnet", network, state });
-    await node("n1", pending.id, "pending");
-    await node("n2", active.id, "active");
-    await node("n3", revoked.id, "revoked");
-    await node("n4", removed.id, "removed");
-
-    const free = await networks.listFreeNetworks();
-    expect(free.map((n) => n.key).sort()).toEqual(["removed", "revoked", "unused"]);
-    expect(free.find((n) => n.key === "unused")).toEqual(unused);
-  });
-
-  it("are sorted by name", async () => {
-    await networks.createNetwork("b", "bb", owner.toString());
-    await networks.createNetwork("a", "aa", owner.toString());
-    expect((await networks.listFreeNetworks()).map((n) => n.name)).toEqual(["a", "b"]);
   });
 });

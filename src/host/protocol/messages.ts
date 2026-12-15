@@ -43,6 +43,7 @@ import {
   parsePortList,
   parseRestAnswer,
   parseRestartAnswer,
+  parseUpdatingAnswer,
 } from "./cloudnet";
 import type { BackupProgress, ContainerMetrics, HostCapacity, HostContainerEvent, LogLine } from "../types";
 
@@ -213,6 +214,8 @@ export const SHARED_ORDERS = ["node.version", "node.capacity", "node.uptime", "n
  *   cloudnet.ports        {} → PortList
  *   cloudnet.openPort     a PortSpec → PortList
  *   cloudnet.closePort    a PortSpec → PortList
+ *   cloudnet.update       a release's version and SHA-256s (release.ts,
+ *                         parseReleasePin) → { state: "updating" }
  */
 export const CLOUDNET_ORDERS = [
   "cloudnet.rest",
@@ -221,6 +224,7 @@ export const CLOUDNET_ORDERS = [
   "cloudnet.ports",
   "cloudnet.openPort",
   "cloudnet.closePort",
+  "cloudnet.update",
 ] as const;
 export type CloudnetOrderType = (typeof CLOUDNET_ORDERS)[number];
 
@@ -497,6 +501,11 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
     case "cloudnet.openPort":
     case "cloudnet.closePort":
       return 60_000;
+    // - cloudnet.update downloads for 5 min at most (cloudnet/update.ts
+    //   DOWNLOAD_MAX_MS) and waits 90 s for the helper
+    //   (HELPER_UPDATE_ASK_MAX_MS);
+    case "cloudnet.update":
+      return 10 * MINUTE;
     // - cloudnet.hostMetrics reads the disk within 10 s
     //   (cloudnet/metrics.ts HOST_METRICS_MAX_MS): the default 30 s below.
     default:
@@ -870,9 +879,24 @@ export interface RunnerVersion {
   protocol?: number;
   image?: string;
   /** Its last update failed, and why (the helper went back to the runner before). */
-  updateFailed?: { image: string; error: string };
+  updateFailed?: UpdateFailed;
   /** A CloudNet runner: the CloudNet version its install pinned. */
   cloudnetVersion?: string;
+}
+
+/** What a failed update was to: a servers runner's image, or a CloudNet runner's version. */
+export type UpdateFailed = { image: string; error: string } | { version: string; error: string };
+
+function updateFailed(value: unknown): UpdateFailed {
+  const f = object(value, ["error"], ["image", "version"]);
+  if (typeof f.error !== "string" || f.error.length > 300) fail("Not an error");
+  const error = printable(f.error);
+  if (f.version !== undefined) {
+    if (f.image !== undefined) fail("An update is to an image or to a version");
+    return { version: version(f.version), error };
+  }
+  if (!isPinnedImage(f.image)) fail("Not a pinned image");
+  return { image: f.image, error };
 }
 
 export function parseVersion(value: unknown): RunnerVersion {
@@ -883,12 +907,7 @@ export function parseVersion(value: unknown): RunnerVersion {
     if (!isPinnedImage(o.image)) fail("Not a pinned image");
     said.image = o.image;
   }
-  if (o.updateFailed !== undefined) {
-    const f = object(o.updateFailed, ["image", "error"]);
-    if (!isPinnedImage(f.image)) fail("Not a pinned image");
-    if (typeof f.error !== "string" || f.error.length > 300) fail("Not an error");
-    said.updateFailed = { image: f.image, error: printable(f.error) };
-  }
+  if (o.updateFailed !== undefined) said.updateFailed = updateFailed(o.updateFailed);
   if (o.cloudnetVersion !== undefined) {
     if (!isCloudnetVersion(o.cloudnetVersion)) fail("Not a CloudNet version");
     said.cloudnetVersion = o.cloudnetVersion;
@@ -967,6 +986,7 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "cloudnet.ports": parsePortList,
   "cloudnet.openPort": parsePortList,
   "cloudnet.closePort": parsePortList,
+  "cloudnet.update": parseUpdatingAnswer,
   "transfer.markServer": nothing,
   "transfer.unmarkServer": nothing,
   "transfer.listServer": parseFolderListing,

@@ -1,5 +1,6 @@
-import type { TFunction } from "@/lib/i18n/index";
+import { interpolate, type TFunction } from "@/lib/i18n/index";
 import { formatBytes } from "@/lib/formatters";
+import { visibleText } from "./visible-text";
 
 /** Moves and "empty this host": their details name hosts, the panel's machine as "local". */
 const MOVE_ACTIONS = new Set([
@@ -28,6 +29,18 @@ const MOVE_RESULTS: Record<string, string> = {
 const CLOUDNET_CHANGES = new Set(["NODE_PORT_OPENED", "NODE_PORT_CLOSED", "CLOUDNET_RESTARTED"]);
 const CHANGE_RESULTS: Record<string, string> = { requested: "REQUESTED", refused: "REFUSED", unknown: "UNKNOWN" };
 
+/** A change to a network's record, marked `result: "unknown"` when its write failed and may have been made or not. */
+const NETWORK_CHANGES = new Set([
+  "NETWORK_CREATED",
+  "NETWORK_UPDATED",
+  "NETWORK_MEMBER_ADDED",
+  "NETWORK_MEMBER_ROLE_CHANGED",
+  "NETWORK_MEMBER_REMOVED",
+]);
+
+/** A node console command that got a hint, or was refused, instead of being sent: its own label. */
+const CONSOLE_OUTCOMES: Record<string, string> = { hint: "NETWORK_CONSOLE_COMMAND_HINT", refused: "NETWORK_CONSOLE_COMMAND_REFUSED" };
+
 /** SERVER_RESTART_DROPPED's `reason`: the label that says why. */
 const DROP_REASONS: Record<string, string> = { maintenance: "MAINTENANCE", panelStopped: "PANEL_STOPPED" };
 
@@ -36,9 +49,13 @@ function hostOf(t: TFunction, value: unknown): string {
   return value == null || value === "" || value === "local" ? t("servers.hosts.local") : String(value);
 }
 
+/** A piece of a label: the panel's words (with the names in them), or a console command somebody typed. */
+export type ActivityLabelPart = { text: string } | { command: string };
+
 /**
- * Render a localized activity-log label. Maps a log entry's `details` map onto
- * the `{interpolation}` placeholders used by the `activity.actions.*` strings.
+ * A localized activity-log label as one text (see activityLabelParts). Where
+ * it is shown to somebody, ActivityLabel keeps a command apart from the
+ * words around it; this is for a place that takes text only.
  */
 export function formatActivityLabel(
   t: TFunction,
@@ -46,6 +63,23 @@ export function formatActivityLabel(
   actorUsername: string,
   details: Record<string, unknown>,
 ): string {
+  return activityLabelParts(t, action, actorUsername, details)
+    .map((part) => ("command" in part ? part.command : part.text))
+    .join("");
+}
+
+/**
+ * Render a localized activity-log label. Maps a log entry's `details` map onto
+ * the `{interpolation}` placeholders used by the `activity.actions.*` strings.
+ * A console command is a part of its own, with what cannot be seen in it
+ * written out (visibleText): only where the label's own text names it.
+ */
+export function activityLabelParts(
+  t: TFunction,
+  action: string,
+  actorUsername: string,
+  details: Record<string, unknown>,
+): ActivityLabelPart[] {
   const move = MOVE_ACTIONS.has(action);
   const vars: Record<string, string | number> = {
     actor: actorUsername,
@@ -99,10 +133,25 @@ export function formatActivityLabel(
   if (CLOUDNET_CHANGES.has(action) && typeof details.result === "string" && Object.hasOwn(CHANGE_RESULTS, details.result)) {
     key = `${action}_${CHANGE_RESULTS[details.result]}`;
   }
+  if (
+    action === "NETWORK_CONSOLE_COMMAND" &&
+    typeof details.outcome === "string" &&
+    Object.hasOwn(CONSOLE_OUTCOMES, details.outcome)
+  ) {
+    key = CONSOLE_OUTCOMES[details.outcome];
+  }
+  if (action === "NETWORK_CONSOLE_COMMAND") {
+    // In full as it was typed: text, never markup.
+    const command = visibleText(String(details.command ?? ""));
+    return t(`activity.actions.${key}`)
+      .split("{command}")
+      .flatMap((text, i) => [...(i > 0 ? [{ command }] : []), ...(text ? [{ text: interpolate(text, vars) }] : [])]);
+  }
   // A server switched to a name (the plain label), renamed, or switched back to its own port.
   if (action === "SERVER_ROUTING_CHANGED") {
     if (details.change === "renamed") key = "SERVER_ROUTING_CHANGED_RENAMED";
     else if (details.change === "port") key = "SERVER_ROUTING_CHANGED_PORT";
   }
-  return t(`activity.actions.${key}`, vars);
+  const label = t(`activity.actions.${key}`, vars);
+  return [{ text: NETWORK_CHANGES.has(action) && details.result === "unknown" ? `${label} ${t("activity.outcomeUnknown")}` : label }];
 }

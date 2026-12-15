@@ -82,6 +82,9 @@ function recordingSystem(fails: { allow?: boolean; delete?: boolean; restart?: b
       calls.push("restart");
       if (fails.restart) throw new Error("Failed to restart cloudnet.service: Unit not found.");
     }),
+    restartRunner: vi.fn(async () => {
+      calls.push("restart runner");
+    }),
   };
   return { system, calls };
 }
@@ -127,7 +130,7 @@ const FIXED = [
 ];
 
 describe("a request to the helper", () => {
-  it("is one of four verbs, with exactly their fields", () => {
+  it("is one of five verbs, with exactly their fields", () => {
     expect(parseHelperRequest('{"verb":"restart"}')).toEqual({ verb: "restart" });
     expect(parseHelperRequest('{"verb":"ports"}')).toEqual({ verb: "ports" });
     expect(parseHelperRequest('{"verb":"openPort","port":25570,"proto":"tcp"}')).toEqual({
@@ -151,7 +154,8 @@ describe("a request to the helper", () => {
     ['{"verb":"openPort","port":0,"proto":"tcp"}', "port 0"],
     ['{"verb":"openPort","port":65536,"proto":"tcp"}', "a port above 65535"],
     ['{"verb":"openPort","port":25570,"proto":"sctp"}', "another protocol"],
-    ['{"verb":"update"}', "a verb it does not know"],
+    ['{"verb":"upgrade"}', "a verb it does not know"],
+    ['{"verb":"update"}', "an update without a version"],
     ['{"verb":"__proto__"}', "a prototype key as verb"],
     ['{"verb":"restart"', "invalid JSON"],
     ['["restart"]', "a list"],
@@ -183,7 +187,7 @@ describe("an answer of the helper", () => {
       message: "no",
     });
     for (const bad of [
-      '{"ok":true,"state":"updating"}',
+      '{"ok":true,"state":"updated"}',
       '{"ok":true,"ports":{"opened":[],"fixed":[]},"x":1}',
       '{"ok":false,"code":"lower","message":"no"}',
       '{"ok":false,"code":"RESERVED_PORT"}',
@@ -398,6 +402,7 @@ describe("the helper", () => {
       ufwDelete: async () => {},
       existingRule: async () => "none" as const,
       restartCloudnet: async () => {},
+      restartRunner: async () => {},
     };
     await ask('{"verb":"openPort","port":25570,"proto":"tcp"}\n', { system: system as never });
     expect(JSON.parse(seen!)).toEqual({ opened: [{ port: 25570, proto: "tcp" }] });
@@ -479,6 +484,7 @@ describe("the helper", () => {
       },
       existingRule: async () => "none" as const,
       restartCloudnet: async () => {},
+      restartRunner: async () => {},
     };
     const logs: string[] = [];
     const done = runHelper({ input, output, admit: async () => null, config: async () => CONFIG, book: bookFile, system, log: (l) => logs.push(l) });
@@ -644,6 +650,7 @@ describe("the helper's port book, when helpers overlap", () => {
       },
       existingRule: async (s: PortSpec): Promise<RuleOwner> => (rules.has(`${s.port}/${s.proto}`) ? "panel" : "none"),
       restartCloudnet: async () => {},
+      restartRunner: async () => {},
     };
     return { system, rules, calls };
   }
@@ -679,6 +686,23 @@ describe("the helper's port book, when helpers overlap", () => {
     expect(await booked()).toEqual([...rules]);
     expect(await booked()).toEqual(["25571/tcp"]);
   });
+
+  it("is held by one at a time, and refused to none, when many want it at once", async () => {
+    await mkdir(path.dirname(lockFile()), { recursive: true });
+    let inside = 0;
+    let most = 0;
+    const take = async () => {
+      for (let i = 0; i < 25; i++) {
+        const letGo = await takeLock(lockFile(), { waitMs: 60_000, staleMs: 120_000, pollMs: 1 });
+        most = Math.max(most, ++inside);
+        await Promise.resolve();
+        inside--;
+        await letGo();
+      }
+    };
+    await Promise.all([take(), take(), take(), take()]);
+    expect(most).toBe(1);
+  }, 90_000);
 
   it("drops only its own port when it undoes an open: a port booked meanwhile stays", async () => {
     const { system } = ufwStandIn(async () => {
@@ -782,7 +806,7 @@ describe("the helper's port book, when helpers overlap", () => {
     await expect(book.close({ port: 25570, proto: "tcp" }, CONFIG, recordingSystem().system)).rejects.toThrow(/lock/);
   });
 
-  it(`runs at most ${90} s, its unit's RuntimeMaxSec: the read, the lock's wait and two ufw runs fit, with time to spare`, () => {
+  it(`runs at most ${90} s, then ends itself: the read, the lock's wait and two ufw runs fit, with time to spare`, () => {
     expect(HELPER_RUNTIME_MAX_MS).toBe(90_000);
     expect(BOOK_LOCK_WAIT_MS).toBe(10_000);
     expect(PROGRAM_TIMEOUT_MS).toBe(30_000);

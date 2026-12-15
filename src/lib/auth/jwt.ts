@@ -33,6 +33,8 @@ export interface AccessTokenPayload {
   type: "access";
   /** The account's sessionEpoch the session was started at. Absent in tokens from before it existed: 0. */
   epoch?: number;
+  /** When it ends, in seconds since 1970. */
+  exp?: number;
 }
 
 export interface RefreshTokenPayload {

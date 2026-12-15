@@ -1,0 +1,114 @@
+/**
+ * The live state of a CloudNet network (#58), as the panel's pages get it:
+ * what network-state.ts reads from CloudNet, checked and made plain. One
+ * shape for the diagrams, the list of services, the players and the cluster.
+ *
+ * Every text in it comes from a node (CloudNet, a plugin, a player) and is
+ * shown as text only, never as markup. `null` says "not known", never "none".
+ *
+ * This file imports nothing, so client components may import it.
+ */
+
+/**
+ * starting: prepared, or running but not yet online. running: online, players
+ * may join. inRound: its State, Motd or Extra names a round that runs.
+ * stopped: its lifecycle says so. Without CloudNet's Bridge module there is
+ * no online and no round: a running service is `running`.
+ */
+export type ServicePhase = "starting" | "running" | "inRound" | "stopped";
+
+/** A proxy takes the players in; a server is where they play. */
+export type ServiceKind = "proxy" | "server";
+
+export interface NetworkServiceState {
+  /** CloudNet's name of it, e.g. "Lobby-1": unique in the network, and its name in the panel's addresses. */
+  name: string;
+  /** Its task: the game mode. */
+  task: string;
+  uniqueId: string;
+  kind: ServiceKind;
+  /** Keeps its files when it stops; else it is made new from its templates each time. */
+  static: boolean;
+  /** The panel's id of the node it runs on; null when no node of the panel has CloudNet's name for it. */
+  nodeId: string | null;
+  /** CloudNet's uniqueId of that node. */
+  cloudnetNode: string;
+  phase: ServicePhase;
+  /** null without the Bridge module. */
+  players: number | null;
+  maxPlayers: number | null;
+  motd: string | null;
+  /** Milliseconds since 1970. */
+  startedAt: number | null;
+  cpuPercent: number | null;
+  memory: { usedBytes: number; maxBytes: number } | null;
+  port: number | null;
+}
+
+export interface NetworkTaskState {
+  name: string;
+  kind: ServiceKind;
+  static: boolean;
+  /** How many of it CloudNet keeps running, at least. */
+  minServices: number;
+  maintenance: boolean;
+  groups: string[];
+}
+
+export interface NetworkPlayerState {
+  uniqueId: string;
+  name: string;
+  /** The names of the proxy they came in through and of the server they are on. */
+  proxy: string | null;
+  server: string | null;
+  onlineSince: number | null;
+}
+
+export interface NetworkNodeState {
+  /** The panel's id and name of the node. */
+  id: string;
+  name: string;
+  /** CloudNet's uniqueId of it, once it said it. */
+  cloudnetNode: string | null;
+  connected: boolean;
+  /** Since when it is not connected (milliseconds since 1970). */
+  disconnectedSince: number | null;
+  /** On the panel's own machine (force mode, #64). */
+  local: boolean;
+  /** CloudNet starts nothing new on it. */
+  draining: boolean;
+  cloudnetVersion: string | null;
+  host: {
+    cores: number;
+    load: [number, number, number];
+    memory: { totalBytes: number; availableBytes: number };
+    disk: { totalBytes: number; freeBytes: number };
+  } | null;
+}
+
+export interface NetworkState {
+  /** When CloudNet was last read whole (milliseconds since 1970); null: not yet. */
+  readAt: number | null;
+  /** No node of the network answers now: what follows is the last that was known. */
+  stale: boolean;
+  /** Why it could not be read, as a code for error-text.ts; null when it was. */
+  problem: string | null;
+  /** Whether CloudNet's Bridge module answers: without it no players and no rounds. null: not known yet. */
+  bridge: boolean | null;
+  nodes: NetworkNodeState[];
+  tasks: NetworkTaskState[];
+  services: NetworkServiceState[];
+  /** null without the Bridge module. */
+  players: NetworkPlayerState[] | null;
+}
+
+export const EMPTY_NETWORK_STATE: NetworkState = Object.freeze({
+  readAt: null,
+  stale: true,
+  problem: null,
+  bridge: null,
+  nodes: [],
+  tasks: [],
+  services: [],
+  players: null,
+});

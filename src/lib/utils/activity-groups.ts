@@ -6,7 +6,7 @@ import type { ProjectLogAction } from "@/lib/db/models/project-log";
  * (server / backup / members / project) so the filter UI can offer both a
  * one-click group toggle and per-action precision.
  */
-export type ActionGroupKey = "server" | "backup" | "member" | "project" | "node";
+export type ActionGroupKey = "server" | "backup" | "member" | "project" | "node" | "network";
 
 export interface ActionGroup {
   key: ActionGroupKey;
@@ -49,7 +49,14 @@ export const ACTION_GROUPS: ActionGroup[] = [
   },
   {
     key: "member",
-    actions: ["MEMBER_ADDED", "MEMBER_REMOVED", "MEMBER_ROLE_CHANGED"],
+    actions: [
+      "MEMBER_ADDED",
+      "MEMBER_REMOVED",
+      "MEMBER_ROLE_CHANGED",
+      "NETWORK_MEMBER_ADDED",
+      "NETWORK_MEMBER_ROLE_CHANGED",
+      "NETWORK_MEMBER_REMOVED",
+    ],
   },
   {
     key: "project",
@@ -71,11 +78,14 @@ export const ACTION_GROUPS: ActionGroup[] = [
       "ROUTE_HOLD_RELEASED",
       "PANEL_MOVE_PREPARED",
       "PANEL_MAINTENANCE_ENDED",
-      "NETWORK_CREATED",
       "NODE_PORT_OPENED",
       "NODE_PORT_CLOSED",
       "CLOUDNET_RESTARTED",
     ],
+  },
+  {
+    key: "network",
+    actions: ["NETWORK_CREATED", "NETWORK_UPDATED", "NETWORK_CONSOLE_COMMAND"],
   },
 ];
 

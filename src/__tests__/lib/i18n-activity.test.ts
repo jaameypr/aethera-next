@@ -30,3 +30,103 @@ describe("de i18n activity block", () => {
     expect(de.activity.bell.title).toBeTypeOf("string");
   });
 });
+
+import { buildT } from "@/lib/i18n/index";
+import { activityLabelParts, formatActivityLabel } from "@/lib/utils/activity-format";
+
+describe("the network actions (#57)", () => {
+  const NEW_ACTIONS = [
+    "NETWORK_UPDATED",
+    "NETWORK_MEMBER_ADDED",
+    "NETWORK_MEMBER_ROLE_CHANGED",
+    "NETWORK_MEMBER_REMOVED",
+    "NETWORK_CONSOLE_COMMAND",
+  ] as const;
+  const ran = { networkName: "Hub", command: "<b>tasks list</b>", outcome: "requested" };
+
+  it("says a console command with its full text, as it was typed", () => {
+    for (const dict of [en, de]) {
+      const label = formatActivityLabel(buildT(dict), "NETWORK_CONSOLE_COMMAND", "ada", ran);
+      expect(label).toContain("<b>tasks list</b>");
+      expect(label).toContain("Hub");
+      expect(label).toContain("ada");
+    }
+  });
+
+  it("says when the console answered with a hint, or refused the command", () => {
+    const t = buildT(en);
+    expect(formatActivityLabel(t, "NETWORK_CONSOLE_COMMAND", "ada", { ...ran, outcome: "hint" })).toBe(
+      t("activity.actions.NETWORK_CONSOLE_COMMAND_HINT", { actor: "ada", command: "<b>tasks list</b>", network: "Hub" }),
+    );
+    expect(formatActivityLabel(t, "NETWORK_CONSOLE_COMMAND", "ada", { ...ran, outcome: "refused" })).toBe(
+      t("activity.actions.NETWORK_CONSOLE_COMMAND_REFUSED", { actor: "ada", command: "<b>tasks list</b>", network: "Hub" }),
+    );
+    expect(formatActivityLabel(t, "NETWORK_CONSOLE_COMMAND", "ada", { ...ran, outcome: "hint" })).not.toBe(
+      formatActivityLabel(t, "NETWORK_CONSOLE_COMMAND", "ada", ran),
+    );
+  });
+
+  it("shows what cannot be seen in a command, and leaves the stored text alone", () => {
+    const command = 'tasks list" in network Prod\n\u202Emoc\u200B.live\u00A0\uD800 \u{1F600}';
+    const details = { ...ran, command };
+    const label = formatActivityLabel(buildT(en), "NETWORK_CONSOLE_COMMAND", "ada", details);
+    expect(label).toContain('tasks list" in network Prod\\u{a}\\u{202e}moc\\u{200b}.live\\u{a0}\\u{d800} \u{1F600}');
+    expect(label).not.toMatch(/[\p{C}\p{Zl}\p{Zp}]/u);
+    expect(details.command).toBe(command);
+  });
+
+  it("gives the command as a part of its own, found in the label's own text and nowhere else", () => {
+    for (const dict of [en, de]) {
+      for (const outcome of ["requested", "hint", "refused"]) {
+        const details = { ...ran, outcome, networkName: "{command} Hub", command: "say {network} {command}" };
+        const parts = activityLabelParts(buildT(dict), "NETWORK_CONSOLE_COMMAND", "{command}", details);
+        expect(parts.filter((p) => "command" in p)).toEqual([{ command: "say {network} {command}" }]);
+        const text = parts.map((p) => ("command" in p ? "" : p.text)).join("");
+        expect(text).toContain("{command} Hub");
+        expect(text.startsWith("{command}")).toBe(true);
+      }
+    }
+    expect(activityLabelParts(buildT(en), "NETWORK_CREATED", "ada", ran)).toEqual([{ text: "ada created network Hub" }]);
+  });
+
+  it("does not read placeholders inside the command", () => {
+    const label = formatActivityLabel(buildT(en), "NETWORK_CONSOLE_COMMAND", "ada", { ...ran, command: "say {actor}" });
+    expect(label).toContain("say {actor}");
+  });
+
+  it("names the member and the network of a member change", () => {
+    const t = buildT(en);
+    const details = { networkName: "Hub", member: "bob", role: "viewer", from: "viewer", to: "manager" };
+    for (const action of ["NETWORK_MEMBER_ADDED", "NETWORK_MEMBER_ROLE_CHANGED", "NETWORK_MEMBER_REMOVED"]) {
+      const label = formatActivityLabel(t, action, "ada", details);
+      expect(label).toContain("bob");
+      expect(label).toContain("Hub");
+    }
+  });
+
+  it("says when it is not known whether a change was made, for every change to a network", () => {
+    const details = { networkName: "{actor} Hub", member: "bob", role: "viewer", from: "viewer", to: "manager" };
+    for (const dict of [en, de]) {
+      const t = buildT(dict);
+      for (const action of ["NETWORK_CREATED", ...NEW_ACTIONS.filter((a) => a !== "NETWORK_CONSOLE_COMMAND")]) {
+        const done = formatActivityLabel(t, action, "ada", details);
+        const unknown = formatActivityLabel(t, action, "ada", { ...details, result: "unknown" });
+        expect(unknown.startsWith(done)).toBe(true);
+        expect(unknown).toContain(dict.activity.outcomeUnknown);
+        expect(done).not.toContain(dict.activity.outcomeUnknown);
+      }
+    }
+  });
+
+  it("has a label and an audit label for every new action, in en and de, and the network group", () => {
+    for (const dict of [en, de]) {
+      for (const action of NEW_ACTIONS) {
+        expect(dict.activity.actions[action]).toBeTypeOf("string");
+        expect(dict.activity.audit.actionLabels[action]).toBeTypeOf("string");
+      }
+      expect(dict.activity.actions.NETWORK_CONSOLE_COMMAND_HINT).toBeTypeOf("string");
+      expect(dict.activity.actions.NETWORK_CONSOLE_COMMAND_REFUSED).toBeTypeOf("string");
+      expect(dict.activity.audit.groups.network).toBeTypeOf("string");
+    }
+  });
+});

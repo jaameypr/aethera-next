@@ -8,6 +8,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { guardHost } from "@/host/guard";
 import type { Host, LogLine } from "@/host/types";
 import { fakeHost } from "./harness/fake-host";
+import { nodeMaker } from "./maker";
 
 // Servers on a node, with the runner program and the panel's real routes in
 // one process: the remote host, the node's events and streams, what the
@@ -126,7 +127,7 @@ interface Running {
 const running: Running[] = [];
 
 async function enrolledNode(name: string, fake = fakeHost(name)): Promise<Running> {
-  const { token, nodeId } = await nodes.addNode(name, OWNER);
+  const { token, nodeId } = await nodes.addNode(name, await nodeMaker());
   const stateDir = await mkdtemp(path.join(os.tmpdir(), "aethera-node-"));
   await enrollment.enroll({ panelUrl: PANEL, token, stateDir, fetch: routedFetch });
   const r: Running = { nodeId, stateDir, fake, stop: new AbortController(), logs: [] };

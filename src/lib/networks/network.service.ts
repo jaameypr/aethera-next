@@ -1,117 +1,171 @@
 import "server-only";
 
+import { randomUUID } from "node:crypto";
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
-import {
-  NETWORK_KEY,
-  NETWORK_KEY_MAX,
-  NETWORK_KEY_MIN,
-  NETWORK_NAME_MAX,
-  NetworkModel,
-} from "@/lib/db/models/network";
-import { NodeModel } from "@/lib/db/models/node";
-import { ProjectLogModel } from "@/lib/db/models/project-log";
-import { NODES_LOG_KEY } from "@/lib/constants/nodes";
+import { NETWORK_KEY, NetworkModel, type INetwork } from "@/lib/db/models/network";
+import { CLOUDNET_VERSION } from "@/lib/nodes/cloudnet-pins";
 import { badRequest, HttpError } from "@/lib/api/errors";
+import { canonicalId, objectIdOf } from "./ids";
+import { DESCRIPTION_RULE, KEY_RULE, NAME_RULE, isNetworkKey, networkDescription, networkName } from "./names";
+import { assertStillHolding, whileHolding } from "./network-access";
+import { changeWithEntry } from "./network-log";
 
-export { NETWORK_KEY };
+export { NETWORK_KEY, isNetworkKey, networkDescription, networkName };
 
 /**
- * CloudNet networks, as far as #56 needs them: one is made in the "Add
- * node" dialog (behind nodes.manage), and a new CloudNet node picks a free
- * one. Their pages, and the networks.* permissions, come with #57.
+ * CloudNet networks (#56, #57): made with a name, a key and maybe a
+ * description by a user who becomes their owner; renamed and described
+ * again from their settings. Every change is logged under the network
+ * (`_network:<id>`), with changeWithEntry: the entry first, so that no
+ * change is ever without its entry.
  */
 
 export interface NetworkRow {
   id: string;
   name: string;
   key: string;
+  description: string;
+  /** The CloudNet version pinned when it was made; null on a record from before #57. */
+  cloudnetVersion: string | null;
 }
 
-/** Whether `key` may name a network: the project key's rule, 2 to 32 characters. */
-export function isNetworkKey(key: unknown): key is string {
-  return (
-    typeof key === "string" && key.length >= NETWORK_KEY_MIN && key.length <= NETWORK_KEY_MAX && NETWORK_KEY.test(key)
-  );
+function toRow(doc: Pick<INetwork, "_id" | "name" | "key"> & Partial<Pick<INetwork, "description" | "cloudnetVersion">>): NetworkRow {
+  return {
+    id: doc._id.toString(),
+    name: doc.name,
+    key: doc.key,
+    description: doc.description ?? "",
+    cloudnetVersion: doc.cloudnetVersion ?? null,
+  };
 }
 
-/** A network's name as it is kept: trimmed, 1 to 40 characters; null for anything else. */
-export function networkName(name: unknown): string | null {
-  if (typeof name !== "string") return null;
-  const trimmed = name.trim();
-  return trimmed.length >= 1 && trimmed.length <= NETWORK_NAME_MAX ? trimmed : null;
-}
-
-/** Makes a network, logged with the nodes. A key that is taken is a conflict. */
-export async function createNetwork(name: string, key: string, ownerId: string): Promise<NetworkRow> {
-  const kept = networkName(name);
-  if (!kept) throw badRequest(`A network's name has 1 to ${NETWORK_NAME_MAX} characters`);
-  if (!isNetworkKey(key)) {
-    throw badRequest(
-      `A network's key has ${NETWORK_KEY_MIN} to ${NETWORK_KEY_MAX} lower-case letters and digits, in groups joined by single dashes`,
-    );
-  }
-  if (!mongoose.Types.ObjectId.isValid(ownerId)) throw badRequest("Not a user");
-  await connectDB();
-  let made;
-  try {
-    made = await NetworkModel.create({ name: kept, key, owner: ownerId });
-  } catch (err) {
-    if ((err as { code?: number }).code === 11000) throw new HttpError(409, "A network with this key exists", "NETWORK_KEY_TAKEN");
-    throw err;
-  }
-  const row = { id: made._id.toString(), name: made.name, key: made.key };
-  await ProjectLogModel.create({
-    projectKey: NODES_LOG_KEY,
-    action: "NETWORK_CREATED",
-    actor: ownerId,
-    details: { networkId: row.id, networkName: row.name, networkKey: row.key },
-  });
-  return row;
-}
-
-/** The ids of the networks a pending or active node belongs to. */
-async function takenNetworks(): Promise<mongoose.Types.ObjectId[]> {
-  return NodeModel.distinct("network", {
-    state: { $in: ["pending", "active"] },
-    network: { $type: "objectId" },
-  });
-}
-
-/** A network a CloudNet node waits in for its install, with the node's name. */
-export interface WaitingNetworkRow extends NetworkRow {
-  nodeName: string;
+/** Whether a failed write certainly wrote nothing: a taken key, or a record the schema refused. */
+function wroteNothing(err: unknown): boolean {
+  return (err as { code?: number }).code === 11000 || (err as { name?: string }).name === "ValidationError";
 }
 
 /**
- * The networks of the CloudNet nodes that wait for their install, by node
- * name: the "Add node" dialog keeps such a node in its network when it is
- * added again (a new command for it).
+ * Makes a network owned by `ownerId`, with a new cluster id and the CloudNet
+ * version of this panel. Its NETWORK_CREATED entry is written first, under
+ * the id the network then gets; when the network is not made (a key that is
+ * taken: 409 NETWORK_KEY_TAKEN), the entry is taken back.
  */
-export async function listWaitingNetworks(): Promise<WaitingNetworkRow[]> {
+export async function createNetwork(
+  name: string,
+  key: string,
+  ownerId: string,
+  description: unknown = "",
+): Promise<NetworkRow> {
+  const kept = networkName(name);
+  if (!kept) throw new HttpError(400, NAME_RULE, "BAD_NAME");
+  if (!isNetworkKey(key)) throw new HttpError(400, KEY_RULE, "BAD_KEY");
+  const about = networkDescription(description);
+  if (about === null) throw new HttpError(400, DESCRIPTION_RULE, "BAD_DESCRIPTION");
+  const owner = objectIdOf(ownerId);
+  if (!owner) throw badRequest("Not a user");
   await connectDB();
-  const waiting = await NodeModel.find({ state: "pending", role: "cloudnet", network: { $type: "objectId" } })
-    .select("name network")
-    .sort({ name: 1 })
-    .lean<{ name: string; network: mongoose.Types.ObjectId }[]>();
-  if (!waiting.length) return [];
-  const docs = await NetworkModel.find({ _id: { $in: waiting.map((n) => n.network) } })
-    .select("name key")
-    .lean<{ _id: mongoose.Types.ObjectId; name: string; key: string }[]>();
-  const byId = new Map(docs.map((n) => [n._id.toString(), n]));
-  return waiting.flatMap((node) => {
-    const net = byId.get(node.network.toString());
-    return net ? [{ id: net._id.toString(), name: net.name, key: net.key, nodeName: node.name }] : [];
-  });
+
+  const _id = new mongoose.Types.ObjectId();
+  const id = _id.toString();
+  const outcome: { row?: NetworkRow; refused?: unknown } = {};
+  await changeWithEntry(
+    id,
+    "NETWORK_CREATED",
+    owner.toString(),
+    { networkId: id, networkName: kept, networkKey: key },
+    async () => {
+      try {
+        const made = await NetworkModel.create({
+          _id,
+          name: kept,
+          key,
+          description: about,
+          owner,
+          members: [],
+          clusterId: randomUUID(),
+          cloudnetVersion: CLOUDNET_VERSION,
+        });
+        outcome.row = toRow(made);
+        return true;
+      } catch (err) {
+        if (!wroteNothing(err)) throw err;
+        outcome.refused = err;
+        return false;
+      }
+    },
+  );
+  if (outcome.row) return outcome.row;
+  if ((outcome.refused as { code?: number }).code === 11000) {
+    throw new HttpError(409, "A network with this key exists", "NETWORK_KEY_TAKEN");
+  }
+  throw outcome.refused;
 }
 
-/** The networks a new CloudNet node may join: those without a pending or active node, by name. */
-export async function listFreeNetworks(): Promise<NetworkRow[]> {
+/**
+ * Renames a network or describes it again (its settings), for who holds
+ * `network.settings` there. Both values are checked before anything is
+ * written; an empty change is refused. What changed is logged as
+ * NETWORK_UPDATED: the name with `from` and `to`, the description only as
+ * `description: true` (its text can be long). A value that stayed the same
+ * is not logged, and nothing at all is written when nothing differs.
+ *
+ * The write asks again for the user's right, and for the values it changes
+ * as they were read: a change that lost a race to another one of the same
+ * value is 409 NETWORK_CHANGED, without an entry. Two changes of different
+ * values both stay.
+ */
+export async function updateNetwork(
+  networkId: string,
+  actorId: string,
+  patch: { name?: unknown; description?: unknown },
+): Promise<NetworkRow> {
+  const hasName = patch.name !== undefined;
+  const hasDescription = patch.description !== undefined;
+  if (!hasName && !hasDescription) throw new HttpError(400, "Nothing to change", "NOTHING_TO_CHANGE");
+  const name = hasName ? networkName(patch.name) : null;
+  if (hasName && name === null) throw new HttpError(400, NAME_RULE, "BAD_NAME");
+  const description = hasDescription ? networkDescription(patch.description) : null;
+  if (hasDescription && description === null) throw new HttpError(400, DESCRIPTION_RULE, "BAD_DESCRIPTION");
+  const id = canonicalId(networkId);
+  const actor = objectIdOf(actorId);
+  if (!id || !actor) throw new HttpError(404, "Network not found", "NETWORK_NOT_FOUND");
   await connectDB();
-  const taken = await takenNetworks();
-  const docs = await NetworkModel.find({ _id: { $nin: taken } })
-    .select("name key")
-    .sort({ name: 1, key: 1 })
-    .lean<{ _id: mongoose.Types.ObjectId; name: string; key: string }[]>();
-  return docs.map((n) => ({ id: n._id.toString(), name: n.name, key: n.key }));
+
+  await assertStillHolding(id, actorId, "network.settings");
+  const read = () => NetworkModel.findById(id).select("name key description cloudnetVersion").lean<INetwork>();
+  const before = await read();
+  if (!before) throw new HttpError(404, "Network not found", "NETWORK_NOT_FOUND");
+  const set: Record<string, string> = {};
+  const asRead: Record<string, unknown> = {};
+  const details: Record<string, unknown> = { networkId: id, networkKey: before.key, networkName: before.name };
+  if (name !== null && name !== before.name) {
+    set.name = name;
+    asRead.name = before.name;
+    details.networkName = name;
+    details.from = before.name;
+    details.to = name;
+  }
+  if (description !== null && description !== (before.description ?? "")) {
+    set.description = description;
+    // A record from before #57 has no description field: "" stands for it.
+    asRead.description = before.description === undefined ? { $in: [null, ""] } : before.description;
+    details.description = true;
+  }
+  if (!Object.keys(set).length) return toRow(before);
+
+  const changed = await changeWithEntry(id, "NETWORK_UPDATED", actorId, details, async () => {
+    const res = await NetworkModel.updateOne(
+      { _id: id, ...asRead, ...whileHolding(actor, "network.settings") },
+      { $set: set },
+      { runValidators: true },
+    );
+    return res.modifiedCount === 1;
+  });
+  if (!changed) {
+    await assertStillHolding(id, actorId, "network.settings");
+    throw new HttpError(409, "The network was changed meanwhile: load it again", "NETWORK_CHANGED");
+  }
+  // The other value may have been changed by someone else meanwhile.
+  return toRow((await read()) ?? ({ ...before, ...set } as INetwork));
 }

@@ -37,10 +37,7 @@ PROC_DIR=${FIREWALL_PATHS.PROC_DIR}
 SSH_PORTS_MAX=${FIREWALL_SSH_PORTS_MAX}
 
 # What --firewall needs of the machine, asked without Docker. SSH_PORTS gets
-# the ports SSH listens on, which stay open: those of sshd -T's port lines,
-# and the port of each of its listenaddress lines (a ListenAddress with a
-# port of its own listens on that port only), as [IPv6]:port or IPv4:port:
-# a bare IPv6 address ends in a group, which is no port.
+# the ports SSH listens on, which stay open (fw_ssh_ports).
 firewall_check_machine() {
   systemctl show -p Version --value >/dev/null 2>&1 || fail "--firewall needs systemd."
   command -v apt-get >/dev/null 2>&1 || fail "--firewall needs a system with apt (Debian, Ubuntu)."
@@ -69,43 +66,7 @@ firewall_check_machine() {
   [ -z "$fw_bridge" ] ||
     fail "This machine's IPv6 default route leaves through $fw_bridge, a Docker bridge: --firewall cannot tell outside from inside."
 
-  fw_sshd=$(command -v sshd 2>/dev/null) || fw_sshd=$SSHD_FALLBACK
-  [ -x "$fw_sshd" ] || fail "No SSH server found. --firewall keeps SSH open and must know its port."
-  # Ubuntu's socket-activated SSH makes this folder only when a connection
-  # comes in, and sshd -T fails without it.
-  mkdir -p -m 0755 "$SSHD_RUN_DIR"
-  fw_config=$("$fw_sshd" -T) || fail "sshd -T does not say SSH's port: --firewall turns nothing on."
-  SSH_PORTS=
-  fw_count=0
-  for fw_port in $(printf '%s\\n' "$fw_config" | sed -n -e 's/^port \\([1-9][0-9]\\{0,4\\}\\)$/\\1/p' \\
-    -e 's/^listenaddress \\[[^] ]*]:\\([1-9][0-9]\\{0,4\\}\\)\\( .*\\)\\{0,1\\}$/\\1/p' \\
-    -e 's/^listenaddress [0-9]\\{1,3\\}\\.[0-9]\\{1,3\\}\\.[0-9]\\{1,3\\}\\.[0-9]\\{1,3\\}:\\([1-9][0-9]\\{0,4\\}\\)\\( .*\\)\\{0,1\\}$/\\1/p'); do
-    [ "$fw_port" -le 65535 ] || continue
-    case " $SSH_PORTS " in
-      *" $fw_port "*) continue ;;
-    esac
-    SSH_PORTS=\${SSH_PORTS:+$SSH_PORTS }$fw_port
-    fw_count=$((fw_count + 1))
-  done
-  [ -n "$SSH_PORTS" ] || fail "sshd -T does not say SSH's port: --firewall turns nothing on."
-  [ "$fw_count" -le "$SSH_PORTS_MAX" ] ||
-    fail "SSH listens on more than $SSH_PORTS_MAX ports. --firewall keeps at most $SSH_PORTS_MAX SSH ports open."
-  # From an SSH session, the port it came in on must be one of them: one
-  # that a socket of systemd's listens on for sshd, say, is not.
-  fw_came=
-  for fw_hex in $(fw_session_ports); do
-    case "$fw_hex" in
-      "" | *[!0-9A-F]*) continue ;;
-    esac
-    case " $SSH_PORTS " in
-      *" $((0x$fw_hex)) "*)
-        fw_came=
-        break
-        ;;
-    esac
-    [ -n "$fw_came" ] || fw_came=$((0x$fw_hex))
-  done
-  [ -z "$fw_came" ] || fail "This session came in on port $fw_came, which sshd -T does not list."
+  fw_ssh_ports "--firewall" "--firewall turns nothing on."
 
   # An owner's deny or reject for an SSH port, for everyone, would shut SSH
   # out once ufw is on; an allow or a limit is fine.
@@ -161,6 +122,53 @@ firewall_check_machine() {
     fi
   done
   say "SSH listens on port(s) $SSH_PORTS: they stay open."
+}
+
+# The ports SSH listens on, which stay open, into SSH_PORTS: those of sshd
+# -T's port lines, and the port of each of its listenaddress lines (a
+# ListenAddress with a port of its own listens on that port only), as
+# [IPv6]:port or IPv4:port: a bare IPv6 address ends in a group, which is no
+# port. From an SSH session, the port it came in on must be one of them. $1
+# names what keeps SSH open (--firewall), $2 says what a refusal leaves
+# undone.
+fw_ssh_ports() {
+  fw_sshd=$(command -v sshd 2>/dev/null) || fw_sshd=$SSHD_FALLBACK
+  [ -x "$fw_sshd" ] || fail "No SSH server found. $1 keeps SSH open and must know its port."
+  # Ubuntu's socket-activated SSH makes this folder only when a connection
+  # comes in, and sshd -T fails without it.
+  mkdir -p -m 0755 "$SSHD_RUN_DIR"
+  fw_config=$("$fw_sshd" -T) || fail "sshd -T does not say SSH's port: $2"
+  SSH_PORTS=
+  fw_count=0
+  for fw_port in $(printf '%s\\n' "$fw_config" | sed -n -e 's/^port \\([1-9][0-9]\\{0,4\\}\\)$/\\1/p' \\
+    -e 's/^listenaddress \\[[^] ]*]:\\([1-9][0-9]\\{0,4\\}\\)\\( .*\\)\\{0,1\\}$/\\1/p' \\
+    -e 's/^listenaddress [0-9]\\{1,3\\}\\.[0-9]\\{1,3\\}\\.[0-9]\\{1,3\\}\\.[0-9]\\{1,3\\}:\\([1-9][0-9]\\{0,4\\}\\)\\( .*\\)\\{0,1\\}$/\\1/p'); do
+    [ "$fw_port" -le 65535 ] || continue
+    case " $SSH_PORTS " in
+      *" $fw_port "*) continue ;;
+    esac
+    SSH_PORTS=\${SSH_PORTS:+$SSH_PORTS }$fw_port
+    fw_count=$((fw_count + 1))
+  done
+  [ -n "$SSH_PORTS" ] || fail "sshd -T does not say SSH's port: $2"
+  [ "$fw_count" -le "$SSH_PORTS_MAX" ] ||
+    fail "SSH listens on more than $SSH_PORTS_MAX ports. $1 keeps at most $SSH_PORTS_MAX SSH ports open."
+  # From an SSH session, the port it came in on must be one of them: one
+  # that a socket of systemd's listens on for sshd, say, is not.
+  fw_came=
+  for fw_hex in $(fw_session_ports); do
+    case "$fw_hex" in
+      "" | *[!0-9A-F]*) continue ;;
+    esac
+    case " $SSH_PORTS " in
+      *" $((0x$fw_hex)) "*)
+        fw_came=
+        break
+        ;;
+    esac
+    [ -n "$fw_came" ] || fw_came=$((0x$fw_hex))
+  done
+  [ -z "$fw_came" ] || fail "This session came in on port $fw_came, which sshd -T does not list."
 }
 
 # The local ports of the SSH session --firewall runs in, if it runs in one,

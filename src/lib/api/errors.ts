@@ -67,6 +67,18 @@ export class RoutedServersError extends HttpError {
   }
 }
 
+/** An account cannot be deleted while it owns CloudNet networks: their names. */
+export class OwnsNetworksError extends HttpError {
+  constructor(public readonly networks: string[]) {
+    super(
+      409,
+      `This user owns networks (${networks.join(", ")}): disable the account instead of deleting it`,
+      "OWNS_NETWORKS",
+    );
+    this.name = "OwnsNetworksError";
+  }
+}
+
 /** 409 ROUTE_QUOTA: the project has as many route names on the host as one project may (`limit`). */
 export class RouteQuotaError extends HttpError {
   /**
@@ -196,6 +208,7 @@ const CONFLICT_CODES = new Set<string>([
   "HELPER_UNREACHABLE",
   "CLOUDNET_UNREACHABLE",
   "REST_AUTH_FAILED",
+  "UPDATE_REFUSED",
 ]);
 
 /**
@@ -292,6 +305,7 @@ export function errorResponse(error: unknown) {
     body.latest = error.latest;
   }
   if (error instanceof RoutedServersError) body.count = error.count;
+  if (error instanceof OwnsNetworksError) body.networks = error.networks;
   if (error instanceof RouteQuotaError) {
     body.limit = error.limit;
     body.held = error.held;

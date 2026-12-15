@@ -5,19 +5,36 @@
  */
 
 import { FIREWALL_SYNC } from "./firewall-sync";
+import { cloudnetFunctions, type CloudnetInstall } from "./install-cloudnet";
 import { FIREWALL_COMMAND } from "./install-firewall-command";
 import { FIREWALL_FUNCTIONS } from "./install-firewall-sh";
+
+export type { CloudnetInstall } from "./install-cloudnet";
 
 const SAFE = /^[A-Za-z0-9.:/@_-]+$/;
 
 /** A script as the body of a heredoc: the line that ends the heredoc follows its last line. */
 const heredoc = (text: string) => text.replace(/\n$/, "");
 
-export function installScript({ panelUrl, runnerImage }: { panelUrl: string; runnerImage: string }): string {
+/**
+ * The script, with the panel's address, the servers runner's image and, when
+ * this build pins one, the CloudNet runner a CloudNet node installs
+ * (cloudnet; without it, --role cloudnet is refused).
+ */
+export function installScript({
+  panelUrl,
+  runnerImage,
+  cloudnet = null,
+}: {
+  panelUrl: string;
+  runnerImage: string;
+  cloudnet?: CloudnetInstall | null;
+}): string {
   // Both stand in single quotes as they are: nothing in them may end the quote.
   if (!SAFE.test(panelUrl) || !SAFE.test(runnerImage)) throw new Error("Not a value for the install script");
-  // The firewall's parts first, so that no value can stand in for their tokens.
+  // The firewall's and CloudNet's parts first, so that no value can stand in for their tokens.
   return TEMPLATE.replace("__FIREWALL_FUNCTIONS__", () => FIREWALL_FUNCTIONS)
+    .replace("__CLOUDNET_FUNCTIONS__", () => cloudnetFunctions(cloudnet))
     .replace("__FIREWALL_COMMAND__", () => heredoc(FIREWALL_COMMAND))
     .replace("__FIREWALL_SYNC__", () => heredoc(FIREWALL_SYNC))
     .replace("__PANEL_URL__", panelUrl)
@@ -33,6 +50,8 @@ const TEMPLATE = `#!/bin/sh
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --uninstall [--purge]
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --firewall
 #   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --firewall-off
+#   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --token <token> --role cloudnet [--accept-eula] [--proxy-port <port>]
+#   curl -fsSL <panel>/api/nodes/install.sh | sudo sh -s -- --role cloudnet --update
 #
 # Options:
 #   --token <token>     the install token (required)
@@ -83,6 +102,19 @@ const TEMPLATE = `#!/bin/sh
 #                       turns itself off again
 #   --firewall-off      turn Aethera's firewall off: the machine's firewall is
 #                       as it was before --firewall
+#   --role cloudnet     make this machine a CloudNet node, not a servers node:
+#                       Java, CloudNet and the CloudNet runner as services of
+#                       the machine (Debian 12+ or Ubuntu 22.04+, no Docker),
+#                       and ufw with only SSH and the proxy's port open. It
+#                       takes --token, --accept-eula, --proxy-port and
+#                       --ca-cert, and no other option. With --update alone,
+#                       on a CloudNet node: replace its runner with this
+#                       panel's; the one before comes back when the new one
+#                       does not reach the panel within a minute
+#   --accept-eula       with --role cloudnet: accept the Minecraft EULA
+#                       (https://aka.ms/MinecraftEULA) without being asked
+#   --proxy-port <port> with --role cloudnet: the proxy's port, open over tcp
+#                       (default 25565)
 #
 # It checks that this is Linux on amd64 or arm64, run as root, and not the
 # panel's own machine; installs Docker if it is missing (after asking);
@@ -93,6 +125,11 @@ const TEMPLATE = `#!/bin/sh
 # checks for systemd and apt, no firewalld, no default route through a Docker
 # bridge, an SSH server that names its ports, Docker's firewall on iptables
 # and no rule of the owner's in DOCKER-USER, and changes no rule if one fails.
+# With --role cloudnet, it checks the machine before it changes anything (a
+# fresh Debian or Ubuntu with systemd, no Docker, no other firewall, no ufw
+# rule, room on /opt, an SSH server that names its ports), asks only for the
+# EULA, and undoes what it did when a step fails. The servers install refuses
+# a CloudNet node, and the CloudNet install a servers node.
 set -eu
 
 PANEL_URL='__PANEL_URL__'
@@ -116,6 +153,10 @@ PURGE=
 INSTALL_OPTION=
 FIREWALL=
 SSH_PORTS=
+ROLE=
+OPTIONS=
+ACCEPT_EULA=
+PROXY_PORT=
 
 warn() { printf '[aethera] %s\\n' "$*" >&2; }
 say() { printf '[aethera] %s\\n' "$*"; }
@@ -350,10 +391,13 @@ uninstall_runner() {
 
 __FIREWALL_FUNCTIONS__
 
+__CLOUDNET_FUNCTIONS__
+
 # Everything runs from here, after the whole script was read: a download
 # that was cut short runs nothing.
 main() {
 while [ $# -gt 0 ]; do
+  OPTIONS="$OPTIONS $1"
   case "$1" in
     --token) need_value "$@"; TOKEN=$2; INSTALL_OPTION=$1; shift 2 ;;
     --data-dir) need_value "$@"; DATA_DIR=$2; INSTALL_OPTION=$1; shift 2 ;;
@@ -373,9 +417,24 @@ while [ $# -gt 0 ]; do
     --firewall-off) [ "$MODE" = install ] || fail "Give one of --update, --uninstall and --firewall-off"; MODE=firewall-off; shift ;;
     --firewall) FIREWALL=1; shift ;;
     --purge) PURGE=1; shift ;;
+    --role) need_value "$@"; ROLE=$2; shift 2 ;;
+    --accept-eula) ACCEPT_EULA=1; shift ;;
+    --proxy-port) need_value "$@"; PROXY_PORT=$2; shift 2 ;;
     *) fail "Unknown option: $1" ;;
   esac
 done
+
+# A CloudNet node is a machine of its own, and so is a servers node.
+case "$ROLE" in
+  cloudnet)
+    cn_main
+    return 0
+    ;;
+  "") cn_refuse_servers ;;
+  *) fail "--role takes cloudnet, for a CloudNet node; a servers node takes no --role." ;;
+esac
+[ -z "$ACCEPT_EULA" ] || fail "--accept-eula is for a CloudNet node (--role cloudnet)."
+[ -z "$PROXY_PORT" ] || fail "--proxy-port is for a CloudNet node (--role cloudnet)."
 
 # ── This machine ────────────────────────────────────────────────────────────
 

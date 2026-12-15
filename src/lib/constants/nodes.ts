@@ -3,3 +3,16 @@
  * no project can have (a project key starts with a letter or digit).
  */
 export const NODES_LOG_KEY = "_nodes";
+
+/**
+ * A network's log (#57): its entries carry "_network:" and the network's id
+ * (not its key: a key freed and taken again must not inherit old entries).
+ * No project key has "_" or ":", and the activity bell reads only project
+ * keys, so a network's entries reach only the audit log.
+ */
+export const NETWORK_LOG_PREFIX = "_network:";
+
+/** The log key of a network's entries. */
+export function networkLogKey(networkId: string): string {
+  return NETWORK_LOG_PREFIX + networkId;
+}

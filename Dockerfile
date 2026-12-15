@@ -31,6 +31,13 @@ ENV NEXT_TELEMETRY_DISABLED=1
 ARG AETHERA_RUNNER_IMAGE=
 ENV AETHERA_RUNNER_IMAGE=${AETHERA_RUNNER_IMAGE}
 
+# The CloudNet runner a release installs on a CloudNet node: its version and
+# the SHA-256 of each architecture's executable ("<version> <sha256 amd64>
+# <sha256 arm64>"), from the release's signed manifest. An edge or
+# development build has none, and cannot add CloudNet nodes.
+ARG AETHERA_CLOUDNET_RUNNER=
+ENV AETHERA_CLOUDNET_RUNNER=${AETHERA_CLOUDNET_RUNNER}
+
 RUN groupadd --system --gid 1001 nodejs && \
     useradd  --system --uid 1001 --gid nodejs nextjs
 
