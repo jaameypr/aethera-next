@@ -331,6 +331,11 @@ describe("a network's private range", () => {
     expect(await join(b)).toMatchObject({ state: "done" });
     expect(await rangeOf()).toMatch(/^172\.(2[4-9]|3[01])\.\d+\.0\/24$/);
     expect(a.run!.connected.has(b)).toBe(true);
+    // No node is reached in there, but at any other address of such a net.
+    const inIt = (await rangeOf())!.replace(".0/24", ".9");
+    await expect(view.setNodeEndpoint(f.id, b.id, actor, { host: inIt })).rejects.toMatchObject({ code: "CLUSTER_BAD_ENDPOINT" });
+    await view.setNodeEndpoint(f.id, b.id, actor, { host: "172.16.0.9" });
+    await jobs.jobDone(f.id);
 
     const other = await networkFixture();
     await mayManage(other.users.admin, true);
@@ -636,12 +641,14 @@ describe("a task whose node left", () => {
   });
 
   it("is named of a revoked node too, and none of one that is only away", async () => {
-    const [, b, c] = await cluster("vm-a", "vm-b", "vm-c");
+    const [a, b, c] = await cluster("vm-a", "vm-b", "vm-c");
     world.now.tasks = [{ name: "Survival", staticServices: true, associatedNodes: [b.ownName] }, { name: "Creative", staticServices: true, associatedNodes: [c.ownName] }];
     await nodes.revokeNode(b.id, actor);
     await shut.shutOutsDone();
+    // Its machine is off, and the first one hears that.
+    await world.now.stop(c.id);
     c.online = false;
-    await world.now.stop(c.id).catch(() => {});
+    expect(a.run!.connected.size).toBe(0);
     expect((await shown()).orphans.map((one) => one.task)).toEqual(["Survival"]);
   });
 
