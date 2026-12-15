@@ -23,12 +23,12 @@ export interface CheckedServerAccess {
   userId: string;
   permissions?: string[];
   /**
-   * Conditions on the server document: the entries the check read (the
-   * target's, and the caller's) are still as they were. The write is
-   * conditioned on them; finding none, it was changed. For the owner, who
-   * may change them whatever they hold: the target still has an entry, or
-   * still has none (else someone could keep the owner from taking theirs
-   * away by re-sending it all the time).
+   * Conditions on the server document: the rules the check went by still
+   * hold. The write is conditioned on them; finding none, it was changed.
+   * The target still has an entry, or still has none; for who is not the
+   * owner, it still holds no more than they did, and they still hold that.
+   * Not "is as it was read": else someone could keep a change of their
+   * access from ever going through by re-sending it all the time.
    */
   seen: Record<string, unknown>[];
 }
@@ -91,14 +91,20 @@ export async function assertMayChangeServerAccess(
     if (!account || account.enabled === false) throw new AccessRefusalError(404, "User not found", "NO_SUCH_ACCOUNT");
   }
 
-  const entryAsSeen = (id: string, entry: { permissions: string[] } | undefined) => {
-    const userId = new mongoose.Types.ObjectId(id);
-    if (!entry) return { "access.userId": { $ne: userId } };
-    if (isOwner) return { "access.userId": userId };
-    return { access: { $elemMatch: { userId, permissions: [...entry.permissions] } } };
-  };
-  const seen: Record<string, unknown>[] = [entryAsSeen(target, targetEntry)];
-  if (!isOwner && actor) seen.push(entryAsSeen(actor, actorEntry));
+  const targetId = new mongoose.Types.ObjectId(target);
+  const seen: Record<string, unknown>[] = [];
+  if (!targetEntry) {
+    seen.push({ "access.userId": { $ne: targetId } });
+  } else if (isOwner) {
+    seen.push({ "access.userId": targetId });
+  } else {
+    const beyondActor = { $elemMatch: { $nin: actorHolds } };
+    seen.push({ access: { $elemMatch: { userId: targetId, permissions: { $not: beyondActor } } } });
+  }
+  if (!isOwner) {
+    const actorId = new mongoose.Types.ObjectId(actor!);
+    seen.push({ access: { $elemMatch: { userId: actorId, permissions: { $all: actorHolds } } } });
+  }
 
   return { userId: target, permissions: wanted, seen };
 }

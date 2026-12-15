@@ -407,3 +407,54 @@ describe("the owner's change goes through whatever the one it is about sends mea
     expect(answers).toEqual(Array(88).fill(undefined));
   });
 });
+
+// Someone with server.settings may set their own permissions to what they hold
+// already, as often as they like. A check that goes by the list as it was read
+// would refuse every change of it meanwhile.
+describe("who is not the owner is not held off either, by someone who re-sends their own permissions", () => {
+  const BOTH = ["server.settings", "server.console"];
+  const again = () => setPermissions(KEEPER, [...BOTH].reverse());
+
+  it.each([
+    ["removes them", () => remove(ADMIN, KEEPER), undefined],
+    ["changes them", () => update(ADMIN, KEEPER, ["server.console"]), ["server.console"]],
+  ])("%s, whatever order they come in meanwhile", async (_what, call, after) => {
+    const restore = meanwhile(again);
+    try {
+      expect(await call()).toBeUndefined();
+    } finally {
+      restore();
+    }
+    expect(await permissionsOf(KEEPER)).toEqual(after);
+  });
+
+  it("changes someone who takes something off themselves meanwhile", async () => {
+    const restore = meanwhile(() => setPermissions(KEEPER, ["server.settings"]));
+    try {
+      expect(await update(ADMIN, KEEPER, ["server.console"])).toBeUndefined();
+    } finally {
+      restore();
+    }
+    expect(await permissionsOf(KEEPER)).toEqual(["server.console"]);
+  });
+
+  it("gives what they hold while their own list changes its order", async () => {
+    const restore = meanwhile(again);
+    try {
+      expect(await grant(KEEPER, TARGET, ["server.console"])).toBeUndefined();
+    } finally {
+      restore();
+    }
+    expect(await permissionsOf(TARGET)).toEqual(["server.console"]);
+  });
+
+  it("is refused once they lost something they were to give, though not server.settings", async () => {
+    const restore = meanwhile(() => setPermissions(KEEPER, ["server.settings"]));
+    try {
+      expect(await grant(KEEPER, TARGET, ["server.console"])).toMatchObject({ refusal: "CHANGED_MEANWHILE" });
+    } finally {
+      restore();
+    }
+    expect(await permissionsOf(TARGET)).toBeUndefined();
+  });
+});
