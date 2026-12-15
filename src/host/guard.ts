@@ -419,6 +419,7 @@ function noArguments(extra: unknown[], what: string): void {
 function removal(value: unknown): ContainerRemoval {
   const how = plainObject(value, "How a container is removed");
   if (how.mode === "force") return { mode: "force" };
+  if (how.mode === "stopped") return { mode: "stopped" };
   if (how.mode === "graceful" || how.mode === "replace") {
     return {
       mode: how.mode,

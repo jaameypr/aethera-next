@@ -154,7 +154,14 @@ export type ContainerRemoval =
    * For a container that is being replaced: ask it to stop (it normally has
    * already; a failure to stop is ignored), then remove it at once.
    */
-  | { mode: "replace"; stopTimeoutSeconds: number };
+  | { mode: "replace"; stopTimeoutSeconds: number }
+  /**
+   * Remove it only if it is not running (Docker's own refusal, so no window
+   * between a look and the removal): a running or restarting one is refused
+   * (REFUSED, CONTAINER_RUNNING_TEXT) and left as it is. A runner of before
+   * this mode refuses it as a way it does not know.
+   */
+  | { mode: "stopped" };
 
 export interface ContainerSummary {
   id: string;

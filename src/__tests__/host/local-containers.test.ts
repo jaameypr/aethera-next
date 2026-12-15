@@ -824,6 +824,28 @@ describe("starting, stopping and removing a container", () => {
       expect(container.remove).toHaveBeenCalledTimes(2);
     }));
 
+  it("removes a stopped container, and refuses one that runs without touching it (mode stopped, #121)", async () => {
+    const { host, container } = setup();
+    await host.containers.remove("c-1", { mode: "stopped" });
+    expect(container.remove).toHaveBeenCalledWith({ force: false });
+    expect(container.stop).not.toHaveBeenCalled();
+
+    container.remove.mockRejectedValueOnce(
+      Object.assign(new Error("You cannot remove a running container abc. Stop the container before attempting removal or force remove"), {
+        statusCode: 409,
+      }),
+    );
+    await expect(host.containers.remove("c-1", { mode: "stopped" })).rejects.toMatchObject({
+      code: "REFUSED",
+      message: "The container is running: it is not removed",
+    });
+    expect(container.stop).not.toHaveBeenCalled();
+
+    // Another failure is not read as "running".
+    container.remove.mockRejectedValueOnce(Object.assign(new Error("boom"), { statusCode: 500 }));
+    await expect(host.containers.remove("c-1", { mode: "stopped" })).rejects.toThrow("boom");
+  });
+
   it("removes by force, keeping named volumes", async () => {
     const { host, orchestrator } = setup();
 
