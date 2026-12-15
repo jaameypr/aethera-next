@@ -69,8 +69,8 @@ describe("the project page", () => {
   });
 
   it.each([
-    ["the owner", OWNER, { isAdmin: true, isOwner: true }],
-    ["an admin", ADMIN, { isAdmin: true, isOwner: false }],
+    ["the owner", OWNER, { isAdmin: true, isOwner: true, selfId: OWNER }],
+    ["an admin", ADMIN, { isAdmin: true, isOwner: false, selfId: ADMIN }],
     ["a viewer", VIEWER, { isAdmin: false, isOwner: false }],
   ])("tells the members panel what %s may do", async (_who, userId, may) => {
     session.userId = userId;

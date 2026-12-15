@@ -18,6 +18,7 @@ import {
   type ProjectMemberRole,
 } from "@/lib/services/project.service";
 import { grantIfAbsent } from "@/lib/services/permission-grant.service";
+import { changingMembers } from "@/lib/services/access-turns";
 import {
   fingerprintDataDir,
   getLocalHost,
@@ -482,23 +483,31 @@ export async function createServer(
   // Populate server.access for all existing project members so that
   // assertServerPermission has consistent data regardless of when the
   // server was created relative to when members were added.
-  const project = await ProjectModel.findOne({ key: projectKey })
-    .select("members")
-    .lean();
-  if (project?.members.length) {
-    const accessEntries = project.members
-      .map((m) => ({
-        userId: m.userId,
-        permissions: ROLE_SERVER_PERMISSIONS[m.role as ProjectMemberRole] ?? [],
-      }))
-      .filter((e) => e.permissions.length > 0);
+  // In the turn of the project's member changes: one that came before it is
+  // in the members read here, one that comes after it finds the server (its
+  // record is there by now). One made since the record was may have given
+  // someone their entry already: they get no second one.
+  await changingMembers(projectKey, async () => {
+    const project = await ProjectModel.findOne({ key: projectKey })
+      .select("members")
+      .lean();
+    if (project?.members.length) {
+      const now = await ServerModel.findById(server._id).select("access").lean();
+      const listed = new Set((now?.access ?? []).map((a) => a.userId.toString()));
+      const accessEntries = project.members
+        .map((m) => ({
+          userId: m.userId,
+          permissions: ROLE_SERVER_PERMISSIONS[m.role as ProjectMemberRole] ?? [],
+        }))
+        .filter((e) => e.permissions.length > 0 && !listed.has(e.userId.toString()));
 
-    if (accessEntries.length > 0) {
-      await ServerModel.findByIdAndUpdate(server._id, {
-        $push: { access: { $each: accessEntries } },
-      });
+      if (accessEntries.length > 0) {
+        await ServerModel.findByIdAndUpdate(server._id, {
+          $push: { access: { $each: accessEntries } },
+        });
+      }
     }
-  }
+  });
 
   return Object.assign(server.toObject() as IServer, movedAside ? { folderMovedAside: movedAside } : {});
 }

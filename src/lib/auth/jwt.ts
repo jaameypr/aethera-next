@@ -31,6 +31,8 @@ export interface AccessTokenPayload {
   roles: string[];
   iss: string;
   type: "access";
+  /** The account's sessionEpoch the session was started at. Absent in tokens from before it existed: 0. */
+  epoch?: number;
 }
 
 export interface RefreshTokenPayload {
@@ -43,12 +45,13 @@ export interface RefreshTokenPayload {
 export async function signAccessToken(
   userId: string,
   roles: string[],
+  epoch = 0,
 ): Promise<{ token: string; expiresAt: Date }> {
   const ttl = process.env.JWT_ACCESS_TTL || "15m";
   const expiresIn = parseTTL(ttl);
   const expiresAt = new Date(Date.now() + expiresIn * 1000);
 
-  const token = await new SignJWT({ roles: Array.from(roles), type: "access" } as unknown as Record<string, unknown>)
+  const token = await new SignJWT({ roles: Array.from(roles), type: "access", epoch } as unknown as Record<string, unknown>)
     .setProtectedHeader({ alg: "HS256" })
     .setSubject(userId)
     .setIssuer(getIssuer())

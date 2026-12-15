@@ -1,7 +1,7 @@
 import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
 import { getServer } from "@/lib/services/server.service";
-import { canAccessServer } from "@/lib/services/server-access";
+import { canAccessServer, canStillAccessServer } from "@/lib/services/server-access";
 import { sseResponse } from "@/lib/api/sse";
 import { subscribeMetrics } from "@/lib/docker/metrics-hub";
 import { hostFor } from "@/lib/hosts";
@@ -53,5 +53,5 @@ export const GET = withAuth(async (req: NextRequest, { session, params }) => {
     );
     channel.onClose(unsubscribe);
     channel.send("history", history);
-  });
+  }, { allowed: () => canStillAccessServer(params.id, session.userId) });
 });

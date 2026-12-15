@@ -537,6 +537,164 @@ describe("a member the owner makes an admin while an admin's change is checked",
   });
 });
 
+describe("a member change of several writes, where one of them fails", () => {
+  const SECOND_ID = new mongoose.Types.ObjectId();
+
+  beforeEach(async () => {
+    await ServerModel.collection.insertOne({
+      _id: SECOND_ID,
+      name: "Creative",
+      projectKey: KEY,
+      identifier: "creative",
+      runtime: "minecraft",
+      image: "itzg/minecraft-server",
+      tag: "stable",
+      port: 25566,
+      memory: 2048,
+      access: [access(ADMIN, ALL), access(ADMIN2, ALL), access(MANAGER, MANAGING), access(KEEPER, ["server.settings"])],
+    });
+  });
+
+  /** Lets the `n`th write to a project or a server fail; `state.ran`: whether there was one. */
+  function failingWrite(n: number) {
+    const state = { calls: 0, ran: false };
+    const restores = [ProjectModel, ServerModel].flatMap((model) =>
+      ["updateOne", "updateMany", "findOneAndUpdate", "bulkWrite"].map((method) => {
+        const target = model as unknown as Record<string, (...args: unknown[]) => unknown>;
+        const original = target[method].bind(model);
+        const spy = vi.spyOn(target, method).mockImplementation((...args: unknown[]) => {
+          if (++state.calls !== n) return original(...args);
+          state.ran = true;
+          const query = original(...args) as { exec: (...a: unknown[]) => Promise<unknown> };
+          query.exec = async () => {
+            throw new Error("connection lost");
+          };
+          return query;
+        });
+        return () => spy.mockRestore();
+      }),
+    );
+    return { state, restore: () => restores.forEach((restore) => restore()) };
+  }
+
+  const access2 = async (userId: string) => {
+    const servers = await ServerModel.collection.find({ projectKey: KEY }).sort({ port: 1 }).toArray();
+    return servers.map(
+      (s) => (s.access as { userId: unknown; permissions: string[] }[]).find((a) => String(a.userId) === userId)?.permissions ?? [],
+    );
+  };
+  const rights = async (userId: string) => ({ role: await roleOf(userId), servers: await access2(userId) });
+  const members = () => ProjectModel.collection.findOne({ key: KEY }).then((p) => p!.members);
+  const none = [[], []];
+
+  const role = (userId: string, to: "admin" | "manager" | "viewer") => () =>
+    actions.updateProjectMemberRoleAction({ projectKey: KEY, userId, role: to });
+  const remove = (userId: string) => () => actions.removeProjectMemberAction({ projectKey: KEY, userId });
+
+  it.each([
+    ["an admin made a manager", ADMIN, role(ADMIN, "manager"), { role: "manager", servers: [MANAGING, MANAGING] }],
+    ["an admin made a viewer", ADMIN, role(ADMIN, "viewer"), { role: "viewer", servers: none }],
+    ["a manager made an admin", MANAGER, role(MANAGER, "admin"), { role: "admin", servers: [ALL, ALL] }],
+    ["an admin removed", ADMIN, remove(ADMIN), { role: undefined, servers: none }],
+  ])("leaves %s with nothing the change was to take, and the change can be made again", async (_who, userId, call, after) => {
+    const project = await members();
+    const servers = await ServerModel.collection.find({ projectKey: KEY }).toArray();
+    const before = await rights(userId);
+    await as(OWNER);
+
+    let n = 1;
+    for (let ran = true; ran; n++) {
+      await ProjectModel.collection.updateOne({ key: KEY }, { $set: { members: project } });
+      for (const s of servers) await ServerModel.collection.updateOne({ _id: s._id }, { $set: { access: s.access } });
+
+      const { state, restore } = failingWrite(n);
+      try {
+        await call().catch(() => undefined);
+      } finally {
+        restore();
+      }
+      ran = state.ran;
+      const then = await rights(userId);
+      if (ran) {
+        // Once the project says the new role (or none), none of the old one's permissions are left.
+        if (then.role !== before.role) expect(then.role, `write ${n} failed`).toBe(after.role);
+        then.servers.forEach((held, i) => {
+          const most = then.role === before.role ? before.servers[i] : after.servers[i];
+          expect(held.filter((p) => !most.includes(p)), `write ${n} failed`).toEqual([]);
+        });
+        // The same again finishes it (or finds it done).
+        if (then.role !== undefined) expect(await call()).toBeUndefined();
+      }
+      expect(await rights(userId), `write ${n}`).toEqual(after);
+    }
+    expect(n).toBeGreaterThan(4);
+  });
+
+  it("adds someone with no more than their role, whichever write fails", async () => {
+    await as(OWNER);
+    for (let n = 1, ran = true; ran; n++) {
+      await ProjectModel.collection.updateOne({ key: KEY }, { $pull: { members: { userId: new mongoose.Types.ObjectId(TARGET) } } } as never);
+      await ServerModel.collection.updateMany({}, { $pull: { access: { userId: new mongoose.Types.ObjectId(TARGET) } } } as never);
+      const { state, restore } = failingWrite(n);
+      try {
+        await actions.addProjectMemberAction({ projectKey: KEY, userId: TARGET, role: "manager" }).catch(() => undefined);
+      } finally {
+        restore();
+      }
+      ran = state.ran;
+      const { role: now, servers } = await rights(TARGET);
+      // Nobody has access by a role they were not given.
+      if (now === undefined) expect(servers).toEqual(none);
+      if (!ran) expect({ now, servers }).toEqual({ now: "manager", servers: [MANAGING, MANAGING] });
+    }
+  });
+
+  it("makes two changes of one member one after the other: what is left is the last one's, whole", async () => {
+    await as(OWNER);
+    for (let round = 0; round < 10; round++) {
+      await Promise.all([role(MANAGER, "admin")(), role(MANAGER, "viewer")(), role(MANAGER, "manager")()]);
+      const { role: now, servers } = await rights(MANAGER);
+      const whole = { admin: ALL, manager: MANAGING, viewer: [] as string[] }[now as "admin" | "manager" | "viewer"];
+      expect(servers.map((s) => [...s].sort()), `round ${round}, ${now}`).toEqual([[...whole].sort(), [...whole].sort()]);
+    }
+  });
+});
+
+describe("a refused member change says why", () => {
+  const add = (actor: string, userId: string, role: string) => () =>
+    as(actor).then(() => actions.addProjectMemberAction({ projectKey: KEY, userId, role } as never));
+  const change = (actor: string, userId: string, role: string) => () =>
+    as(actor).then(() => actions.updateProjectMemberRoleAction({ projectKey: KEY, userId, role } as never));
+  const remove = (actor: string, userId: string) => () =>
+    as(actor).then(() => actions.removeProjectMemberAction({ projectKey: KEY, userId } as never));
+
+  it.each([
+    ["a viewer adding someone", add(VIEWER, TARGET, "viewer"), "MEMBERS_DENIED"],
+    ["a manager removing someone", remove(MANAGER, VIEWER), "MEMBERS_DENIED"],
+    ["an admin making an admin", add(ADMIN, TARGET, "admin"), "MEMBER_OWNER_ONLY"],
+    ["an admin removing an admin", remove(ADMIN, ADMIN2), "MEMBER_OWNER_ONLY"],
+    ["a role that is none", change(OWNER, VIEWER, "boss"), "UNKNOWN_MEMBER_ROLE"],
+    ["a member added again", add(OWNER, VIEWER, "viewer"), "ALREADY_MEMBER"],
+    ["an account there is none of", add(OWNER, NOBODY, "viewer"), "NO_SUCH_ACCOUNT"],
+    ["a disabled account, not told apart from none", add(OWNER, DISABLED, "viewer"), "NO_SUCH_ACCOUNT"],
+    ["someone who is not in it", remove(OWNER, TARGET), "NOT_A_MEMBER"],
+  ])("%s", async (_what, call, refusal) => {
+    await expectRefused(call, refusal);
+  });
+
+  it("but not to someone outside the project: the same as for one there is none of", async () => {
+    const answer = async (projectKey: string) => {
+      const { POST } = await import("@/app/api/projects/[key]/members/route");
+      const response = await POST(
+        await api(STRANGER, "POST", `/api/projects/${projectKey}/members`, { userId: TARGET, role: "viewer" }),
+        params({ key: projectKey }),
+      );
+      return { status: response.status, body: JSON.stringify(await response.json()).replaceAll(projectKey, "KEY") };
+    };
+    expect(await answer(KEY)).toEqual(await answer("nope"));
+  });
+});
+
 describe("someone with access to a server who is then added to the project", () => {
   const add = (actor: string, role: "manager" | "viewer") =>
     as(actor).then(() => actions.addProjectMemberAction({ projectKey: KEY, userId: KEEPER, role }));

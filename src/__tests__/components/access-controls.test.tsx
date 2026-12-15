@@ -132,6 +132,100 @@ describe("the project's members", () => {
   });
 });
 
+describe("the switches for a member's permissions on each server", () => {
+  const on = (serverId: string, ...permissions: string[]) => ({ serverId, serverName: serverId, permissions });
+  const admin = (...serverAccess: ReturnType<typeof on>[]) => ({ userId: "a1", username: "me", role: "admin" as const, serverAccess });
+  const manager = (...serverAccess: ReturnType<typeof on>[]) => ({
+    userId: "m1",
+    username: "manager",
+    role: "manager" as const,
+    serverAccess,
+  });
+  const panel = (members: (ReturnType<typeof admin> | ReturnType<typeof manager>)[], isOwner = false) => (
+    <ProjectMembersPanel projectKey="proj" ownerUsername="owner" members={members} isAdmin isOwner={isOwner} selfId={isOwner ? "o1" : "a1"} />
+  );
+  /** Opens the manager's card: its last button but the one that removes them. */
+  const open = () => {
+    const card = within(screen.getByText("manager").closest(".gap-3") as HTMLElement);
+    fireEvent.click(card.getAllByRole("button").at(-2)!);
+  };
+  const chip = (server: string, perm: string) =>
+    within(screen.getByText(server).parentElement!.parentElement!).getByRole("button", {
+      name: t(`projects.members.perm${perm}`),
+    }) as HTMLButtonElement;
+
+  it("offer an admin whom the owner gave less on a server no more than they hold there", () => {
+    render(
+      panel([
+        admin(on("full", ...ALL), on("narrow", "server.settings", "server.console"), on("without", "server.console")),
+        manager(on("full", "server.console"), on("narrow", "server.console"), on("without", "server.console"), on("none", "server.console")),
+      ]),
+    );
+    open();
+    expect(chip("full", "Files").disabled).toBe(false);
+    // Held there: console. Files are not theirs to give.
+    expect(chip("narrow", "Console").disabled).toBe(false);
+    expect(chip("narrow", "Files").disabled).toBe(true);
+    // Without server.settings, or without any access, the access is not theirs to change.
+    expect(chip("without", "Console").disabled).toBe(true);
+    expect(chip("none", "Console").disabled).toBe(true);
+  });
+
+  it("offer no change to a member who holds more there than the admin does", () => {
+    render(panel([admin(on("s1", "server.settings", "server.console")), manager(on("s1", "server.console", "server.files"))]));
+    open();
+    expect(chip("s1", "Console").disabled).toBe(true);
+  });
+
+  it("offer the owner everything, starting and stopping each by itself", async () => {
+    render(panel([manager(on("s1", "server.start", "server.stop"))], true));
+    open();
+    expect(chip("s1", "Settings").disabled).toBe(false);
+    fireEvent.click(chip("s1", "Stop"));
+    await waitFor(() =>
+      expect(serverActions.updateServerAccessAction).toHaveBeenCalledWith({
+        serverId: "s1",
+        userId: "m1",
+        permissions: ["server.start"],
+      }),
+    );
+  });
+
+  it("turn the last one off and on again: the access taken away is given anew", async () => {
+    const { rerender } = render(panel([manager(on("s1", "server.start"))], true));
+    open();
+    fireEvent.click(chip("s1", "Start"));
+    await waitFor(() => expect(serverActions.removeServerMemberAction).toHaveBeenCalled());
+    // The page as it is sent anew: the member has nothing on the server any more.
+    rerender(panel([manager()], true));
+    await waitFor(() => expect(chip("s1", "Start").disabled).toBe(false));
+    fireEvent.click(chip("s1", "Start"));
+    await waitFor(() =>
+      expect(serverActions.grantServerAccessAction).toHaveBeenCalledWith({
+        serverId: "s1",
+        userId: "m1",
+        permissions: ["server.start"],
+      }),
+    );
+    expect(serverActions.updateServerAccessAction).not.toHaveBeenCalled();
+  });
+
+  it("show what the page says after a change of the role, not what was there before", async () => {
+    const { rerender } = render(panel([manager(on("s1", "server.console"))], true));
+    open();
+    rerender(panel([manager(on("s1", "server.files")), admin()], true));
+    expect(screen.getByText("me")).toBeTruthy();
+    fireEvent.click(chip("s1", "Start"));
+    await waitFor(() =>
+      expect(serverActions.updateServerAccessAction).toHaveBeenCalledWith({
+        serverId: "s1",
+        userId: "m1",
+        permissions: ["server.files", "server.start"],
+      }),
+    );
+  });
+});
+
 describe("inviting a member", () => {
   const dialog = (canGrantAdmin: boolean) =>
     render(<InviteMemberDialog projectKey="proj" canGrantAdmin={canGrantAdmin} open onOpenChange={vi.fn()} />);
@@ -235,6 +329,86 @@ describe("the admin users page", () => {
     fireEvent.click(row("plain").getByRole("switch"));
 
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(t("accessRefusals.HOLDS_MORE")));
+  });
+});
+
+describe("taking something from oneself on the admin pages", () => {
+  const all = { name: "*", allow: true };
+  const superRole = { ...role("r1", "superadmin"), permissions: [all] };
+  const userRole = { ...role("r2", "user"), permissions: [{ name: "project.read", allow: true }] };
+  const REFUSED = t("admin.ownLoss.refused");
+  const lost = (...names: string[]) => t("admin.ownLoss.warning", { names: names.join(", ") });
+  const warning = () => within(screen.getByRole("dialog")).queryByRole("alert")?.textContent ?? null;
+
+  /** The users page of who is `me`, with the dialog of `whose` account open. */
+  function editing(whose: string, onlySuperadmin: boolean) {
+    const mine = { ...account("me", "me", ["superadmin", "user"]), permissions: [{ name: "project.create", allow: true }] };
+    render(
+      <AdminUsersPanel
+        initialUsers={[mine, account("s2", "other", ["superadmin"])]}
+        roles={[superRole, userRole]}
+        imports={{ limit: 0, canEditLimit: false, totals: {} }}
+        offer={{ selfId: "me", users: ["me", "s2"], givableRoles: ["superadmin", "user"], onlySuperadmin }}
+      />,
+    );
+    fireEvent.click(within(screen.getByText(whose).closest(".gap-4") as HTMLElement).getByTitle(t("common.edit")));
+  }
+  const toggleRole = (name: string) =>
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByText(name).parentElement!.querySelector("[role=checkbox]") as HTMLElement,
+    );
+  /** Turns the first entry into a denial. */
+  const deny = () => fireEvent.click(within(screen.getByRole("dialog")).getAllByRole("switch")[0]);
+
+  it("says nothing while nothing is taken", () => {
+    editing("me", true);
+    expect(warning()).toBeNull();
+    toggleRole("user");
+    expect(warning()).toBeNull();
+  });
+
+  it("says that the only one who holds everything cannot deny themselves something", () => {
+    editing("me", true);
+    deny();
+    expect(warning()).toBe(REFUSED);
+    deny();
+    expect(warning()).toBeNull();
+  });
+
+  it("says, before it is saved, that it cannot be undone by oneself", () => {
+    editing("me", false);
+    deny();
+    expect(warning()).toBe(lost("project.create"));
+    deny();
+    toggleRole("superadmin");
+    expect(warning()).toContain("*");
+  });
+
+  it("says nothing about somebody else's account", () => {
+    editing("other", false);
+    toggleRole("superadmin");
+    expect(warning()).toBeNull();
+  });
+
+  it("says it of a role one holds, and not of another", () => {
+    render(
+      <AdminRolesPanel
+        initialRoles={[superRole, userRole]}
+        own={{ roles: ["superadmin"], permissions: [], onlySuperadmin: true }}
+      />,
+    );
+    const press = (name: string, title: string) =>
+      fireEvent.click(within(screen.getByText(name).closest(".gap-4") as HTMLElement).getByTitle(title));
+    const close = () => fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: t("admin.roles.cancel") }));
+
+    press("superadmin", t("common.edit"));
+    expect(warning()).toBeNull();
+    deny();
+    expect(warning()).toBe(REFUSED);
+    close();
+    press("user", t("common.edit"));
+    deny();
+    expect(warning()).toBeNull();
   });
 });
 

@@ -27,6 +27,8 @@ export interface IRefreshToken extends Document {
    * which were always refreshed into a persistent cookie.
    */
   persistent?: boolean;
+  /** The account's sessionEpoch the session was started at. Absent on tokens from before it existed: 0. */
+  sessionEpoch?: number;
 }
 
 const RefreshTokenSchema = new Schema<IRefreshToken>({
@@ -38,6 +40,7 @@ const RefreshTokenSchema = new Schema<IRefreshToken>({
   familyId: { type: String, index: true },
   successorJti: { type: String },
   persistent: { type: Boolean },
+  sessionEpoch: { type: Number },
 });
 
 RefreshTokenSchema.index({ expiresAt: 1 }, { expireAfterSeconds: 0 });

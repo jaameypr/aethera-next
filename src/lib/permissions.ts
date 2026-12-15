@@ -22,8 +22,8 @@ export function canonicalPermissionName(name: string): string {
  * "project.read"). Null when none does: not granted.
  */
 export function decidingPermission(
-  userPermissions: PermissionEntry[],
-  rolePermissions: PermissionEntry[],
+  userPermissions: readonly PermissionEntry[],
+  rolePermissions: readonly PermissionEntry[],
   permName: string,
 ): PermissionEntry | null {
   // Merge: user-level overrides role-level
@@ -50,24 +50,24 @@ export function decidingPermission(
 }
 
 export function hasPermission(
-  userPermissions: PermissionEntry[],
-  rolePermissions: PermissionEntry[],
+  userPermissions: readonly PermissionEntry[],
+  rolePermissions: readonly PermissionEntry[],
   permName: string,
 ): boolean {
   return decidingPermission(userPermissions, rolePermissions, permName)?.allow === true;
 }
 
 export function hasAnyPermission(
-  userPermissions: PermissionEntry[],
-  rolePermissions: PermissionEntry[],
+  userPermissions: readonly PermissionEntry[],
+  rolePermissions: readonly PermissionEntry[],
   names: string[],
 ): boolean {
   return names.some((n) => hasPermission(userPermissions, rolePermissions, n));
 }
 
 export function hasScopedPermission(
-  userPermissions: PermissionEntry[],
-  rolePermissions: PermissionEntry[],
+  userPermissions: readonly PermissionEntry[],
+  rolePermissions: readonly PermissionEntry[],
   pattern: string,
 ): boolean {
   return hasPermission(userPermissions, rolePermissions, pattern);
@@ -75,8 +75,8 @@ export function hasScopedPermission(
 
 /** Someone's entries as they count: user-level over role-level, each under the name it is checked by. */
 export function mergePermissions(
-  rolePerms: PermissionEntry[],
-  userPerms: PermissionEntry[],
+  rolePerms: readonly PermissionEntry[],
+  userPerms: readonly PermissionEntry[],
 ): PermissionEntry[] {
   // User-level overrides role-level
   const map = levelOf(rolePerms);
@@ -91,7 +91,7 @@ export function mergePermissions(
  * wins, whichever came first (the two were once different permissions, so
  * neither "overrides" the other).
  */
-function levelOf(perms: PermissionEntry[]): Map<string, PermissionEntry> {
+function levelOf(perms: readonly PermissionEntry[]): Map<string, PermissionEntry> {
   // Per name, the last entry of each of its spellings, the latest at the end.
   const names = new Map<string, Map<string, PermissionEntry>>();
   for (const p of perms) {
@@ -127,8 +127,8 @@ export interface AdminAccess {
 }
 
 export function adminAccess(
-  userPermissions: PermissionEntry[],
-  rolePermissions: PermissionEntry[],
+  userPermissions: readonly PermissionEntry[],
+  rolePermissions: readonly PermissionEntry[],
 ): AdminAccess {
   const has = (name: string) => hasPermission(userPermissions, rolePermissions, name);
   const users = has("admin.users");

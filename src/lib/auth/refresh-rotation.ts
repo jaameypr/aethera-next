@@ -57,15 +57,27 @@ function sessionOf(token: Pick<IRefreshToken, "jti" | "familyId">): string {
  * sees that its token was revoked.
  */
 async function revokeSession(sessionId: string): Promise<void> {
-  const ofSession = { $or: [{ familyId: sessionId }, { jti: sessionId }] };
+  await revokeTokens({ $or: [{ familyId: sessionId }, { jti: sessionId }] });
+}
 
+async function revokeTokens(which: Record<string, unknown>): Promise<void> {
   for (let pass = 0; pass < 5; pass++) {
-    await RefreshTokenModel.updateMany(ofSession, {
+    await RefreshTokenModel.updateMany(which, {
       $set: { revoked: true },
       $unset: { rotatedAt: 1 },
     });
-    if (!(await RefreshTokenModel.exists({ ...ofSession, revoked: false }))) return;
+    if (!(await RefreshTokenModel.exists({ ...which, revoked: false }))) return;
   }
+}
+
+/**
+ * Ends every session of an account, as a new password does. What this does
+ * not see (a login or an exchange under way) stores a token of the number the
+ * account had before, which is not exchanged any more either.
+ */
+export async function revokeAccountSessions(userId: unknown): Promise<void> {
+  await connectDB();
+  await revokeTokens({ userId });
 }
 
 function isDuplicateKey(err: unknown): boolean {
@@ -86,6 +98,8 @@ function isDuplicateKey(err: unknown): boolean {
  *     successor, so someone else holds a copy. Which holder is the user
  *     cannot be told: the whole session is ended and both log in again.
  *   - after a logout: refused. A logout ends the whole session.
+ *   - after a new password of the account: refused, like every other token
+ *     from before it.
  */
 export async function rotateRefreshToken(token: string): Promise<RefreshResult> {
   let payload;
@@ -136,10 +150,12 @@ export async function rotateRefreshToken(token: string): Promise<RefreshResult> 
 
   const user = await UserModel.findById(payload.sub);
   if (!user || !user.enabled) return { ok: false, reason: "user_disabled" };
+  const sessionEpoch = presented.sessionEpoch ?? 0;
+  if (sessionEpoch !== (user.sessionEpoch ?? 0)) return REJECTED;
 
   const persistent = presented.persistent ?? true;
   const userId = user._id.toString();
-  const access = await signAccessToken(userId, user.roles);
+  const access = await signAccessToken(userId, user.roles, sessionEpoch);
   const refresh = await signRefreshToken(userId, nextJti);
 
   // Stored once, whichever request gets here first: the one that exchanged
@@ -154,6 +170,7 @@ export async function rotateRefreshToken(token: string): Promise<RefreshResult> 
           expiresAt: refresh.expiresAt,
           revoked: false,
           persistent,
+          sessionEpoch,
         },
       },
       { upsert: true },

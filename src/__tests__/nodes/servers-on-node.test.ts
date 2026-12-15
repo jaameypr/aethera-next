@@ -90,6 +90,8 @@ beforeAll(async () => {
   }
   await listener.listenToNodes();
   await ProjectModel.create({ name: "Proj", key: PROJECT, owner: OWNER, members: [] });
+  const { UserModel } = await import("@/lib/db/models/user");
+  await UserModel.create({ _id: OWNER, username: "owner", email: "owner@test.local", passwordHash: "x" });
 });
 
 afterAll(async () => {

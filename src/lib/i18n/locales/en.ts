@@ -81,7 +81,7 @@ export const en = {
   },
   profile: {
     changePassword: "Change Password",
-    changePasswordDesc: "Enter your current password and choose a new one.",
+    changePasswordDesc: "Enter your current password and choose a new one. You stay signed in here and are signed out everywhere else.",
     currentPassword: "Current Password",
     newPassword: "New Password",
     confirmNewPassword: "Confirm New Password",
@@ -151,6 +151,12 @@ export const en = {
       keylessServersDesc:
         "A move put these servers on their host while another server held their folder key. Until a server has its key, the panel does not keep another server from its folder name. Restart the panel: at its start every server gets the key that fits it.",
       keylessServersHeldBy: "Its key is held by {server}",
+    },
+    ownLoss: {
+      warning:
+        "This takes permissions away from yourself: {names}. You cannot give them back to yourself; only someone who holds them can.",
+      refused:
+        "You are the only one who holds every permission, so this will not be saved: nobody could give them back. Give another account every permission first.",
     },
     users: {
       title: "Users",
@@ -1042,7 +1048,8 @@ export const en = {
       roleUpdated: "Role updated",
       memberRemoved: '"{name}" removed',
       noMembersInvite: "No members yet. Invite someone!",
-      permStart: "Start/Stop",
+      permStart: "Start",
+      permStop: "Stop",
       permConsole: "Console",
       permFiles: "Files",
       permBackups: "Backups",
@@ -2288,12 +2295,24 @@ export const en = {
     GRANT_NOT_HELD: "You can only grant permissions you hold yourself.",
     HOLDS_MORE: "This holds permissions you do not hold yourself.",
     OWN_ACCOUNT: "You cannot enable or disable your own account.",
-    ROLE_IN_USE: "This role is assigned to users, so it cannot be renamed.",
+    ROLE_IN_USE: "This role is assigned to users, so it can be neither renamed nor deleted.",
     UNKNOWN_ROLE: "There is no role of that name.",
     ACCESS_NOT_HELD: "You can only grant server permissions you hold on this server yourself.",
     ACCESS_HOLDS_MORE: "This user holds more on this server than you do.",
     ACCESS_OWNER_ONLY: "Only the project's owner changes the access of the owner and the project's admins.",
+    WRONG_PASSWORD: "The current password is not correct.",
     CHANGED_MEANWHILE: "This was changed in the meantime. Reload and try again.",
+    LAST_SUPERADMIN: "This is the last account that holds every permission. Give them to another account first.",
+    INVALID_PERMISSION:
+      "“{entry}” is not a valid permission. A name has at most 256 characters, with no line breaks or tabs.",
+    INVALID_PERMISSIONS: "These permissions could not be read. Reload and try again.",
+    TOO_MANY_PERMISSIONS: "That is too many permissions at once: at most {limit}. Use a wildcard such as project.* instead.",
+    MEMBERS_DENIED: "Only the project's owner and its admins change its members.",
+    MEMBER_OWNER_ONLY: "Only the project's owner makes, changes and removes its admins.",
+    UNKNOWN_MEMBER_ROLE: "There is no such role in a project.",
+    ALREADY_MEMBER: "This user is already in the project.",
+    NO_SUCH_ACCOUNT: "This account does not exist, or it is disabled.",
+    NOT_A_MEMBER: "This user is no longer in the project. Reload the page.",
   },
   common: {
     cancel: "Cancel",

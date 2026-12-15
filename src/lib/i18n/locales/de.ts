@@ -84,7 +84,7 @@ export const de = {
   profile: {
     changePassword: "Passwort ändern",
     changePasswordDesc:
-      "Gib dein aktuelles Passwort ein und wähle ein neues.",
+      "Gib dein aktuelles Passwort ein und wähle ein neues. Hier bleibst du angemeldet, überall sonst wirst du abgemeldet.",
     currentPassword: "Aktuelles Passwort",
     newPassword: "Neues Passwort",
     confirmNewPassword: "Neues Passwort bestätigen",
@@ -154,6 +154,12 @@ export const de = {
       keylessServersDesc:
         "Eine Verschiebung hat diese Server auf ihren Host gebracht, während ein anderer Server ihren Ordnerschlüssel hielt. Solange ein Server seinen Schlüssel nicht hat, hält das Panel keinen anderen Server von seinem Ordnernamen fern. Starte das Panel neu: Bei seinem Start bekommt jeder Server den Schlüssel, der zu ihm passt.",
       keylessServersHeldBy: "Sein Schlüssel liegt bei {server}",
+    },
+    ownLoss: {
+      warning:
+        "Damit nimmst du dir selbst Berechtigungen weg: {names}. Du kannst sie dir nicht zurückgeben, das kann nur jemand, der sie hat.",
+      refused:
+        "Nur du hast alle Berechtigungen, deshalb wird das nicht gespeichert: Niemand könnte sie zurückgeben. Gib zuerst einem anderen Konto alle Berechtigungen.",
     },
     users: {
       title: "Benutzer",
@@ -1051,7 +1057,8 @@ export const de = {
       roleUpdated: "Rolle aktualisiert",
       memberRemoved: '"{name}" entfernt',
       noMembersInvite: "Noch keine Mitglieder. Lade jemanden ein!",
-      permStart: "Starten/Stoppen",
+      permStart: "Starten",
+      permStop: "Stoppen",
       permConsole: "Konsole",
       permFiles: "Dateien",
       permBackups: "Backups",
@@ -2300,12 +2307,25 @@ export const de = {
     GRANT_NOT_HELD: "Du kannst nur Berechtigungen vergeben, die du selbst hast.",
     HOLDS_MORE: "Hier sind Berechtigungen vergeben, die du selbst nicht hast.",
     OWN_ACCOUNT: "Du kannst dein eigenes Konto nicht aktivieren oder deaktivieren.",
-    ROLE_IN_USE: "Diese Rolle ist Benutzern zugewiesen und kann deshalb nicht umbenannt werden.",
+    ROLE_IN_USE: "Diese Rolle ist Benutzern zugewiesen und kann deshalb weder umbenannt noch gelöscht werden.",
     UNKNOWN_ROLE: "Eine Rolle mit diesem Namen gibt es nicht.",
     ACCESS_NOT_HELD: "Du kannst nur Server-Berechtigungen vergeben, die du auf diesem Server selbst hast.",
     ACCESS_HOLDS_MORE: "Dieser Benutzer hat auf diesem Server mehr Rechte als du.",
     ACCESS_OWNER_ONLY: "Nur der Projektinhaber ändert den Zugriff des Inhabers und der Projekt-Admins.",
+    WRONG_PASSWORD: "Das aktuelle Passwort stimmt nicht.",
     CHANGED_MEANWHILE: "Das wurde inzwischen geändert. Lade neu und versuch es noch einmal.",
+    LAST_SUPERADMIN: "Das ist das letzte Konto mit allen Berechtigungen. Gib sie zuerst einem anderen Konto.",
+    INVALID_PERMISSION:
+      "„{entry}“ ist keine gültige Berechtigung. Ein Name hat höchstens 256 Zeichen, ohne Zeilenumbrüche und Tabulatoren.",
+    INVALID_PERMISSIONS: "Diese Berechtigungen sind nicht lesbar. Lade neu und versuch es noch einmal.",
+    TOO_MANY_PERMISSIONS:
+      "Das sind zu viele Berechtigungen auf einmal: höchstens {limit}. Nimm stattdessen einen Platzhalter wie project.*.",
+    MEMBERS_DENIED: "Nur der Projektinhaber und die Projekt-Admins ändern die Mitglieder.",
+    MEMBER_OWNER_ONLY: "Nur der Projektinhaber ernennt, ändert und entfernt Projekt-Admins.",
+    UNKNOWN_MEMBER_ROLE: "Diese Rolle gibt es in einem Projekt nicht.",
+    ALREADY_MEMBER: "Dieser Benutzer ist schon im Projekt.",
+    NO_SUCH_ACCOUNT: "Dieses Konto gibt es nicht, oder es ist deaktiviert.",
+    NOT_A_MEMBER: "Dieser Benutzer ist nicht mehr im Projekt. Lade die Seite neu.",
   },
   common: {
     cancel: "Abbrechen",

@@ -121,3 +121,45 @@ describe("what stands for every name under a wildcard is no name anyone can ente
     expect(gainsNotHeld(odd, NOTHING, own(allow("*")))).not.toHaveLength(0);
   });
 });
+
+describe("a check of many entries", () => {
+  /** `n` entries, and how often any of their names was read. */
+  function counted(n: number, prefix: string) {
+    const count = { reads: 0 };
+    const entries = Array.from({ length: n }, (_, i) => {
+      const name = `${prefix}.${i}.${i % 3 ? "read" : "*"}`;
+      return {
+        get name() {
+          count.reads++;
+          return name;
+        },
+        allow: i % 5 !== 0,
+      };
+    });
+    return { entries, count };
+  }
+
+  // Merged anew for each name asked about, 1000 entries took half a second in
+  // the panel's one thread, and a few roles of as many entries many times that.
+  it("reads each person's entries a few times in all, not once for each name", () => {
+    const N = 2000;
+    const actor = counted(N, "own");
+    const mine: Held = { userPermissions: [allow("*")], rolePermissions: actor.entries };
+    const target = counted(N, "other");
+    const before: Held = { userPermissions: [], rolePermissions: target.entries };
+    const after: Held = { userPermissions: [allow("more.*")], rolePermissions: [...target.entries, ...actor.entries] };
+
+    holdsMoreThan(before, mine);
+    expect(gainsOf(before, after, mine).length).toBeGreaterThan(N / 2);
+    gainsNotHeld(mine, before, after);
+    expect(actor.count.reads).toBeLessThan(40 * N);
+    expect(target.count.reads).toBeLessThan(40 * N);
+  });
+
+  it("says the same of them as of a few", () => {
+    const many = Array.from({ length: 3000 }, (_, i) => allow(`a.${i}.*`));
+    const actor = own(allow("a.*"), deny("a.7.x"));
+    expect(gainsNotHeld(actor, NOTHING, byRole(...many)).map((g) => g.under ?? g.name)).toEqual(["a.7.x", "a.7.*"]);
+    expect(holdsMoreThan(byRole(...many.filter((e) => e.name !== "a.7.*")), actor)).toBe(false);
+  });
+});
