@@ -1,16 +1,17 @@
 import "server-only";
 
 import { connectDB } from "@/lib/db/connection";
-import { NetworkModel, type ClusterJob } from "@/lib/db/models/network";
+import { NetworkModel, type ClusterJob, type OrphanTask } from "@/lib/db/models/network";
 import { NodeModel } from "@/lib/db/models/node";
 import { HttpError } from "@/lib/api/errors";
 import { cloudnetUninstallCommand } from "@/lib/nodes/setup";
-import { clusterLiveAt, serviceReach, tasksAt, type SeenNode } from "./cluster-cloudnet";
+import { clusterLiveAt, newHomeCommands, orphansOf, serviceReach, tasksAt, type SeenNode } from "./cluster-cloudnet";
 import { applyCluster } from "./cluster-connect";
 import { settled } from "./cluster-job";
 import { stillLetIn } from "./cluster-shut-out";
 import { clusterNodesOf, ClusterProblem, firstNode, isMember, parseEndpoint, type ClusterNode } from "./cluster-nodes";
-import type { ClusterJobView, ClusterNodeView, ClusterView, NodeLink, ServiceReach } from "./cluster-types";
+import type { ClusterJobView, ClusterNodeView, ClusterView, NodeLink, OrphanView, ServiceReach } from "./cluster-types";
+import { rangeOf } from "./cluster-range";
 import { groupsOf } from "./cluster-whole";
 import { logNetworkAction } from "./network-log";
 
@@ -25,8 +26,12 @@ interface Seen {
   reach: ServiceReach[];
   loose: string[];
   leftover: { id: string; tasks: string[] }[];
+  /** null: no node said what tasks there are. */
+  orphans: OrphanTask[] | null;
+  /** CloudNet's name of the node that the tasks were asked of. */
+  home: string | null;
 }
-const NOTHING_SEEN: Seen = { groups: null, said: [], draining: [], reach: [], loose: [], leftover: [] };
+const NOTHING_SEEN: Seen = { groups: null, said: [], draining: [], reach: [], loose: [], leftover: [], orphans: null, home: null };
 
 /** As old as what CloudNet said may be, and how long the page waits for it: longer than it takes to find a node silent (LIVE). */
 const SEEN_FRESH_MS = 10_000;
@@ -56,7 +61,7 @@ async function look(members: ClusterNode[]): Promise<Seen> {
       .filter((n) => n.state === "active")
       .map(async (n) => {
         const seen: SeenNode[] | null = n.online ? await clusterLiveAt(n.id).catch(() => null) : null;
-        return { id: n.id, cloudnetId: n.cluster!.cloudnetId ?? null, seen };
+        return { id: n.id, cloudnetId: n.cluster?.cloudnetId ?? null, seen };
       }),
   );
   const said = told.flatMap((one) => (one.seen ? [one.id] : []));
@@ -66,15 +71,20 @@ async function look(members: ClusterNode[]): Promise<Seen> {
   // What the cluster is made of, as the node says that the others take for its head.
   const [first, ...rest] = groups[0].filter((id) => said.includes(id));
   if (first === undefined) return { ...NOTHING_SEEN, groups, said, draining };
-  const tasksOf = async (id: string) => (told.length > 1 ? await tasksAt(id).catch(() => null) : null);
+  const tasksOf = (id: string) => tasksAt(id).catch(() => null);
   const [reach, tasks, ...others] = await Promise.all([serviceReach(first, addresses).catch(() => []), tasksOf(first), ...rest.map(tasksOf)]);
   const known = new Set(tasks?.map((task) => task.name));
+  // Those of the panel, and any other that one of them hears from.
+  const there = told.flatMap(({ cloudnetId, seen }) => [cloudnetId, ...(seen ?? []).flatMap((one) => (one.self || one.ready ? [one.cloudnetId] : []))]);
   return {
     groups,
     said,
     draining,
     reach,
-    loose: (tasks ?? []).flatMap((task) => (task.loose ? [task.name] : [])),
+    // On a node alone every task is at home.
+    loose: told.length > 1 ? (tasks ?? []).flatMap((task) => (task.loose ? [task.name] : [])) : [],
+    orphans: tasks && orphansOf(tasks, new Set(there.filter((id) => id !== null))),
+    home: told.find((one) => one.id === first)!.seen!.find((one) => one.self)?.cloudnetId ?? null,
     leftover: rest.flatMap((id, i) => {
       const only = tasks ? (others[i] ?? []).flatMap((task) => (known.has(task.name) ? [] : [task.name])) : [];
       return only.length ? [{ id, tasks: only }] : [];
@@ -124,10 +134,12 @@ function splitOf(nodes: ClusterNode[], seen: Seen): ClusterView["split"] {
   return { keep: names(main), restart: names(others.flat()) };
 }
 
-function jobView(job: ClusterJob | null): ClusterJobView | null {
+function jobView(job: ClusterJob | null, seen: Seen): ClusterJobView | null {
   // What is done and left nothing open needs no word, but a removal has the command for the machine.
-  if (!job || (job.state === "done" && job.errorNodes.length === 0 && (job.kind !== "remove" || job.step === "cancelled"))) return null;
+  if (!job || job.dismissed || (job.state === "done" && job.errorNodes.length === 0 && (job.kind !== "remove" || job.step === "cancelled"))) return null;
+  const open = (one: OrphanTask) => seen.orphans === null || seen.orphans.some(({ task }) => task === one.task);
   return {
+    id: job.id,
     kind: job.kind,
     nodeId: job.nodeId?.toString() ?? null,
     nodeName: job.nodeName,
@@ -137,23 +149,32 @@ function jobView(job: ClusterJob | null): ClusterJobView | null {
     startedAt: new Date(job.startedAt).toISOString(),
     error: job.error,
     errorNodes: [...job.errorNodes],
+    orphans: (job.orphans ?? []).filter(open).map(orphanView(seen.home)),
   };
 }
+
+const orphanView =
+  (home: string | null) =>
+  ({ task, gone }: OrphanTask): OrphanView => ({ task, commands: home === null ? null : newHomeCommands(task, home, gone) });
 
 /** The cluster as the network's Nodes tab shows it. `manage`: the reader holds nodes.manage, and gets addresses too. */
 export async function clusterView(networkId: string, options: { manage: boolean }): Promise<ClusterView> {
   await connectDB();
   const [nodes, network, letIn] = await Promise.all([
     clusterNodesOf(networkId),
-    NetworkModel.findById(networkId).select("cluster.job").lean<{ cluster?: { job?: ClusterJob | null } }>(),
+    NetworkModel.findById(networkId).select("cluster.job cluster.range").lean<{ cluster?: { job?: ClusterJob | null; range?: string | null } }>(),
     stillLetIn(networkId),
   ]);
   const job = settled(network?.cluster?.job);
   const members = nodes.filter(isMember);
-  const seen = await seenOf(networkId, members, job);
+  // The last node of a cluster that is on its own again still has the tasks of those that left.
+  const active = nodes.filter((n) => n.state === "active");
+  const alone = active.length === 1 && network?.cluster?.range ? active : [];
+  const seen = await seenOf(networkId, members.length > 0 ? members : alone, job);
   const first = firstNode(nodes);
   const others = (node: ClusterNode) => nodes.some((n) => n.id !== node.id && n.state === "active" && n.cluster?.state !== "leaving");
   const inIt = nodes.filter((n) => n.cluster !== null);
+  const shown = jobView(job, seen);
   return {
     nodes: nodes.map((node): ClusterNodeView => {
       const link = linkOf(node, members, seen);
@@ -178,7 +199,7 @@ export async function clusterView(networkId: string, options: { manage: boolean 
         endpoint: options.manage ? node.endpoint : null,
       };
     }),
-    job: jobView(job),
+    job: shown,
     reach: seen.reach,
     stillIn: nodes
       .filter((n) => n.state === "active" && n.cluster !== null)
@@ -186,6 +207,7 @@ export async function clusterView(networkId: string, options: { manage: boolean 
     split: splitOf(nodes, seen),
     leftover: seen.leftover.flatMap(({ id, tasks }) => nodes.filter((n) => n.id === id).map((n) => ({ node: n.name, tasks }))),
     loose: seen.loose,
+    orphans: (seen.orphans ?? []).filter(({ task }) => !shown?.orphans.some((one) => one.task === task)).map(orphanView(seen.home)),
     clustered: members.length > 1,
     canStandalone: options.manage && inIt.length === 1 && inIt[0].online,
     uninstall: options.manage ? cloudnetUninstallCommand() : null,
@@ -203,11 +225,12 @@ export async function setNodeEndpoint(
   actorId: string,
   input: { host?: unknown; port?: unknown } | null,
 ): Promise<{ told: boolean }> {
-  const endpoint = input === null ? null : parseEndpoint(input.host, input.port);
+  const endpoint = input === null ? null : parseEndpoint(input.host, input.port, await rangeOf(networkId));
   const nodes = await clusterNodesOf(networkId);
   const node = nodes.find((n) => n.id === nodeId);
   if (!node) throw new HttpError(404, "Node not found", "NODE_NOT_FOUND");
-  const twin = endpoint && nodes.find((n) => n.id !== node.id && n.endpoint?.host === endpoint.host && n.endpoint.port === endpoint.port);
+  // One that only called the panel from there is not in the way: checkEndpoints names it.
+  const twin = endpoint && nodes.find((n) => n.id !== node.id && n.endpoint?.set && n.endpoint.host === endpoint.host && n.endpoint.port === endpoint.port);
   if (twin) throw new ClusterProblem("CLUSTER_SAME_ENDPOINT", `Node ${twin.name} has this address and port`, [twin.name, node.name]);
   // Before the change, as with every one in this log.
   await logNetworkAction(networkId, "NETWORK_NODE_ENDPOINT", actorId, {

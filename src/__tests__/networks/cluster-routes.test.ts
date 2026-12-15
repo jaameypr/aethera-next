@@ -11,6 +11,7 @@ const calls = vi.hoisted(() => ({
   removeFromNetwork: vi.fn(async () => {}),
   backToStandalone: vi.fn(async () => {}),
   sayToJob: vi.fn(async () => true),
+  dismissJob: vi.fn(async () => {}),
   setNodeEndpoint: vi.fn(async () => ({ told: true })),
 }));
 vi.mock("@/lib/networks/cluster-connect", () => ({ connectNode: calls.connectNode, applyCluster: calls.applyCluster }));
@@ -22,6 +23,7 @@ vi.mock("@/lib/networks/cluster-remove", () => ({
 vi.mock("@/lib/networks/cluster-job", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/networks/cluster-job")>()),
   sayToJob: calls.sayToJob,
+  dismissJob: calls.dismissJob,
 }));
 vi.mock("@/lib/networks/cluster-view", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/networks/cluster-view")>()),
@@ -43,6 +45,7 @@ beforeAll(async () => {
   const removal = await import("@/app/api/networks/[key]/nodes/[nodeId]/removal/route");
   CHANGES = {
     apply: { handler: cluster.POST, method: "POST", body: { action: "apply" } },
+    dismiss: { handler: cluster.POST, method: "POST", body: { action: "dismiss", job: "j1" } },
     standalone: { handler: cluster.POST, method: "POST", body: { action: "standalone", restart: true } },
     connect: { handler: connect.POST, method: "POST", body: { restart: true }, node: true },
     endpoint: { handler: endpoint.PUT, method: "PUT", body: { host: "198.51.100.1", port: 51821 }, node: true },
@@ -79,6 +82,7 @@ describe("changing a network's cluster", () => {
     for (const [name, route] of Object.entries(CHANGES)) expect((await call(route, f.users.manager)).ok, name).toBe(true);
     expect(calls.applyCluster).toHaveBeenCalledWith(f.id, f.users.manager);
     expect(calls.backToStandalone).toHaveBeenCalledWith(f.id, f.users.manager);
+    expect(calls.dismissJob).toHaveBeenCalledWith(f.id, "j1");
     expect(calls.connectNode).toHaveBeenCalledWith(f.id, node, f.users.manager);
     expect(calls.setNodeEndpoint).toHaveBeenCalledWith(f.id, node, f.users.manager, { host: "198.51.100.1", port: 51821 });
     expect(calls.removeFromNetwork).toHaveBeenCalledWith(f.id, node, f.users.manager, { wait: true });
@@ -111,7 +115,7 @@ describe("changing a network's cluster", () => {
     for (const body of [{}, { action: "start" }, { action: "start", wait: "no" }, { action: "drain" }, [], "x"]) {
       expect((await call(CHANGES.remove, f.users.manager, node, body)).status, JSON.stringify(body)).toBe(400);
     }
-    for (const body of [{}, { action: "remove" }, [1]]) expect((await call(CHANGES.apply, f.users.manager, node, body)).status).toBe(400);
+    for (const body of [{}, { action: "remove" }, [1], { action: "dismiss" }, { action: "dismiss", job: { $ne: "" } }]) expect((await call(CHANGES.apply, f.users.manager, node, body)).status).toBe(400);
     expect(called()).toBe(0);
     await call(CHANGES.endpoint, f.users.manager, node, { host: null });
     expect(calls.setNodeEndpoint).toHaveBeenCalledWith(f.id, node, f.users.manager, null);

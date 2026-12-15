@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { useLocale } from "@/context/locale-context";
-import { CLUSTER_STEPS, type ClusterJobView, type ClusterView, type ServiceReach } from "@/lib/networks/cluster-types";
+import { CLUSTER_STEPS, type ClusterJobView, type ClusterView, type OrphanView, type ServiceReach } from "@/lib/networks/cluster-types";
 import { cn, copyToClipboard } from "@/lib/utils";
 import { clusterRequest } from "./cluster-request";
 import { networkErrorText } from "./error-text";
@@ -53,14 +53,18 @@ export function NetworkClusterStatus({
 
   return (
     <div className="space-y-3">
-      {job && hidden !== job.startedAt && (
+      {job && hidden !== job.id && (
         <JobCard
           job={job}
           canManage={canManage}
           busy={busy}
           uninstall={view.uninstall}
           onSay={(action) => void send(`nodes/${job.nodeId}/removal`, { action })}
-          onHide={() => setHidden(job.startedAt)}
+          onHide={() => {
+            setHidden(job.id);
+            // For everyone, where the reader may say so; else only here.
+            if (canManage) void send("cluster", { action: "dismiss", job: job.id });
+          }}
         />
       )}
 
@@ -128,6 +132,12 @@ export function NetworkClusterStatus({
         </Notice>
       )}
 
+      {view.orphans.length > 0 && (
+        <Notice tone="warning">
+          <Orphans tasks={view.orphans} />
+        </Notice>
+      )}
+
       {!running && next && (
         <Notice tone="info">
           <p>{t("networkCluster.intro.waiting", { node: next.name })}</p>
@@ -150,6 +160,24 @@ export function NetworkClusterStatus({
           <p>{t("networkCluster.intro.reconnect")}</p>
         </div>
       )}
+    </div>
+  );
+}
+
+/** Tasks whose files this gives a command for: what it is for the others is plain by then. */
+const COMMANDS_FOR = 3;
+
+/** Tasks that start nowhere since their node left, and how each gets a new one. */
+function Orphans({ tasks }: { tasks: OrphanView[] }) {
+  const { t } = useLocale();
+  const named = tasks.filter((one) => one.commands !== null).slice(0, COMMANDS_FOR);
+  return (
+    <div className="space-y-2">
+      <p className="break-words">{t("networkCluster.orphans.hint", { tasks: tasks.map((one) => one.task).join(", ") })}</p>
+      {named.length > 0 && <p>{t("networkCluster.orphans.commands")}</p>}
+      {named.flatMap((one) => one.commands!).map((command) => (
+        <CopyCommand key={command} command={command} />
+      ))}
     </div>
   );
 }
@@ -289,6 +317,7 @@ function JobCard({
               : t("networkCluster.apply.hint", { nodes: job.errorNodes.join(", ") })}
           </p>
         )}
+        {job.state === "done" && job.orphans.length > 0 && <Orphans tasks={job.orphans} />}
         {job.state === "done" && job.kind === "remove" && uninstall && (
           <div className="space-y-2">
             <p className="text-muted-foreground">{t("networkCluster.removed.uninstall")}</p>
