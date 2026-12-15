@@ -1,4 +1,4 @@
-import { lstat, readFile } from "node:fs/promises";
+import { lstat, readFile, writeFile } from "node:fs/promises";
 import { isIPv6 } from "node:net";
 import os from "node:os";
 import { PORT_MIN } from "../../protocol/cloudnet";
@@ -53,6 +53,8 @@ export interface WireguardSystem {
   /** `address` is this node's, with the range's prefix. */
   setAddress(address: string): Promise<void>;
   linkUp(): Promise<void>;
+  /** Has the kernel give a connection that gets no answer up after some two minutes (CONNECTION_TRIES). */
+  giveUpSooner(): Promise<void>;
   /** Sends nothing for `range` anywhere else while the interface is gone; off takes that away again. */
   fallbackRoute(range: string, on: boolean): Promise<void>;
   allow(rule: PeerRule): Promise<void>;
@@ -97,6 +99,17 @@ function portList(ports: string): string {
   if (count > RULE_PORTS_MAX) throw new Error("More ports than one rule takes");
   return ports;
 }
+
+/**
+ * How often the kernel sends again what gets no answer before it gives the
+ * connection up: 15 by default, which takes it a quarter of an hour. As long
+ * as that, every CloudNet connected to a machine that was lost stands still
+ * and starts no services. 8 is the least RFC 1122 wants, 100 s; a line that
+ * is back by then goes on as if nothing had been. It holds for the whole
+ * machine, until its next start unless the cluster sets it again.
+ */
+const CONNECTION_TRIES = 8;
+const CONNECTION_TRIES_FILE = "/proc/sys/net/ipv4/tcp_retries2";
 
 /** Of every table: what a VPN or a provider's script routes by a rule of its own is in none that /proc shows. */
 const ROUTES_OF_ALL = ["-json", "-4", "route", "show", "table", "all"];
@@ -172,11 +185,13 @@ export interface Machine {
   interfaces(): NodeJS.Dict<os.NetworkInterfaceInfo[]>;
   routes(): Promise<string>;
   read(file: string): Promise<string>;
+  write(file: string, text: string): Promise<void>;
 }
 const THIS_MACHINE: Machine = {
   interfaces: () => os.networkInterfaces(),
   routes: () => run(IP, ROUTES_OF_ALL, { maxBytes: ROUTES_MAX_BYTES }),
   read: (file) => readFile(file, "utf-8"),
+  write: (file, text) => writeFile(file, text),
 };
 
 /**
@@ -237,6 +252,10 @@ export function realWireguardSystem(machine: Machine = THIS_MACHINE): WireguardS
     },
     async linkUp() {
       await run(IP, ["link", "set", "dev", WIREGUARD_INTERFACE, "mtu", MTU, "up"]);
+    },
+    async giveUpSooner() {
+      const tries = Number(await machine.read(CONNECTION_TRIES_FILE));
+      if (tries > CONNECTION_TRIES) await machine.write(CONNECTION_TRIES_FILE, String(CONNECTION_TRIES));
     },
     async fallbackRoute(range, on) {
       const network = networkOf(range.split("/")[0], 24);

@@ -426,6 +426,8 @@ export class ClusterKeeper {
     }
     await system.setAddress(spec.address);
     await system.linkUp();
+    // Without it all works, only a machine that is lost holds the others up for longer.
+    await system.giveUpSooner().catch((err) => console.error(`[aethera-helper] A lost node will be noticed late: ${said(err)}`));
     await clear();
   }
 
