@@ -136,6 +136,13 @@ export async function canAccessServer(
   );
 }
 
+/** canAccessServer, of the server as it is by now: for a stream, which asks again while it is open. */
+export async function canStillAccessServer(serverId: string, userId: string): Promise<boolean> {
+  await connectDB();
+  const server = await ServerModel.findById(serverId).lean<IServer>();
+  return !!server && (await canAccessServer(server, userId));
+}
+
 /**
  * What canAccessServer lets `userId` open, as lists, for a page that links to
  * servers it does not read one by one: the keys of the projects they own or

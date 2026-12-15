@@ -23,10 +23,10 @@ export const GET = withAuth(async (req: NextRequest, { session, params }) => {
 
   // Someone who may not see the job does not learn that it exists.
   await connectDB();
-  const visible = mongoose.isValidObjectId(jobId)
-    ? await AsyncJobModel.findById(jobId).select("type payload").lean()
-    : null;
-  if (!visible || !(await canSeeJob(visible, session.userId))) {
+  const seen = async () =>
+    mongoose.isValidObjectId(jobId) &&
+    canSeeJob(await AsyncJobModel.findById(jobId).select("type payload").lean(), session.userId);
+  if (!(await seen())) {
     return Response.json({ error: "Job not found" }, { status: 404 });
   }
 
@@ -64,5 +64,5 @@ export const GET = withAuth(async (req: NextRequest, { session, params }) => {
       }
     };
     await look();
-  });
+  }, { allowed: seen });
 });

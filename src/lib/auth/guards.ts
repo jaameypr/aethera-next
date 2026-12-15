@@ -6,7 +6,7 @@ import { hasPermission } from "../permissions";
 import { heldPermissions } from "../services/permission-check";
 import { unauthorized, forbidden, HttpError, errorResponse } from "../api/errors";
 import { canonicalParams } from "../api/object-id";
-import { channelOf } from "../api/sse";
+import { streamOf } from "../api/sse";
 import { maintenanceResponse } from "../services/maintenance";
 import type { NextRequest } from "next/server";
 
@@ -108,7 +108,8 @@ type Handler<P> = (
 /**
  * A route for who has a session and passes `admit` (which throws the refusal
  * otherwise). Who may not do it is told so first; who may is told to wait
- * while the panel is in maintenance.
+ * while the panel is in maintenance. A stream stays open only for as long as
+ * its request would be let in again.
  */
 function guarded<P extends RouteParams>(
   admit: (session: TokenSession) => Promise<void>,
@@ -139,8 +140,18 @@ function guarded<P extends RouteParams>(
       // The ids among them in their one text: what the panel keeps by an id's text is not got around by another.
       const params = canonicalParams(await segmentData.params);
       const response = await handler(req, { session, params });
-      const channel = channelOf(response);
-      if (channel) endWithAccount(session.userId, session.epoch, channel);
+      const stream = streamOf(response);
+      if (stream) {
+        endWithAccount(session.userId, stream.channel, async () => {
+          try {
+            await admit(session);
+          } catch (error) {
+            if (error instanceof HttpError) return false;
+            throw error;
+          }
+          return stream.allowed ? stream.allowed() : true;
+        });
+      }
       return response;
     } catch (error) {
       // An HttpError is an answer (401 unknown user, 403 missing permission…).

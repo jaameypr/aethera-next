@@ -51,13 +51,25 @@ export interface SseOptions {
    * runner's orders) needs room for its largest one.
    */
   backlogBytes?: number;
+  /**
+   * Whether the stream's user still has what its route let them in for (the
+   * access to a server), read anew. The guards ask it again for as long as
+   * the stream is open, and end it on a no. They ask for the account, and for
+   * the permission of withPermission, by themselves.
+   */
+  allowed?: () => Promise<boolean>;
 }
 
-const channels = new WeakMap<Response, SseChannel>();
+interface OpenStream {
+  channel: SseChannel;
+  allowed?: () => Promise<boolean>;
+}
 
-/** The channel of a stream sseResponse made; null for any other response. The guards end it with its account. */
-export function channelOf(response: Response): SseChannel | null {
-  return channels.get(response) ?? null;
+const streams = new WeakMap<Response, OpenStream>();
+
+/** The stream sseResponse made of it; null for any other response. For the guards, which end it with its right. */
+export function streamOf(response: Response): OpenStream | null {
+  return streams.get(response) ?? null;
 }
 
 export function sseResponse(
@@ -200,6 +212,6 @@ export function sseResponse(
   );
 
   const response = new Response(stream, { headers: SSE_HEADERS });
-  channels.set(response, channel);
+  streams.set(response, { channel, allowed: options.allowed });
   return response;
 }

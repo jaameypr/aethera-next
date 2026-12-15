@@ -34,7 +34,7 @@ declare global {
 
 const streams = () => (globalThis.aetheraAccountStreams ??= new Map());
 
-/** How often an open stream asks for its account itself: for a change the panel did not make. */
+/** How often an open stream asks itself whether it may stay open: for what does not end it at once. */
 const ASK_AGAIN_MS = 30_000;
 
 /** The account was disabled or deleted: ends its open streams. The user service says so after such a write. */
@@ -43,19 +43,22 @@ export function accountClosed(userId: unknown): void {
   for (const end of [...((id && streams().get(id)) || [])]) end();
 }
 
-/** Ends `channel`, opened by a session of this number, once the account is closed or has another. */
+/**
+ * Ends `channel` once the account is closed, or once `allowed` says no: what
+ * let the stream's request in, asked again for as long as it is open.
+ */
 export function endWithAccount(
   userId: string,
-  epoch: number,
   channel: Pick<SseChannel, "close" | "onClose">,
+  allowed: () => Promise<boolean>,
 ): void {
   const end = () => channel.close();
   const ask = () =>
-    accountIsOpen(userId, epoch).then(
-      (open) => {
-        if (!open) end();
+    allowed().then(
+      (still) => {
+        if (!still) end();
       },
-      // The database is away: that says nothing of the account.
+      // The database is away: that says nothing of the right.
       () => {},
     );
 
@@ -69,6 +72,6 @@ export function endWithAccount(
     if (ofAccount.size === 0 && streams().get(userId) === ofAccount) streams().delete(userId);
   });
 
-  // It may have been closed since the request was let in, before anyone here listened.
+  // It may have been taken away since the request was let in, before anyone here listened.
   void ask();
 }

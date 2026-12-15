@@ -267,4 +267,13 @@ describe("every part of the panel", () => {
   it("streams through sseResponse, which the guards end with the account", () => {
     expect(naming(/text\/event-stream/)).toEqual(["lib/api/sse.ts"]);
   });
+
+  it("says what a stream was opened with, for the guards to ask it again", () => {
+    // withPermission asks for its permission itself; withAuth knows of the account only.
+    const told = [...naming(/\ballowed: /), ...naming(/\bwithPermission\(/)];
+    const streaming = naming(/\bsseResponse\(/).filter((file) => file.startsWith("app/"));
+    expect(streaming.length).toBeGreaterThan(3);
+    // A runner has no account: its stream ends with its own session.
+    expect(streaming.filter((file) => !told.includes(file))).toEqual(["app/api/runner/channel/route.ts"]);
+  });
 });
