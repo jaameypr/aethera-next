@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
+import { landing } from "../helpers/landing";
 
 // Who may change a server's access list (the server's Access tab, the
 // per-server switches of the project's members). It takes server.settings on
@@ -343,6 +344,28 @@ describe("a change goes through only to what was checked", () => {
       restore();
     }
     expect(await permissionsOf(TARGET)).toBeUndefined();
+  });
+});
+
+// Whose access it is to change depends on the project (its admins' is the
+// owner's), and the write asks only the server: so a change of the project's
+// members waits for it.
+describe("someone the owner makes an admin between the check and the write", () => {
+  it.each([
+    ["is not lowered", MANAGER, () => update(ADMIN, MANAGER, ["server.console"])],
+    ["keeps their access", MANAGER, () => remove(ADMIN, MANAGER)],
+    ["is not given less", VIEWER, () => grant(ADMIN, VIEWER, ["server.console"])],
+  ])("%s by another admin", async (_what, target, call) => {
+    const { updateMemberRole } = await import("@/lib/services/project.service");
+    const { hold, landed } = landing(`members:${KEY}`, () => updateMemberRole(KEY, target, "admin"));
+    const restore = meanwhile(hold);
+    try {
+      await call();
+      await landed();
+    } finally {
+      restore();
+    }
+    expect([...(await permissionsOf(target))!].sort()).toEqual([...ALL].sort());
   });
 });
 

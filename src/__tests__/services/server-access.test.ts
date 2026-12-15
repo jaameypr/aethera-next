@@ -4,6 +4,7 @@ import mongoose from "mongoose";
 import os from "node:os";
 import path from "node:path";
 import { mkdtemp, rm } from "node:fs/promises";
+import { landing } from "../helpers/landing";
 
 // createServer asks the host whether its port is free. That is Docker, and
 // without Docker a real listen on the port: nothing a test of access may
@@ -194,6 +195,109 @@ describe("createServer member backfill", () => {
     expect(managerEntry!.permissions).toContain("server.start");
     expect(managerEntry!.permissions).toContain("server.stop");
     expect(managerEntry!.permissions).toContain("server.console");
+  });
+});
+
+// The record is there for a while before the members get their access: a
+// change of them meanwhile is made on the new server too, or waits.
+describe("the members of a project that changes while a server is made in it", () => {
+  const BUSY_KEY = "perm-busy";
+  const NEW_ID = new mongoose.Types.ObjectId().toString();
+  const ALL = ["server.start", "server.stop", "server.console", "server.files", "server.backups", "server.settings"];
+  let projects: typeof import("@/lib/services/project.service");
+
+  beforeAll(async () => {
+    projects = await import("@/lib/services/project.service");
+  });
+
+  beforeEach(async () => {
+    vi.restoreAllMocks();
+    await ProjectModel.deleteMany({ key: BUSY_KEY });
+    await ProjectModel.create({
+      name: "Busy",
+      key: BUSY_KEY,
+      owner: OWNER_ID,
+      members: [{ userId: MANAGER_ID, role: "admin" }],
+    });
+  });
+
+  let made = 0;
+  async function create() {
+    const { createServer: svcCreate } = await import("@/lib/services/server.service");
+    const server = await svcCreate(
+      BUSY_KEY,
+      {
+        name: "Busy",
+        identifier: `busy-${++made}`,
+        runtime: "minecraft",
+        image: "itzg/minecraft-server",
+        tag: "stable",
+        port: 25580 + made,
+        memory: 1024,
+      },
+      OWNER_ID,
+    );
+    return async (userId: string) =>
+      ((await ServerModel.findById(server._id).lean())!.access ?? [])
+        .filter((a) => String(a.userId) === userId)
+        .map((a) => [...a.permissions].sort());
+  }
+
+  /** Holds the write that gives the members their access. */
+  function heldAtTheGift(hold: () => Promise<void>) {
+    for (const method of ["findByIdAndUpdate", "updateOne"] as const) {
+      const target = ServerModel as unknown as Record<string, (...args: unknown[]) => unknown>;
+      const original = target[method].bind(ServerModel);
+      vi.spyOn(target, method).mockImplementation((...args: unknown[]) => {
+        const gives = !!(args[1] as { $push?: { access?: { $each?: unknown } } })?.$push?.access?.$each;
+        const query = original(...args) as { exec: (...a: unknown[]) => Promise<unknown> };
+        if (!gives) return query;
+        const exec = query.exec.bind(query);
+        query.exec = async (...a: unknown[]) => {
+          await hold();
+          return exec(...a);
+        };
+        return query;
+      });
+    }
+  }
+
+  it.each([
+    ["removed", () => projects.removeMember(BUSY_KEY, MANAGER_ID), []],
+    ["made a viewer", () => projects.updateMemberRole(BUSY_KEY, MANAGER_ID, "viewer"), []],
+    [
+      "made a manager",
+      () => projects.updateMemberRole(BUSY_KEY, MANAGER_ID, "manager"),
+      [ALL.filter((p) => p !== "server.settings").sort()],
+    ],
+  ])("keeps no old rights on it for one who is %s meanwhile", async (_what, change, after) => {
+    const { hold, landed } = landing(`members:${BUSY_KEY}`, change);
+    heldAtTheGift(hold);
+    const entriesOf = await create();
+    await landed();
+    expect(await entriesOf(MANAGER_ID)).toEqual(after);
+  });
+
+  it("gives one who is added meanwhile one entry, which a later change finds", async () => {
+    const { UserModel } = await import("@/lib/db/models/user");
+    const { hold, landed } = landing(`members:${BUSY_KEY}`, () => projects.addMember(BUSY_KEY, NEW_ID, "admin"));
+    // The creator's own grants: after the record is made, before the members are read.
+    const original = UserModel.findById.bind(UserModel) as (...args: unknown[]) => { exec: () => Promise<unknown> };
+    vi.spyOn(UserModel, "findById").mockImplementation(((...args: unknown[]) => {
+      const query = original(...args);
+      const exec = query.exec.bind(query);
+      query.exec = async () => {
+        await hold();
+        return exec();
+      };
+      return query;
+    }) as never);
+    const entriesOf = await create();
+    await landed();
+    expect(await entriesOf(NEW_ID)).toEqual([[...ALL].sort()]);
+
+    await projects.updateMemberRole(BUSY_KEY, NEW_ID, "manager");
+    expect((await entriesOf(NEW_ID)).flat()).not.toContain("server.settings");
   });
 });
 
