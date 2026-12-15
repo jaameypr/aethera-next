@@ -152,6 +152,12 @@ export const en = {
         "A move put these servers on their host while another server held their folder key. Until a server has its key, the panel does not keep another server from its folder name. Restart the panel: at its start every server gets the key that fits it.",
       keylessServersHeldBy: "Its key is held by {server}",
     },
+    ownLoss: {
+      warning:
+        "This takes permissions away from yourself: {names}. You cannot give them back to yourself; only someone who holds them can.",
+      refused:
+        "You are the only one who holds every permission, so this will not be saved: nobody could give them back. Give another account every permission first.",
+    },
     users: {
       title: "Users",
       subtitle: "Manage user accounts",

@@ -155,6 +155,12 @@ export const de = {
         "Eine Verschiebung hat diese Server auf ihren Host gebracht, während ein anderer Server ihren Ordnerschlüssel hielt. Solange ein Server seinen Schlüssel nicht hat, hält das Panel keinen anderen Server von seinem Ordnernamen fern. Starte das Panel neu: Bei seinem Start bekommt jeder Server den Schlüssel, der zu ihm passt.",
       keylessServersHeldBy: "Sein Schlüssel liegt bei {server}",
     },
+    ownLoss: {
+      warning:
+        "Damit nimmst du dir selbst Berechtigungen weg: {names}. Du kannst sie dir nicht zurückgeben, das kann nur jemand, der sie hat.",
+      refused:
+        "Nur du hast alle Berechtigungen, deshalb wird das nicht gespeichert: Niemand könnte sie zurückgeben. Gib zuerst einem anderen Konto alle Berechtigungen.",
+    },
     users: {
       title: "Benutzer",
       subtitle: "Benutzerkonten verwalten",

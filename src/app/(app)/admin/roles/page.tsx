@@ -9,5 +9,11 @@ export default async function AdminRolesPage() {
 
   const [roles, offer] = await Promise.all([listAllRoles(), adminOffer(session.userId)]);
 
-  return <AdminRolesPanel initialRoles={JSON.parse(JSON.stringify(roles))} changeable={offer.roles} />;
+  return (
+    <AdminRolesPanel
+      initialRoles={JSON.parse(JSON.stringify(roles))}
+      changeable={offer.roles}
+      own={JSON.parse(JSON.stringify({ ...offer.self, onlySuperadmin: offer.onlySuperadmin }))}
+    />
+  );
 }

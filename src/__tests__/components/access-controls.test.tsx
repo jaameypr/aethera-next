@@ -332,6 +332,86 @@ describe("the admin users page", () => {
   });
 });
 
+describe("taking something from oneself on the admin pages", () => {
+  const all = { name: "*", allow: true };
+  const superRole = { ...role("r1", "superadmin"), permissions: [all] };
+  const userRole = { ...role("r2", "user"), permissions: [{ name: "project.read", allow: true }] };
+  const REFUSED = t("admin.ownLoss.refused");
+  const lost = (...names: string[]) => t("admin.ownLoss.warning", { names: names.join(", ") });
+  const warning = () => within(screen.getByRole("dialog")).queryByRole("alert")?.textContent ?? null;
+
+  /** The users page of who is `me`, with the dialog of `whose` account open. */
+  function editing(whose: string, onlySuperadmin: boolean) {
+    const mine = { ...account("me", "me", ["superadmin", "user"]), permissions: [{ name: "project.create", allow: true }] };
+    render(
+      <AdminUsersPanel
+        initialUsers={[mine, account("s2", "other", ["superadmin"])]}
+        roles={[superRole, userRole]}
+        imports={{ limit: 0, canEditLimit: false, totals: {} }}
+        offer={{ selfId: "me", users: ["me", "s2"], givableRoles: ["superadmin", "user"], onlySuperadmin }}
+      />,
+    );
+    fireEvent.click(within(screen.getByText(whose).closest(".gap-4") as HTMLElement).getByTitle(t("common.edit")));
+  }
+  const toggleRole = (name: string) =>
+    fireEvent.click(
+      within(screen.getByRole("dialog")).getByText(name).parentElement!.querySelector("[role=checkbox]") as HTMLElement,
+    );
+  /** Turns the first entry into a denial. */
+  const deny = () => fireEvent.click(within(screen.getByRole("dialog")).getAllByRole("switch")[0]);
+
+  it("says nothing while nothing is taken", () => {
+    editing("me", true);
+    expect(warning()).toBeNull();
+    toggleRole("user");
+    expect(warning()).toBeNull();
+  });
+
+  it("says that the only one who holds everything cannot deny themselves something", () => {
+    editing("me", true);
+    deny();
+    expect(warning()).toBe(REFUSED);
+    deny();
+    expect(warning()).toBeNull();
+  });
+
+  it("says, before it is saved, that it cannot be undone by oneself", () => {
+    editing("me", false);
+    deny();
+    expect(warning()).toBe(lost("project.create"));
+    deny();
+    toggleRole("superadmin");
+    expect(warning()).toContain("*");
+  });
+
+  it("says nothing about somebody else's account", () => {
+    editing("other", false);
+    toggleRole("superadmin");
+    expect(warning()).toBeNull();
+  });
+
+  it("says it of a role one holds, and not of another", () => {
+    render(
+      <AdminRolesPanel
+        initialRoles={[superRole, userRole]}
+        own={{ roles: ["superadmin"], permissions: [], onlySuperadmin: true }}
+      />,
+    );
+    const press = (name: string, title: string) =>
+      fireEvent.click(within(screen.getByText(name).closest(".gap-4") as HTMLElement).getByTitle(title));
+    const close = () => fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: t("admin.roles.cancel") }));
+
+    press("superadmin", t("common.edit"));
+    expect(warning()).toBeNull();
+    deny();
+    expect(warning()).toBe(REFUSED);
+    close();
+    press("user", t("common.edit"));
+    deny();
+    expect(warning()).toBeNull();
+  });
+});
+
 describe("the admin roles page", () => {
   it("offers to change only the roles the user may change", () => {
     render(<AdminRolesPanel initialRoles={[role("r1", "superadmin"), role("r2", "user")]} changeable={["r2"]} />);

@@ -10,6 +10,7 @@ import {
   generateTempPassword,
 } from "@/lib/auth/password";
 import { accountClosed } from "@/lib/auth/account";
+import { changingAccounts } from "./access-turns";
 import { sendPasswordResetMail } from "./smtp-module.service";
 import { mayAddPeople } from "./project-access";
 import type { PermissionEntry } from "@/lib/api/types";
@@ -48,49 +49,47 @@ export async function getByUsernameOrEmail(
     .lean<PublicUser>();
 }
 
-export async function createUser(data: {
-  username: string;
-  email?: string;
-  password?: string;
-  enabled?: boolean;
-  roles?: string[];
-  permissions?: PermissionEntry[];
-}): Promise<{ user: PublicUser; tempPassword?: string; emailSent?: boolean }> {
+/**
+ * Creates an account. `check` refuses who may not; it takes its turn together
+ * with the write (see access-turns), while the hashing and the mail, which
+ * take long, are outside it.
+ */
+export async function createUser(
+  data: {
+    username: string;
+    email?: string;
+    password?: string;
+    enabled?: boolean;
+    roles?: string[];
+    permissions?: PermissionEntry[];
+  },
+  check?: () => Promise<unknown>,
+): Promise<{ user: PublicUser; tempPassword?: string; emailSent?: boolean }> {
   await connectDB();
 
-  let passwordHash: string;
-  let tempPassword: string | undefined;
-  let emailSent = false;
+  // Given directly (no-mail flow), or a temporary one (invitation flow).
+  const tempPassword = data.password ? undefined : generateTempPassword();
+  const passwordHash = await hashPassword(data.password || tempPassword!);
 
-  if (data.password) {
-    // Direct password provided (setup wizard / no-mail flow)
-    passwordHash = await hashPassword(data.password);
-  } else {
-    // Generate temp password (invitation flow)
-    tempPassword = generateTempPassword();
-    passwordHash = await hashPassword(tempPassword);
-
-    // Try to send invitation email via SMTP module
-    if (data.email) {
-      const { sendPasswordResetMail: sendWelcome } = await import("./smtp-module.service");
-      // Reuse password-reset endpoint — same data shape (to, username, tempPassword)
-      const result = await sendWelcome({
-        to: data.email,
-        username: data.username,
-        tempPassword,
-      });
-      emailSent = result.sent;
-    }
-  }
-
-  const user = await UserModel.create({
-    username: data.username.toLowerCase(),
-    email: (data.email || `${data.username}@localhost`).toLowerCase(),
-    passwordHash,
-    enabled: data.enabled ?? true,
-    roles: data.roles || [],
-    permissions: data.permissions || [],
+  const user = await changingAccounts(async () => {
+    await check?.();
+    return UserModel.create({
+      username: data.username.toLowerCase(),
+      email: (data.email || `${data.username}@localhost`).toLowerCase(),
+      passwordHash,
+      enabled: data.enabled ?? true,
+      roles: data.roles || [],
+      permissions: data.permissions || [],
+    });
   });
+
+  // Once the account is there: no mail names one that was refused.
+  let emailSent = false;
+  if (tempPassword && data.email) {
+    // Reuse password-reset endpoint — same data shape (to, username, tempPassword)
+    const result = await sendPasswordResetMail({ to: data.email, username: data.username, tempPassword });
+    emailSent = result.sent;
+  }
 
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { passwordHash: _hash, ...userObj } = user.toObject() as IUser;
@@ -150,21 +149,31 @@ export async function deleteUser(id: string, expected?: RecordVersion): Promise<
   else accountClosed(id);
 }
 
+/**
+ * Gives the account a new password, and mails it if it can. `check` refuses
+ * who may not, and gives the version it read; it takes its turn together with
+ * the write (see access-turns), while the hashing and the mail, which take
+ * long, are outside it.
+ */
 export async function resetPassword(
   id: string,
-  expected?: RecordVersion,
+  check?: () => Promise<RecordVersion | undefined>,
 ): Promise<{ tempPassword: string; emailSent: boolean }> {
   await connectDB();
-  const user = await UserModel.findById(id).select("email username").lean();
-  if (!user) throw new Error("User not found");
-
   const tempPassword = generateTempPassword();
   const passwordHash = await hashPassword(tempPassword);
-  const result = await UserModel.updateOne(stillAs(id, expected), { $set: { passwordHash }, ...COUNTED });
-  if (result.matchedCount === 0) {
-    await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
-    throw new Error("User not found");
-  }
+
+  const user = await changingAccounts(async () => {
+    const expected = await check?.();
+    const changed = await UserModel.findOneAndUpdate(stillAs(id, expected), { $set: { passwordHash }, ...COUNTED })
+      .select("email username")
+      .lean<Pick<IUser, "email" | "username">>();
+    if (!changed) {
+      await assertNotChanged(expected, () => UserModel.exists({ _id: id }));
+      throw new Error("User not found");
+    }
+    return changed;
+  });
 
   let emailSent = false;
   if (user.email) {
@@ -191,7 +200,8 @@ export async function changePassword(
   if (!valid) throw new Error("Current password is incorrect");
 
   user.passwordHash = await hashPassword(data.newPassword);
-  await user.save();
+  // In turn: a new password changes the record an admin's change may just have checked.
+  await changingAccounts(() => user.save());
 }
 
 /** The longest text the user search looks for (no username is longer). */

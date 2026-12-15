@@ -1004,6 +1004,27 @@ describe("what is taken from someone stays taken, whatever they send meanwhile",
     );
     expect(statuses).toEqual(Array(CHANGES).fill(200));
   });
+
+  // Nor is a change by who holds less than everything: their write goes
+  // through only to what they checked, and nothing comes in between.
+  it("an administrator changes someone who changes themselves all the while, every time", async () => {
+    const statuses = await answered(
+      () => patch(USER_MANAGER, "users", USER_MANAGER, { email: "user-manager@again.local" }),
+      () => patch(ADMINISTRATOR, "users", USER_MANAGER, { email: "user-manager@decided.local" }),
+    );
+    expect(statuses).toEqual(Array(CHANGES).fill(200));
+  });
+
+  it("an administrator changes a role its holder changes all the while, every time", async () => {
+    const readers = await RoleModel.create({ name: "readers", permissions: [allow("project.read")] });
+    const id = readers._id.toString();
+    await UserModel.updateOne({ _id: ROLE_MANAGER }, { $set: { roles: ["readers"] } });
+    const statuses = await answered(
+      (n) => patch(ROLE_MANAGER, "roles", id, { description: `again ${n}` }),
+      () => patch(ADMINISTRATOR, "roles", id, { description: "decided" }),
+    );
+    expect(statuses).toEqual(Array(CHANGES).fill(200));
+  });
 });
 
 describe("who holds everything decides whatever was changed meanwhile, but not on what makes them so", () => {

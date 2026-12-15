@@ -25,15 +25,17 @@ export const POST = withPermission("admin.users", async (req: NextRequest, { ses
       );
     }
 
-    await assertMayChangeUser(session.userId, null, { roles, permissions, enabled });
-    const result = await createUser({
-      username,
-      email,
-      password,
-      enabled,
-      roles,
-      permissions,
-    });
+    const result = await createUser(
+      {
+        username,
+        email,
+        password,
+        enabled,
+        roles,
+        permissions,
+      },
+      () => assertMayChangeUser(session.userId, null, { roles, permissions, enabled }),
+    );
 
     return Response.json({
       user: result.user,

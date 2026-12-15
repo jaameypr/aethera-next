@@ -23,12 +23,19 @@ import type { PermissionEntry } from "@/lib/api/types";
 //   not hold is not theirs to change, disable, delete or reset the password
 //   of. Their own account is, short of enabling or disabling it.
 // - only roles that exist are given; a role users hold keeps its name.
+// - someone always holds everything: the last enabled account that does is
+//   not deleted or disabled, and nothing is taken from it, not by its own
+//   holder and not through a role. Nobody could give it back.
 //
-// Each check gives the version of the record it read: the write goes through
-// only while the record is still that one. What the caller may do, and the
-// record they change where it is their own (their account, a role they hold),
-// come from one read of it: read twice, a caller demoted in between would be
-// checked as who they were, and write over the demotion.
+// A check and its write are made in one turn (see access-turns), so no other
+// change comes between them, and nobody keeps someone else's change of them
+// from going through by sending their own all the time.
+//
+// Each check also gives the version of the record it read: the write goes
+// through only while the record is still that one. What the caller may do, and
+// the record they change where it is their own (their account, a role they
+// hold), come from one read of it: read twice, a caller demoted in between
+// would be checked as who they were, and write over the demotion.
 //
 // Who holds everything may do the change whatever the record became: no
 // version, or the one it is about could refuse it by changing something all
@@ -43,6 +50,8 @@ const HOLDS_MORE = "This holds permissions you do not hold yourself";
 
 const notHeld = () => new AccessRefusalError(403, NOT_HELD, "GRANT_NOT_HELD");
 const holdsMore = () => new AccessRefusalError(403, HOLDS_MORE, "HOLDS_MORE");
+const lastSuperadmin = () =>
+  new AccessRefusalError(409, "This is the last account that holds every permission", "LAST_SUPERADMIN");
 
 /** Roles by name, with their entries, in the order they count in (see rolesInOrder). */
 type Roles = ReadonlyMap<string, PermissionEntry[]>;
@@ -83,6 +92,23 @@ async function readActor(actorId: string, roles: Roles): Promise<Actor> {
   const account = id ? await readUser(id) : null;
   if (!id || !account || account.enabled === false) throw forbidden();
   return { id, account, held: heldBy(account, roles) };
+}
+
+const superadmin = (user: UserRecord, roles: Roles) => user.enabled !== false && holdsEverything(heldBy(user, roles));
+
+/** Every enabled account, the caller's first, as it was read. */
+async function enabledAccounts(actor: Actor): Promise<UserRecord[]> {
+  const others = await UserModel.find({ _id: { $ne: actor.id }, enabled: { $ne: false } })
+    .select("roles permissions enabled")
+    .lean<UserRecord[]>();
+  return [actor.account, ...others];
+}
+
+/** Refuses that `target` is no longer (`stays` false) an enabled account holding everything, where no other is one. */
+async function assertNotLastSuperadmin(actor: Actor, target: UserRecord, roles: Roles, stays: boolean): Promise<void> {
+  if (stays || !superadmin(target, roles)) return;
+  const accounts = await enabledAccounts(actor);
+  if (!accounts.some((u) => String(u._id) !== String(target._id) && superadmin(u, roles))) throw lastSuperadmin();
 }
 
 /** What the write to `record` is conditioned on; `own`: the caller's account, or a role they hold. */
@@ -197,8 +223,11 @@ export async function assertMayChangeUser(
   const before = target ? heldBy(target, roles) : NOTHING;
   const after = heldWith(afterPermissions, afterRoles, roles);
   if (gainsNotHeld(actor.held, before, after).length > 0) throw notHeld();
+  if (!target) return ABSENT;
 
-  return target ? checked(actor, target, self) : ABSENT;
+  const enabledAfter = patch.enabled ?? target.enabled !== false;
+  await assertNotLastSuperadmin(actor, target, roles, enabledAfter && holdsEverything(after));
+  return checked(actor, target, self);
 }
 
 /**
@@ -226,6 +255,7 @@ export async function assertMayManageUser(
   } else if (holdsMoreThan(heldBy(target, roles), actor.held)) {
     throw holdsMore();
   }
+  await assertNotLastSuperadmin(actor, target, roles, what === "reset");
   return checked(actor, target, self);
 }
 
@@ -294,20 +324,28 @@ export async function assertMayChangeRole(
     if (gainsNotHeld(actor.held, before, heldBy(holder, after)).length > 0) throw notHeld();
   }
 
+  // Whoever holds everything by this role, or no longer does by what it denies.
+  const accounts = await enabledAccounts(actor);
+  if (!accounts.some((u) => superadmin(u, after)) && accounts.some((u) => superadmin(u, roles))) throw lastSuperadmin();
+
   return current ? checked(actor, current, (actor.account.roles ?? []).includes(current.name)) : ABSENT;
 }
 
 /**
  * What the admin pages offer `actorId`, by the rules above: the users they
  * may change (themselves included), the roles they may give (every one the
- * caller holds in full) and the roles they may change. The server checks each
- * change again; this only keeps the pages from offering what it refuses.
+ * caller holds in full) and the roles they may change; and what they hold
+ * themselves, with whether they alone hold everything, for the pages to warn
+ * of a change to it. The server checks each change again; this only keeps the
+ * pages from offering what it refuses.
  */
 export async function adminOffer(actorId: string): Promise<{
   selfId: string;
   users: string[];
   givableRoles: string[];
   roles: string[];
+  self: { roles: string[]; permissions: PermissionEntry[] };
+  onlySuperadmin: boolean;
 }> {
   await connectDB();
   const records = await rolesInOrder();
@@ -331,5 +369,8 @@ export async function adminOffer(actorId: string): Promise<{
           users.every((u) => changeable.has(u) || !(u.roles ?? []).includes(r.name)),
       )
       .map((r) => String(r._id)),
+    self: { roles: actor.account.roles ?? [], permissions: actor.account.permissions ?? [] },
+    onlySuperadmin:
+      superadmin(actor.account, roles) && !users.some((u) => String(u._id) !== actor.id && superadmin(u, roles)),
   };
 }
