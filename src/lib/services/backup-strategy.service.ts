@@ -2,7 +2,7 @@ import "server-only";
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import path from "node:path";
-import mongoose from "mongoose";
+import mongoose, { type HydratedDocument } from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { InstalledModuleModel } from "@/lib/db/models/installed-module";
 import { BackupModel, type IBackup, type BackupComponent } from "@/lib/db/models/backup";
@@ -25,12 +25,12 @@ import {
 import { logAction } from "@/lib/services/project.service";
 import { dispatchBackupJob } from "@/lib/workers/backup-runner";
 import { claimRestore, releaseRestore } from "@/lib/services/server-restore";
-import { badRequest, conflict, unauthorized } from "@/lib/api/errors";
+import { HttpError, badRequest, conflict, unauthorized } from "@/lib/api/errors";
 import { assertHostReachable } from "@/lib/nodes/server-guards";
 import {
-  assertArchiveUnchanged,
   assertRestorable,
   checkedArchive,
+  checkedPieces,
   checksumOf,
   holdRestoreCopy,
   needsCopy,
@@ -38,6 +38,7 @@ import {
   restoreSource,
 } from "@/lib/services/backup-copy";
 import { isInsideDir } from "@/lib/utils/backup-paths";
+import { SHARE_RUNNING, SHARE_RUNNING_CODE } from "@/lib/utils/backup-share";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
 import { issueMinecraftSaveOff, issueMinecraftSaveOn } from "@/lib/services/minecraft-saves";
 import { assertNotMoving } from "@/lib/services/server-move-gate";
@@ -488,25 +489,47 @@ export async function shareBackup(
   if (backup.status !== "completed") throw new Error("Backup is not completed");
   if (backup.shareUrl && !force) throw new Error("Backup already shared");
 
+  // One share of a backup at a time: each reads its whole archive, and one
+  // sent again while another runs would only read it once more.
+  const key = String(backup._id);
+  if (sharingNow().has(key)) throw new HttpError(409, SHARE_RUNNING, SHARE_RUNNING_CODE);
+  sharingNow().add(key);
+  try {
+    return await shareNow(backup, userId);
+  } finally {
+    sharingNow().delete(key);
+  }
+}
+
+declare global {
+  var aetheraSharingBackups: Set<string> | undefined;
+}
+
+/** The ids of the backups being shared now. */
+const sharingNow = () => (globalThis.aetheraSharingBackups ??= new Set<string>());
+
+async function shareNow(backup: HydratedDocument<IBackup>, userId: string | undefined): Promise<IBackup> {
   const ready = await isPaperviewReady();
   if (!ready) throw new Error("Paperview is not available");
 
-  // The archive is read from the first place the panel can reach: on this
-  // machine piece by piece, from a node as one stream, in order. Checked
-  // whole on its host first: an archive that is not the one that was made is
-  // not shared, and nothing of it is uploaded.
+  // The archive is read once, from the first place the panel can reach, and
+  // checked as it is read, as a download is: on this machine piece by piece,
+  // from a node as one stream, which takes one of the user's transfer slots
+  // there before the node reads a byte, for as long as it sends. The piece
+  // that ends an archive that is not the one that was made is never sent,
+  // and Paperview is not asked to make a share of what was. (The pieces it
+  // has by then stay in its folder of unfinished uploads: it takes no
+  // removal of one.)
   const place = readablePlace(backup);
-  await assertArchiveUnchanged(place, backup.sha256);
   const host = hostFor(place);
   let size: number | null;
   let read: (offset: number, length: number) => Promise<Uint8Array>;
   let done = async () => {};
   if (isLocalHost(place)) {
     size = await host.backups.size(place.location);
-    read = (offset, length) => host.backups.read(place.location, offset, length);
+    read = checkedPieces((offset, length) => host.backups.read(place.location, offset, length), size ?? 0, backup.sha256);
   } else {
     const opened = await host.backups.open(place.location, userId !== undefined ? { userId } : undefined);
-    // Checked as it comes: a node's archive that is not the one that was made is not shared.
     const reader = readInOrder(checkedArchive(opened.stream, backup.sha256));
     size = opened.size;
     read = reader.read;

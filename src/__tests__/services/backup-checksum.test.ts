@@ -10,6 +10,7 @@ import { createGzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import tar from "tar-stream";
 import { ARCHIVE_CHANGED } from "@/lib/utils/backup-checksum";
+import { SHARE_RUNNING } from "@/lib/utils/backup-share";
 
 // Every backup archive gets a SHA-256 when it is made (or imported), on this
 // machine with the real worker and host code. A restore checks the archive
@@ -138,6 +139,21 @@ async function madeBackup(serverId: string) {
 }
 
 /** Reads a stream to its end: what came, and how it ended. */
+/**
+ * Paperview's upload as it reads an archive (in order, piece by piece) and
+ * asks for a share only once every piece came: what it was given, and
+ * whether it asked. Pieces of 16 bytes, so a small archive has many.
+ */
+function uploadAsPaperview() {
+  const seen = { pieces: [] as Uint8Array[], shareAsked: false };
+  const upload = async (opts: { size: number; read: (offset: number, length: number) => Promise<Uint8Array> }) => {
+    for (let at = 0; at < opts.size; at += 16) seen.pieces.push(await opts.read(at, Math.min(16, opts.size - at)));
+    seen.shareAsked = true;
+    return { shareUrl: "https://share.example/y", shareId: "y" };
+  };
+  return { seen, upload };
+}
+
 async function drain(stream: ReadableStream<Uint8Array>): Promise<{ bytes: Buffer; error: unknown }> {
   const parts: Uint8Array[] = [];
   const reader = stream.getReader();
@@ -325,14 +341,58 @@ describe("a backup whose archive changed after it was made", () => {
     expect(downloadOutcome(ZERO, ticket)).toEqual({ state: "unknown" });
   });
 
-  it("is not shared: nothing of it is uploaded", async () => {
+  it("is not shared: read once as it is uploaded, its last piece never goes, and no share is asked for", async () => {
+    // Not hashed whole first: a share sent again and again would read the
+    // archive again and again, before any limit.
     const { backup } = await changed();
     const paperview = await import("@/lib/services/paperview.service");
+    const { getLocalHost } = await import("@/lib/hosts");
+    const hashed = vi.spyOn(getLocalHost().transfer, "checksumArchive");
     vi.mocked(paperview.isPaperviewReady).mockResolvedValueOnce(true);
+    const { seen, upload } = uploadAsPaperview();
+    vi.mocked(paperview.uploadBackupToShare).mockImplementationOnce(upload as never);
 
-    await expect(strategy.shareBackup(String(backup._id), false, ACTOR)).rejects.toThrow(ARCHIVE_CHANGED);
+    await expect(strategy.shareBackup(String(backup._id), false, ACTOR)).rejects.toMatchObject({
+      message: ARCHIVE_CHANGED,
+      statusCode: 409,
+    });
 
-    expect(paperview.uploadBackupToShare).not.toHaveBeenCalled();
+    const size = (await readFile(backup.path)).byteLength;
+    expect(seen.pieces.length).toBeGreaterThan(1);
+    expect(seen.pieces.reduce((sum, piece) => sum + piece.byteLength, 0)).toBeLessThan(size);
+    expect(seen.shareAsked).toBe(false);
+    expect(hashed).not.toHaveBeenCalled();
+    expect((await BackupModel.findById(backup._id).lean())?.shareUrl).toBeUndefined();
+    hashed.mockRestore();
+  });
+
+  it("is not shared when it changes while it is uploaded either", async () => {
+    // A check before the upload, and an upload of what is there after it,
+    // would share the new file as the one that was made.
+    const server = await seedServer({ "world/level.dat": "made" });
+    const backup = await madeBackup(server.id);
+    const paperview = await import("@/lib/services/paperview.service");
+    vi.mocked(paperview.isPaperviewReady).mockResolvedValueOnce(true);
+    let shareAsked = false;
+    vi.mocked(paperview.uploadBackupToShare).mockImplementationOnce((async (opts: {
+      size: number;
+      read: (offset: number, length: number) => Promise<Uint8Array>;
+    }) => {
+      for (let at = 0; at < opts.size; at += 16) {
+        await opts.read(at, Math.min(16, opts.size - at));
+        if (at === 0) {
+          // After its first piece, the rest of the file becomes another's, of the same size.
+          const now = await readFile(backup.path);
+          now.fill(0x41, 16);
+          await writeFile(backup.path, now);
+        }
+      }
+      shareAsked = true;
+      return { shareUrl: "https://share.example/z", shareId: "z" };
+    }) as never);
+
+    await expect(strategy.shareBackup(String(backup._id), false, ACTOR)).rejects.toMatchObject({ message: ARCHIVE_CHANGED });
+    expect(shareAsked).toBe(false);
     expect((await BackupModel.findById(backup._id).lean())?.shareUrl).toBeUndefined();
   });
 
@@ -363,6 +423,57 @@ describe("a backup that is as it was made", () => {
     const { bytes, error } = await drain(opened.stream);
     expect(error).toBeNull();
     expect(sha(bytes)).toBe(backup.sha256);
+  });
+
+  it("is shared once at a time: a share sent again while one runs is refused, not read again", async () => {
+    const server = await seedServer({ "world/level.dat": "made" });
+    const backup = await madeBackup(server.id);
+    const paperview = await import("@/lib/services/paperview.service");
+    vi.mocked(paperview.uploadBackupToShare).mockClear();
+    vi.mocked(paperview.isPaperviewReady).mockResolvedValue(true);
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let entered = false;
+    vi.mocked(paperview.uploadBackupToShare).mockImplementationOnce((async () => {
+      entered = true;
+      await gate;
+      return { shareUrl: "https://share.example/first", shareId: "first" };
+    }) as never);
+
+    const first = strategy.shareBackup(String(backup._id), false, ACTOR);
+    try {
+      await vi.waitFor(() => expect(entered).toBe(true));
+      await expect(strategy.shareBackup(String(backup._id), true, ACTOR)).rejects.toMatchObject({
+        message: SHARE_RUNNING,
+        statusCode: 409,
+        code: "SHARE_RUNNING",
+      });
+      expect(paperview.uploadBackupToShare).toHaveBeenCalledTimes(1);
+
+      release();
+      expect((await first).shareUrl).toBe("https://share.example/first");
+      vi.mocked(paperview.uploadBackupToShare).mockResolvedValueOnce({ shareUrl: "https://share.example/again", shareId: "again" } as never);
+      expect((await strategy.shareBackup(String(backup._id), true, ACTOR)).shareUrl).toBe("https://share.example/again");
+    } finally {
+      // Nothing of this test is left for the next one.
+      release();
+      await first.catch(() => {});
+      vi.mocked(paperview.isPaperviewReady).mockReset();
+      vi.mocked(paperview.uploadBackupToShare).mockReset();
+    }
+  });
+
+  it("is shared with the bytes of its archive, read once, as it is uploaded", async () => {
+    const server = await seedServer({ "world/level.dat": "made" });
+    const backup = await madeBackup(server.id);
+    const paperview = await import("@/lib/services/paperview.service");
+    vi.mocked(paperview.isPaperviewReady).mockResolvedValueOnce(true);
+    const { seen, upload } = uploadAsPaperview();
+    vi.mocked(paperview.uploadBackupToShare).mockImplementationOnce(upload as never);
+
+    expect((await strategy.shareBackup(String(backup._id), false, ACTOR)).shareUrl).toBe("https://share.example/y");
+    expect(seen.shareAsked).toBe(true);
+    expect(sha(Buffer.concat(seen.pieces))).toBe(backup.sha256);
   });
 
   it("may be downloaded and shared", async () => {
