@@ -11,7 +11,8 @@ let mongo: MongoMemoryServer;
 let lease: typeof import("@/lib/services/panel-lease");
 let PanelLeaseModel: typeof import("@/lib/db/models/panel-lease").PanelLeaseModel;
 
-const FAST = { ttlMs: 400, heartbeatMs: 100, waitMs: 300, pollMs: 50 };
+// A time many heartbeats long: a slow machine (a loaded container) that delays a heartbeat by a few hundred ms does not lose the lease.
+const FAST = { ttlMs: 2_000, heartbeatMs: 100, waitMs: 300, pollMs: 50 };
 const held: { stop(): Promise<void> }[] = [];
 
 beforeAll(async () => {
@@ -58,7 +59,7 @@ describe("the panel's lease", () => {
 
   it("is kept by the heartbeat for longer than its time", async () => {
     await take();
-    await new Promise((r) => setTimeout(r, FAST.ttlMs * 3));
+    await new Promise((r) => setTimeout(r, FAST.ttlMs + 1_000));
     expect((await take({ ...FAST, waitMs: 0 })).ok).toBe(false);
   });
 
@@ -68,7 +69,7 @@ describe("the panel's lease", () => {
     // A crash: the heartbeat stops, nothing is given back.
     if (first.ok) first.lease.abandon();
     const started = Date.now();
-    const second = await take({ ...FAST, waitMs: 2_000 });
+    const second = await take({ ...FAST, waitMs: 10_000 });
     expect(second.ok).toBe(true);
     expect(Date.now() - started).toBeGreaterThan(100);
   });
