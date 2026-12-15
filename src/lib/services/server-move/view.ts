@@ -134,7 +134,13 @@ export async function viewOf(moveId: mongoose.Types.ObjectId | string, userId: s
     canMarkAgain:
       waitsForMark(move) && !givingUpNow && !move.driver?.startsWith("given-up-") && to.online && managesNodes,
     givenUp: move.givenUp
-      ? { host: await hostView(move.givenUp.host), folder: move.givenUp.folder ?? null, archives: move.givenUp.archives }
+      ? {
+          host: await hostView(move.givenUp.host),
+          folder: move.givenUp.folder ?? null,
+          // The archives' names are the server's backups': who may not see those sees how many.
+          archives: move.givenUp.archives.length && (await seesBackups()) ? move.givenUp.archives : [],
+          archiveCount: move.givenUp.archives.length,
+        }
       : null,
     canGiveUpWait,
     giveUpWaitHosts: waitHosts.map((id) => (id === move.from ? from : to)),
