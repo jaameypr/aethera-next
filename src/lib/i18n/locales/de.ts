@@ -3438,6 +3438,9 @@ export const de = {
         "Jemand hat {path} gespeichert, nachdem du sie geöffnet hast. Deine Fassung wurde deshalb nicht gespeichert. Lade die andere Fassung und verliere deine Änderungen, oder überschreibe sie mit deiner.",
       changedLoad: "Andere Fassung laden",
       changedOverwrite: "Mit meiner überschreiben",
+      leaveTitle: "Änderungen verwerfen?",
+      leaveText: "{path} hat Änderungen, die nicht gespeichert sind. Öffnest du eine andere Datei, gehen sie verloren.",
+      leaveButton: "Verwerfen",
     },
   },
   networkFirstSteps: {

@@ -3409,6 +3409,9 @@ export const en = {
         "Someone else saved {path} after you opened it, so yours was not saved. Load their version and lose your changes, or overwrite it with yours.",
       changedLoad: "Load their version",
       changedOverwrite: "Overwrite with mine",
+      leaveTitle: "Discard your changes?",
+      leaveText: "{path} has changes that are not saved. Opening another file discards them.",
+      leaveButton: "Discard",
     },
   },
   networkFirstSteps: {

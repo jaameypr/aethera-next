@@ -73,6 +73,15 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+describe("a folder that could not be read", () => {
+  it("is not called empty", async () => {
+    render(<FileManager source={source({ list: async () => Promise.reject(new Error("The node is offline.")), can: { upload: true } })} />);
+    expect(await screen.findByText("Could not load files")).toBeTruthy();
+    expect(screen.queryByText("No files")).toBeNull();
+    expect(screen.queryByText("Drop here")).toBeNull();
+  });
+});
+
 describe("what is offered", () => {
   it("is only what the source can do", async () => {
     const { unmount } = render(<FileManager source={source()} />);
@@ -165,6 +174,33 @@ describe("the editor", () => {
     read.mockResolvedValueOnce({ content: "theirs", version: "v9" });
     await click(screen.findByRole("button", { name: "Load their version" }));
     await waitFor(() => expect(editor().value).toBe("theirs"));
+  });
+
+  it("asks before another file is opened over changes that are not saved", async () => {
+    const read = vi.fn(async (path: string) => ({ content: path, version: "v1" }));
+    const list = vi.fn(async () => [entry("server.properties"), entry("ops.json")]);
+    render(<FileManager source={source({ read, list })} />);
+    await open();
+    fireEvent.change(editor(), { target: { value: "motd=new" } });
+    // The open one again: nothing is read over the changes.
+    await click(screen.findByRole("button", { name: "server.properties" }));
+    expect(read).toHaveBeenCalledTimes(1);
+
+    await open("ops.json");
+    expect(screen.getByText(/server\.properties has changes that are not saved/)).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Cancel" })));
+    expect(editor().value).toBe("motd=new");
+
+    await open("ops.json");
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "Discard" })));
+    await waitFor(() => expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "ops.json" }).value).toBe("ops.json"));
+
+    // Saved changes are none any more.
+    fireEvent.change(screen.getByRole("textbox", { name: "ops.json" }), { target: { value: "[]" } });
+    await act(async () => fireEvent.click(save()));
+    await open();
+    expect(screen.queryByText(/not saved/)).toBeNull();
+    await waitFor(() => expect(editor().value).toBe("server.properties"));
   });
 
   it.each([
