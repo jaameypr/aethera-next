@@ -159,6 +159,7 @@ CN_STATE=/var/lib/aethera-runner
 CN_HELPER_STATE=/var/lib/aethera/cloudnet-helper
 CN_DIR=/opt/cloudnet
 CN_CONSOLE=/run/cloudnet/console
+CN_HELPER_SOCKET=/run/aethera-cloudnet-helper.sock
 APT_KEYRINGS=/etc/apt/keyrings
 APT_SOURCES=/etc/apt/sources.list.d
 OS_RELEASE=/etc/os-release
@@ -878,7 +879,7 @@ AETHERA_UNIT
 Description=Aethera CloudNet helper socket
 
 [Socket]
-ListenStream=/run/aethera-cloudnet-helper.sock
+ListenStream=$CN_HELPER_SOCKET
 SocketUser=root
 SocketGroup=aethera-runner
 SocketMode=0660
@@ -1083,6 +1084,7 @@ cn_undo() {
   systemctl disable --now aethera-cloudnet-files.socket >/dev/null 2>&1
   systemctl stop 'aethera-cloudnet-helper@*.service' 'aethera-cloudnet-files@*.service' >/dev/null 2>&1
   rm -f "$UNIT_DIR/aethera-cloudnet-files.socket" "$UNIT_DIR/aethera-cloudnet-files@.service"
+  rm -f "$CN_HELPER_SOCKET" "$CN_FILES_SOCKET"
   # Nothing is in it: the install found no such folder (cn_check), and this node took no order yet.
   rm -rf "$CN_BACKUPS"
   rm -f "$UNIT_DIR/aethera-runner.service" "$UNIT_DIR/cloudnet.service" \\

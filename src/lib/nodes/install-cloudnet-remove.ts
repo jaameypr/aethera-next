@@ -320,6 +320,8 @@ cn_remove() {
     rm -f "$UNIT_DIR/$cn_unit_name" "$UNIT_DIR/multi-user.target.wants/$cn_unit_name" "$UNIT_DIR/sockets.target.wants/$cn_unit_name"
     rm -rf "$UNIT_DIR/$cn_unit_name.d"
   done
+  # systemd leaves a socket it stopped listening on.
+  rm -f "$CN_HELPER_SOCKET" "$CN_FILES_SOCKET"
   systemctl daemon-reload >/dev/null 2>&1
   systemctl reset-failed $CN_UNITS >/dev/null 2>&1
 
