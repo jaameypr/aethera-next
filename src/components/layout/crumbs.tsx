@@ -100,7 +100,9 @@ export function crumbTrail({
       out.push({ label: t("networks.list.new") });
     } else if (a) {
       out.push({ label: labels[a] ?? a, href: `/networks/${a}` });
-      if (b) out.push({ label: t(`networks.tabs.${b}`) });
+      if (b) out.push({ label: t(`networks.tabs.${b}`), href: `/networks/${a}/${b}` });
+      // A service, by the name its page gives the segment (it may be escaped in the address).
+      if (b === "services" && c) out.push({ label: labels[c] ?? c });
     }
   } else if (root === "verzeichnis") {
     out.push({ label: t("nav.verzeichnis"), href: "/verzeichnis" });

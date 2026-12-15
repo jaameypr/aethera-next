@@ -258,6 +258,46 @@ describe("a relayed call", () => {
     expect(await refusal(relay().call(GET_NODE))).toBe("TOO_LARGE");
   });
 
+  it("takes what the panel is not given out of the answers of #58, however deep it is", async () => {
+    const secret = "s3cret";
+    const process = { environmentVariables: { DB_PASSWORD: secret }, jvmOptions: [`-Dp=${secret}`], processParameters: [secret], environment: "VELOCITY" };
+    const said: Record<string, unknown> = {
+      "/api/v3/service": { services: [{ configuration: { port: 1, processConfig: process, includes: [{ url: secret }], deployments: [secret] }, processSnapshot: { pid: 7, threads: [secret] } }] },
+      "/api/v3/task": { tasks: [{ name: "Lobby", processConfiguration: process, includes: [secret], deployments: [secret] }] },
+      "/api/v3/cluster": { nodes: [{ local: true, nodeInfoSnapshot: { drain: false, processSnapshot: { threads: [secret] } } }] },
+      "/api/v3/player/online": {
+        onlinePlayers: [{ name: "Steve", networkPlayerProxyInfo: { uniqueId: "u", address: { host: secret }, listener: secret, xBoxId: secret }, lastNetworkPlayerProxyInfo: { address: secret }, onlineProperties: { x: secret } }],
+      },
+    };
+    answer = (req, res) => json(res, 200, said[req.url]);
+    const got: Record<string, unknown> = {};
+    for (const path of Object.keys(said)) {
+      const { body } = await relay().call({ method: "GET", path, query: {} });
+      expect(body, path).not.toContain(secret);
+      got[path] = JSON.parse(body);
+    }
+    expect(got).toEqual({
+      "/api/v3/service": { services: [{ configuration: { port: 1, processConfig: { environment: "VELOCITY" } }, processSnapshot: { pid: 7 } }] },
+      "/api/v3/task": { tasks: [{ name: "Lobby", processConfiguration: { environment: "VELOCITY" } }] },
+      "/api/v3/cluster": { nodes: [{ local: true, nodeInfoSnapshot: { drain: false, processSnapshot: {} } }] },
+      "/api/v3/player/online": { onlinePlayers: [{ name: "Steve", networkPlayerProxyInfo: { uniqueId: "u" } }] },
+    });
+  });
+
+  it("measures such an answer without what it takes out, and gives none it cannot look through", async () => {
+    const services: RestCall = { method: "GET", path: "/api/v3/service", query: {} };
+    const threads = Array.from({ length: 3 }, () => "t".repeat(RELAY_BODY_MAX / 2));
+    answer = (_req, res) => json(res, 200, { services: [{ processSnapshot: { threads } }] });
+    expect((await relay().call(services)).body).toBe('{"services":[{"processSnapshot":{}}]}');
+    answer = (_req, res) => json(res, 200, { services: [{ name: "x".repeat(RELAY_BODY_MAX) }] });
+    expect(await refusal(relay().call(services))).toBe("TOO_LARGE");
+    answer = (_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end('environmentVariables: "s3cret"');
+    };
+    expect((await relay().call(services)).body).toBe("");
+  });
+
   it("gives TOO_LARGE for a body of 1 MiB or more, and sends nothing of it", async () => {
     const r = relay({ allowed: WITH_BODIES });
     expect(await refusal(r.call({ method: "POST", path: "/api/v3/node", query: {}, body: "x".repeat(RELAY_BODY_MAX) }))).toBe(

@@ -48,6 +48,12 @@ const EXPECTED: Record<string, Record<string, Row>> = {
   "[key]/console/stream/route.ts": {
     GET: { permission: "network.node-console" },
   },
+  "[key]/services/route.ts": {
+    GET: { permission: "network.view" },
+  },
+  "[key]/services/[name]/route.ts": {
+    GET: { permission: "network.view" },
+  },
 };
 
 /** The one route without a network in its path: a user's own networks, and a new one. Its handlers, as written. */
@@ -71,6 +77,9 @@ const IMPORTERS: Record<string, string[]> = {
   "src/app/(app)/networks/[key]/members/page.tsx": ["page-guard"],
   "src/app/(app)/networks/[key]/nodes/page.tsx": ["page-guard"],
   "src/app/(app)/networks/[key]/page.tsx": ["page-guard", "tabs"],
+  "src/app/(app)/networks/[key]/services/[name]/layout.tsx": ["page-guard", "service-names"],
+  "src/app/(app)/networks/[key]/services/[name]/page.tsx": ["page-guard", "service-names", "service-tabs"],
+  "src/app/(app)/networks/[key]/services/page.tsx": ["page-guard"],
   "src/app/(app)/networks/[key]/settings/page.tsx": ["network-access", "page-guard"],
   "src/app/(app)/networks/page.tsx": ["network-access", "network-nodes"],
   // Names and texts only, in the browser.
@@ -80,6 +89,10 @@ const IMPORTERS: Record<string, string[]> = {
   "src/components/networks/network-members-panel.tsx": ["permissions"],
   "src/components/networks/network-tabs.tsx": ["tabs"],
   "src/components/networks/network-wizard.tsx": ["keys"],
+  "src/components/networks/services/service-actions.tsx": ["service-changes", "service-names", "service-types"],
+  "src/components/networks/services/service-frame.tsx": ["permissions", "service-names", "service-tabs", "service-types"],
+  "src/components/networks/services/service-parts.tsx": ["service-types", "state-types"],
+  "src/components/networks/services/services-panel.tsx": ["service-names", "service-types"],
   // The role names of the record.
   "src/lib/db/models/network.ts": ["keys", "permissions"],
   // A CloudNet node joins a network by its id; its token's maker must have an open account and still have access.
