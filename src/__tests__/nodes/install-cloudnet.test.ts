@@ -100,6 +100,7 @@ const FAKE_FILES: Record<string, Buffer> = Object.fromEntries(
 /** The units, as Task 16 has them, with S4's SuccessExitStatus and PR A's helper lines. */
 const cloudnetUnit = (java: string) => `[Unit]
 Description=CloudNet node (Aethera)
+StartLimitIntervalSec=0
 After=network-online.target aethera-wireguard.service
 Wants=network-online.target aethera-wireguard.service
 
@@ -115,7 +116,7 @@ Environment=CLOUDNET_CONFIG_IPALIASES=public;0.0.0.0 CLOUDNET_CONFIG_PROCESSTERM
 ExecStartPre=/usr/bin/mkfifo -m 0600 /run/cloudnet/console
 ExecStartPre=/bin/sh -c '[ ! -e /var/lib/aethera/cloudnet-helper/cluster/cluster.json ] || exec /usr/local/bin/aethera-runner cloudnet-config'
 ExecStart=/bin/sh -c 'exec 3<>/run/cloudnet/console; exec "$0" -Xms128M -Xmx128M -XX:+UseZGC -XX:+PerfDisableSharedMem -XX:+ExitOnOutOfMemoryError -jar launcher.jar <&3 3<&-' ${java}
-Restart=on-failure
+Restart=always
 RestartSec=10
 SuccessExitStatus=143
 TimeoutStopSec=900
@@ -1460,7 +1461,7 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       writeFileSync(sys(RUNNER), FAKE_RUNNER, { mode: 0o755 });
       const res = run(UPDATE);
       expect(res.status, res.out).toBe(0);
-      expect(res.out).toContain("the node has now what the files and backups of static services need");
+      expect(res.out).toContain("and the node has now the units it lacked");
       expect(plain(`${UNIT}/aethera-cloudnet-files@.service`)).toBe(FILES_SERVICE);
       expect(plain(`${UNIT}/aethera-runner.service`)).toContain("ReadWritePaths=/var/lib/aethera-runner -/var/lib/aethera/cloudnet-backups\n");
       expect(res.calls).toContain("systemctl enable --now aethera-cloudnet-files.socket");
@@ -1473,6 +1474,36 @@ describe.skipIf(!shell)("install.sh --role cloudnet", () => {
       const again = run(UPDATE);
       expect(again.out).toContain("nothing to update");
       expect(again.calls).not.toMatch(CHANGES);
+    });
+
+    it("gives a node from before it the CloudNet unit that is started again whatever ended it, and stops nothing for it", () => {
+      const now = cloudnetUnit("/usr/lib/jvm/java/bin/java");
+      const then = now.replace("StartLimitIntervalSec=0\n", "").replace("Restart=always", "Restart=on-failure");
+      expect(then).not.toBe(now);
+      const unit = sys(`${UNIT}/cloudnet.service`);
+      writeFileSync(unit, then);
+      const res = run(UPDATE);
+      expect(res.status, res.out).toBe(0);
+      expect(readFileSync(unit, "utf-8")).toBe(now);
+      expect(mode(unit)).toBe(0o644);
+      expect(res.calls).not.toMatch(/systemctl (stop|start|restart).* cloudnet\.service/);
+
+      // The same where the runner, and what files and backups need, are this panel's already.
+      writeFileSync(unit, then);
+      const again = run(UPDATE);
+      expect(again.status, again.out).toBe(0);
+      expect(readFileSync(unit, "utf-8")).toBe(now);
+      expect(again.calls).toContain("systemctl daemon-reload");
+      expect(again.calls).not.toMatch(/systemctl (stop|start|restart).* cloudnet\.service/);
+      expect(run(UPDATE).out).toContain("nothing to update");
+    });
+
+    it("leaves how often CloudNet is started again to an owner who changed it", () => {
+      const unit = sys(`${UNIT}/cloudnet.service`);
+      writeFileSync(unit, cloudnetUnit("/usr/lib/jvm/java/bin/java").replace("Restart=always", "Restart=no"));
+      const res = run(UPDATE);
+      expect(res.status, res.out).toBe(0);
+      expect(readFileSync(unit, "utf-8")).toContain("\nRestart=no\n");
     });
 
     it("leaves a unit the owner changed, and says what to add to it", () => {
