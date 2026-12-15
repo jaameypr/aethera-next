@@ -358,6 +358,21 @@ describe("the update", () => {
   });
 
   it.each([
+    ["is in a cluster, with another node that is away", { nodes: [{ local: true, state: "READY" }, { local: false, state: "UNAVAILABLE" }] }],
+    ["does not say whether it is in one", {}],
+  ])("never has it read its config anew where CloudNet %s: that gives all nodes this one's tasks", async (_what, cluster) => {
+    await ready();
+    const m = machine({ cluster });
+    const log: string[] = [];
+    expect(await update(m, { log: (line) => log.push(line) })).toMatchObject({ ok: true, version: NEW });
+    expect(m.call.mock.calls.filter(([, at]) => at.includes("reload"))).toEqual([]);
+    expect(m.events[0]).toBe("stop");
+    // It counts from the next start on.
+    expect(JSON.parse(readFileSync(path.join(dir, KEPT_FOLDER, ID, "settings", "config.json"), "utf-8"))).toMatchObject({ processTerminationTimeoutSeconds: 60 });
+    expect(log.join("\n")).toMatch(/cluster/);
+  });
+
+  it.each([
     ["does not answer", (v: string) => (v === NEW ? null : v)],
     ["answers as another version", (v: string) => (v === NEW ? "4.0.0-RC15" : v)],
   ])("goes back when the new one %s: files, settings and database as they were", async (_what, answers) => {
