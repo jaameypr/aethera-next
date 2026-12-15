@@ -3482,7 +3482,6 @@ export const de = {
     drainingLong: "CloudNet startet hier nichts Neues",
     unknownNode: "Kein Node des Panels",
     unknownNodeLong: "CloudNet kennt diesen Node, das Panel aber nicht: Kein Node dieses Netzwerks heißt in CloudNet so.",
-    cluster: "Cluster",
     memory: "RAM",
     load: "Last {load} auf {cores} Kernen",
     ofTotal: "{used} von {total}",
@@ -3529,7 +3528,7 @@ export const de = {
     factsOnly: "Angaben zu dem, was du angeklickt hast. Ändern lässt sich hier nichts.",
     legendLines: "Dickere Linie: mehr Spieler",
     legendBusiest: "Zwischen den Nodes: die {count} Verbindungen mit den meisten Spielern",
-    legendCluster: "Gepunktete Linie: Cluster",
+    legendCluster: "Blaue Linie: im Cluster verbunden. Gestrichelt: nicht verbunden",
     legendMove: "Ziehen verschiebt, Strg und Mausrad zoomt",
     overview: {
       title: "Übersicht",
@@ -3688,6 +3687,18 @@ export const de = {
     },
   },
   networkCluster: {
+    line: {
+      connected: "Cluster",
+      apart: "Getrennt",
+      joining: "Kommt dazu",
+      unknown: "Unbekannt",
+    },
+    linkTo: {
+      connected: "Im Cluster mit {nodes}",
+      apart: "Nicht verbunden mit {nodes}",
+      joining: "Noch nicht im Cluster mit {nodes}",
+      unknown: "Unbekannt, ob verbunden mit {nodes}",
+    },
     link: {
       alone: "Läuft für sich allein",
       joining: "Wird verbunden",

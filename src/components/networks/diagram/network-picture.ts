@@ -1,4 +1,4 @@
-import type { NetworkServiceState, NetworkState } from "@/lib/networks/state-types";
+import type { NetworkLink, NetworkServiceState, NetworkState } from "@/lib/networks/state-types";
 import {
   LINES_OF_MANY,
   MACHINES_IN_DETAIL,
@@ -48,6 +48,7 @@ import {
   connectionText,
   countText,
   fillText,
+  linkTexts,
   loadText,
   phaseText,
   servicesText,
@@ -490,7 +491,7 @@ export function physicalPicture(state: NetworkState, places: Places, words: Word
       const frameY = y + MACHINE_HEAD + proxyRoom;
       const frameHeight = gridHeight(rowsOf(servers.used, columns)) + 2 * PAD;
       const old = state.stale || (machine.node !== null && isAway(machine.node));
-      const box = machineBox(machine, words, old, { x: starts[column], y }, width, MACHINE_HEAD + proxyRoom + frameHeight + PAD);
+      const box = machineBox(machine, state, words, old, { x: starts[column], y }, width, MACHINE_HEAD + proxyRoom + frameHeight + PAD);
       const frame: PictureBox = {
         id: `frame:${machine.id}`,
         kind: "frame",
@@ -600,37 +601,83 @@ export function physicalPicture(state: NetworkState, places: Places, words: Word
   const busiest = many ? between.sort((a, b) => (b.count ?? 0) - (a.count ?? 0)).slice(0, LINES_OF_MANY) : between;
   lines.push(...busiest.map(({ line }) => line));
 
-  // The cluster: each machine with the next one beside it, each row with the next.
-  const known = placed.filter((p) => p.machine.node !== null);
-  if (known.length > 1) {
-    for (const here of known) {
-      const right = known.find((p) => p.row === here.row && p.column === here.column + 1);
-      const below = here.column === 0 ? known.find((p) => p.row === here.row + 1 && p.column === 0) : undefined;
-      for (const there of [right, below]) {
-        if (!there) continue;
-        const sideways = there === right;
-        const from = sideways
-          ? { x: here.box.x + width, y: here.box.y + 26 }
-          : { x: here.box.x + 60, y: here.box.y + here.box.height };
-        const to = sideways ? { x: there.box.x, y: there.box.y + 26 } : { x: there.box.x + 60, y: there.box.y };
-        lines.push({
-          id: `cluster:${here.box.id}>${there.box.id}`,
-          from: here.box.id,
-          to: there.box.id,
-          path: `M${from.x},${from.y} L${to.x},${to.y}`,
-          width: 2,
-          look: isAway(here.machine.node!) || isAway(there.machine.node!) ? "away" : "cluster",
-          text: { value: t(`${K}.cluster`), x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 - 12 },
-        });
-      }
-    }
-  }
+  lines.push(...clusterLines(state, placed, width, many, words));
 
   return { boxes, lines, shape: JSON.stringify(["physical", machines.map((m) => m.id), hasProxies]) };
 }
 
+/** Where a machine is, for the lines of the cluster. */
+interface Site {
+  machine: MachineView;
+  row: number;
+  column: number;
+  box: PictureBox;
+}
+
+const LINK_LOOK: Record<NetworkLink["state"], LineLook> = { connected: "cluster", apart: "away", joining: "idle", unknown: "idle" };
+
+/**
+ * The cluster: a line for every two of its nodes, a solid one only where
+ * they are connected. Neighbours have a straight one, the others one that
+ * goes around the machines between them. Of many machines only the
+ * neighbours have one.
+ */
+function clusterLines(state: NetworkState, sites: readonly Site[], width: number, many: boolean, { t }: Words): PictureLine[] {
+  const siteOf = new Map(sites.map((site) => [site.machine.id, site]));
+  const top = (row: number) => sites.find((site) => site.row === row)!.box.y;
+  // So that no two of them run on top of each other.
+  let around = 0;
+  return state.links.flatMap(({ nodes, state: link }): PictureLine[] => {
+    const ends = nodes.map((id) => siteOf.get(id));
+    if (!ends[0] || !ends[1]) return [];
+    const [here, there] = (ends as Site[]).sort((a, b) => a.row - b.row || a.column - b.column);
+    const [down, across] = [there.row - here.row, there.column - here.column];
+    const beside = down === 0 && across === 1;
+    const below = down === 1 && across === 0;
+    if (many && !beside && !below) return [];
+    const line = {
+      id: `cluster:${here.box.id}>${there.box.id}`,
+      from: here.box.id,
+      to: there.box.id,
+      width: 2,
+      look: LINK_LOOK[link],
+    };
+    const value = t(`networkCluster.line.${link}`);
+    if (beside || below) {
+      const from = beside ? { x: here.box.x + width, y: here.box.y + 26 } : { x: here.box.x + 60, y: here.box.y + here.box.height };
+      const to = beside ? { x: there.box.x, y: there.box.y + 26 } : { x: there.box.x + 60, y: there.box.y };
+      return [
+        {
+          ...line,
+          path: `M${from.x},${from.y} L${to.x},${to.y}`,
+          text: { value, x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 - 12 },
+        },
+      ];
+    }
+    const nth = around++ % 5;
+    const [inwards, lift] = [84 + nth * 12, 34 + nth * 7];
+    const right = across > 0;
+    const leave = { x: right ? here.box.x + width - inwards : here.box.x + inwards, y: down === 0 ? here.box.y : here.box.y + here.box.height };
+    const arrive = { x: right ? there.box.x + inwards : there.box.x + width - inwards, y: there.box.y };
+    // Above the row it arrives at, and where rows lie between, down the free column beside that machine.
+    const last = there.box.y - lift;
+    const first = down > 1 ? top(here.row + 1) - lift : last;
+    const free = right ? there.box.x - MACHINE_GAP / 2 : there.box.x + width + MACHINE_GAP / 2;
+    const way = [leave, { x: leave.x, y: first }, ...(down > 1 ? [{ x: free, y: first }, { x: free, y: last }] : []), { x: arrive.x, y: last }, arrive];
+    return [
+      {
+        ...line,
+        path: elbow(way),
+        // The straight ones say it for those that are connected.
+        ...(link === "connected" ? {} : { text: { value, x: leave.x + (right ? 1 : -1) * (inwards + MACHINE_GAP / 2), y: first - 9 } }),
+      },
+    ];
+  });
+}
+
 function machineBox(
   machine: MachineView,
+  state: NetworkState,
   words: Words,
   old: boolean,
   at: Point,
@@ -656,6 +703,6 @@ function machineBox(
     tone: node && !isAway(node) ? "running" : "away",
     old,
     opens: machineSubject(machine.id),
-    label: [machine.name, ...marks, ...lines].join(", "),
+    label: [machine.name, ...marks, ...lines, ...(node ? linkTexts(node.id, state, t) : [])].join(", "),
   };
 }

@@ -1,4 +1,5 @@
 import type {
+  NetworkLink,
   NetworkNodeState,
   NetworkPlayerState,
   NetworkServiceState,
@@ -83,8 +84,14 @@ export const letGo = () =>
     ],
   });
 
+/** Every two of these nodes, connected to each other or as `state` says of them. */
+export function links(nodes: readonly { id: string }[], state: (a: string, b: string) => NetworkLink["state"] = () => "connected"): NetworkLink[] {
+  return nodes.flatMap((a, i) => nodes.slice(i + 1).map((b): NetworkLink => ({ nodes: [a.id, b.id], state: state(a.id, b.id) })));
+}
+
 export function network(over: Partial<NetworkState> = {}): NetworkState {
   return {
+    links: links(over.nodes ?? [{ id: NODE_1 }, { id: NODE_2 }]),
     readAt: Date.UTC(2026, 11, 15, 12, 30),
     stale: false,
     problem: null,
