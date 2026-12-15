@@ -1,6 +1,7 @@
 import { HostError } from "../errors";
 import { JsonCut, TooLarge } from "./json-cut";
 import { followLines, type Following } from "./live-log";
+import { Turns } from "./turns";
 import {
   KEPT_PROPERTIES,
   leftOutOf,
@@ -39,8 +40,9 @@ import {
  *   RELAY_WHOLE_MAX, and goes on without them if that is small enough: they
  *   are dropped while it comes in (json-cut.ts), as a plugin decides how much
  *   of it there is, and never held.
- * - One answer's body is read at a time, so that many calls at once do not
- *   each hold one.
+ * - CALLS_AT_ONCE calls at a time, so that many at once do not each hold an
+ *   answer: the next is not sent before, as the kernel would hold its answer.
+ *   CloudNet has one thread for them all, so none of them is later for it.
  * - Bytes instead of JSON (the files of templates) go through `bytes`, for
  *   bulk.ts alone: the paths it makes itself, the same token and address,
  *   and limits of its own.
@@ -53,6 +55,8 @@ import {
 const TIMEOUT_MS = 30_000;
 /** One relayed call, all its requests together. */
 export const RELAY_CALL_MAX_MS = 60_000;
+/** Calls that are under way, their answers' bodies included. */
+export const CALLS_AT_ONCE = 4;
 /** A token is not used in its last minute. */
 const TOKEN_EARLY_MS = 60_000;
 const AUTH_ANSWER_MAX_BYTES = 64 * 1024;
@@ -143,8 +147,7 @@ export class RestRelay {
   private readonly allowed: RelayCheckOptions;
   private token: { value: string; until: number } | null = null;
   private asking: Promise<string> | null = null;
-  /** Settled once the body that is read now is. */
-  private reading: Promise<void> = Promise.resolve();
+  private readonly turns = new Turns(CALLS_AT_ONCE);
 
   constructor(o: {
     /** CloudNet's REST API: http://127.0.0.1:<port>, nothing else. */
@@ -184,27 +187,23 @@ export class RestRelay {
       }
       body = JSON.stringify(c.body);
     }
-    const res = await this.authorized(this.urlOf(c.path, c.query), c.method, body, AbortSignal.timeout(this.callMaxMs), this.timeoutMs);
+    const url = this.urlOf(c.path, c.query);
+    const deadline = AbortSignal.timeout(this.callMaxMs);
+    const turn = this.turns.take();
     try {
-      return { status: res.status, contentType: contentTypeOf(res), body: await this.inTurn(() => bodyOf(res, c)) };
-    } catch (err) {
-      if (err instanceof TooLarge) {
-        throw new HostError("TOO_LARGE", `CloudNet's answer is larger than the relay takes (${RELAY_BODY_MAX} bytes)`);
+      await this.untilDeadline(turn, deadline);
+      const res = await this.authorized(url, c.method, body, deadline, this.timeoutMs);
+      try {
+        return { status: res.status, contentType: contentTypeOf(res), body: await bodyOf(res, c) };
+      } catch (err) {
+        if (err instanceof TooLarge) {
+          throw new HostError("TOO_LARGE", `CloudNet's answer is larger than the relay takes (${RELAY_BODY_MAX} bytes)`);
+        }
+        throw unreachable(err);
       }
-      throw unreachable(err);
-    }
-  }
-
-  /** `read` once no other body is read. One that comes too late fails by its own call's deadline. */
-  private async inTurn<T>(read: () => Promise<T>): Promise<T> {
-    const before = this.reading;
-    let done = () => {};
-    this.reading = new Promise((resolve) => (done = resolve));
-    await before;
-    try {
-      return await read();
     } finally {
-      done();
+      // Also the turn of a call that came too late for it: it ends once it comes.
+      void turn.then((end) => end());
     }
   }
 

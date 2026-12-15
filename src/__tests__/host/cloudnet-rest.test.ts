@@ -3,7 +3,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { HostError } from "@/host/errors";
 import { RELAY_BODY_MAX, type RelayMethod, type RelayPairs, type RestCall } from "@/host/protocol/cloudnet";
-import { RELAY_CALL_MAX_MS, RestRelay } from "@/host/cloudnet/rest";
+import { CALLS_AT_ONCE, RELAY_CALL_MAX_MS, RestRelay } from "@/host/cloudnet/rest";
 
 // The relay against a stand-in for CloudNet's REST API on 127.0.0.1: it
 // gets a token with Basic auth, keeps it until a minute before it runs
@@ -309,42 +309,39 @@ describe("a relayed call", () => {
     expect(body).toBe('{"services":[{"properties":{"Online":true},"lifeCycle":"RUNNING"}]}');
   });
 
-  it("reads one answer at a time, and the next also after one that broke off", async () => {
-    let open = 0;
-    let most = 0;
-    const bodies: ReadableStreamDefaultController<Uint8Array>[] = [];
+  it("has no more than CALLS_AT_ONCE calls under way, their answers included, and sends none that waited too long", async () => {
+    const answers: ReadableStreamDefaultController<Uint8Array>[] = [];
     const fetcher = (async (url: string | URL | Request) => {
       if (String(url).endsWith("/auth")) return new Response(JSON.stringify({ accessToken: { token: "tok", expiresIn: EXPIRES_IN } }));
-      let begun = false;
-      const body = new ReadableStream<Uint8Array>(
-        {
-          pull(controller) {
-            if (begun) return;
-            begun = true;
-            most = Math.max(most, ++open);
-            bodies.push(controller);
-          },
-        },
-        { highWaterMark: 0 },
-      );
-      return new Response(body, { status: 200 });
+      return new Response(new ReadableStream<Uint8Array>({ start: (controller) => void answers.push(controller) }), { status: 200 });
     }) as typeof fetch;
-    const r = new RestRelay({ baseUrl: base, credentials: async () => ({ user: USER, password: PASSWORD }), fetch: fetcher });
-    const path = ["/api/v3/node", "/api/v3/service", "/api/v3/node"];
-    const calls = path.map((one) => r.call({ method: "GET", path: one, query: {} }).then((a) => a.body, (err: HostError) => err.code));
-    for (let i = 0; i < 3; i++) {
-      await vi.waitFor(() => expect(bodies).toHaveLength(i + 1));
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(bodies).toHaveLength(i + 1);
-      open--;
-      if (i === 0) bodies[i].error(new Error("gone"));
-      else {
-        bodies[i].enqueue(Buffer.from(`{"n":${i}}`));
-        bodies[i].close();
-      }
-    }
-    expect(await Promise.all(calls)).toEqual(["CLOUDNET_UNREACHABLE", '{"n":1}', '{"n":2}']);
-    expect(most).toBe(1);
+    const r = new RestRelay({ baseUrl: base, credentials: async () => ({ user: USER, password: PASSWORD }), fetch: fetcher, callMaxMs: 1500 });
+    const call = () => r.call({ method: "GET", path: "/api/v3/node", query: {} }).then((a) => a.body, (err: HostError) => err.code);
+    const answer = (n: number) => {
+      answers[n].enqueue(Buffer.from(`{"n":${n}}`));
+      answers[n].close();
+    };
+
+    const first = Array.from({ length: CALLS_AT_ONCE + 1 }, call);
+    await vi.waitFor(() => expect(answers).toHaveLength(CALLS_AT_ONCE));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Not sent: the kernel would hold its answer meanwhile.
+    expect(answers).toHaveLength(CALLS_AT_ONCE);
+    answers[0].error(new Error("gone"));
+    await vi.waitFor(() => expect(answers).toHaveLength(CALLS_AT_ONCE + 1));
+
+    // One more, whose turn comes after its time.
+    expect(await call()).toBe("CLOUDNET_UNREACHABLE");
+    for (let n = 1; n <= CALLS_AT_ONCE; n++) answer(n);
+    expect(await Promise.all(first)).toEqual(["CLOUDNET_UNREACHABLE", ...Array.from({ length: CALLS_AT_ONCE }, (_, i) => `{"n":${i + 1}}`)]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(answers).toHaveLength(CALLS_AT_ONCE + 1);
+
+    // And every turn is given back.
+    const later = Array.from({ length: CALLS_AT_ONCE }, call);
+    await vi.waitFor(() => expect(answers).toHaveLength(2 * CALLS_AT_ONCE + 1));
+    for (let n = CALLS_AT_ONCE + 1; n < answers.length; n++) answer(n);
+    expect(await Promise.all(later)).toHaveLength(CALLS_AT_ONCE);
   });
 
   it("gives TOO_LARGE for a body of 1 MiB or more, and sends nothing of it", async () => {

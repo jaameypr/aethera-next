@@ -48,7 +48,9 @@ export type FilesOp = FilesRequest["op"];
 
 /** A request line: two paths of 4096 characters, each up to six bytes as JSON. */
 export const FILES_LINE_MAX = 64 * 1024;
-/** An answer line: a folder's list, with names as long as they can be and all of them quotes. */
+/** An answer line of any request but a list: a few numbers, or why it was refused. */
+export const FILES_SAID_MAX = 64 * 1024;
+/** The answer line of a list: a folder with names as long as they can be and all of them quotes. */
 export const FILES_ANSWER_MAX = 3 * 1024 * 1024;
 /**
  * What a list takes as JSON: the answer, its list, and five values for each

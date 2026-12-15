@@ -69,15 +69,16 @@ export class Incoming {
 
   /** The next line, of at most `max` bytes. */
   async line(max: number, idleMs = this.idleMs): Promise<string> {
-    for (let searched = 0; ; ) {
-      const at = this.held.indexOf(0x0a, searched);
-      if (at > max || (at < 0 && this.held.byteLength > max)) throw new ConnectionBroken(`A line of more than ${max} bytes`);
-      if (at >= 0) {
-        const line = this.held.toString("utf-8", 0, at);
-        this.held = this.held.subarray(at + 1);
-        return line;
-      }
-      searched = this.held.byteLength;
+    // Put together once: anew with each piece, 3 MiB of them would be copied into 70.
+    const parts: Buffer[] = [];
+    for (let length = 0; ; ) {
+      const at = this.held.indexOf(0x0a);
+      const part = at < 0 ? this.held : this.held.subarray(0, at);
+      length += part.byteLength;
+      if (length > max) throw new ConnectionBroken(`A line of more than ${max} bytes`);
+      parts.push(part);
+      this.held = this.held.subarray(at < 0 ? this.held.byteLength : at + 1);
+      if (at >= 0) return Buffer.concat(parts).toString("utf-8");
       if (!(await this.more(idleMs))) throw new ConnectionBroken("The connection ended before a line did");
     }
   }

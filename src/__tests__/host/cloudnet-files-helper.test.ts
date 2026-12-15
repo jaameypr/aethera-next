@@ -3,6 +3,8 @@ import { link, mkdir, readdir, readFile, rename, rm, symlink, writeFile } from "
 import { createHash, randomBytes } from "node:crypto";
 import net from "node:net";
 import path from "node:path";
+import { Readable } from "node:stream";
+import { Incoming } from "@/host/cloudnet/files/frames";
 import { FilesClient } from "@/host/cloudnet/files/client";
 import { FOLDER_LIST_MAX } from "@/host/protocol/cloudnet-files";
 import { filesStand, gathered, pieces, type FilesStand } from "./cloudnet-files-stand";
@@ -240,6 +242,52 @@ describe("the helper's answer", () => {
     } finally {
       parse.mockRestore();
     }
+  });
+
+  it("may be long for a list only", async () => {
+    const long = `{"ok":true,"processes":0,"x":"${"x".repeat(100_000)}"}`;
+    await expect(answering(long, (c) => c.working(S))).rejects.toMatchObject(refused("HELPER_UNREACHABLE"));
+    expect(await answering(long.replace(/x{10,}/, "x"), (c) => c.working(S))).toBe(0);
+  });
+
+  it("is asked for two lists at a time, and for the next also after one that failed", async () => {
+    const name = `aethera-slow-${randomBytes(6).toString("hex")}`;
+    const socketPath = process.platform === "win32" ? `\\\\.\\pipe\\${name}` : path.join(stand.root, "t");
+    const asked: net.Socket[] = [];
+    const server = net.createServer((socket) => {
+      socket.on("error", () => {});
+      socket.once("data", () => asked.push(socket));
+    });
+    await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+    try {
+      const slow = new FilesClient({ socketPath });
+      const all = Array.from({ length: 4 }, () => slow.list(S, []).then((l) => l.entries.length, (err: { code: string }) => err.code));
+      for (const [i, there] of [2, 3, 4, 4].entries()) {
+        await vi.waitFor(() => expect(asked).toHaveLength(there));
+        await new Promise((resolve) => setTimeout(resolve, 30));
+        expect(asked).toHaveLength(there);
+        asked[i].end(i === 0 ? "no answer\n" : `${listed("[]")}\n`);
+      }
+      expect(await Promise.all(all)).toEqual(["HELPER_UNREACHABLE", 0, 0, 0]);
+    } finally {
+      for (const socket of asked) socket.destroy();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+
+  it("is put together once, however many pieces it comes in, and what comes after it is kept", async () => {
+    const pieces = ["{\"a\":\"\u00e4", "b", "c\"}\nrest", " of it\n", "too long"].map((text) => Buffer.from(text));
+    // A letter of two bytes in two pieces.
+    const incoming = new Incoming(Readable.from([pieces[0].subarray(0, 7), pieces[0].subarray(7), ...pieces.slice(1)]), 1000);
+    const concat = vi.spyOn(Buffer, "concat");
+    try {
+      expect(await incoming.line(100)).toBe('{"a":"\u00e4bc"}');
+      expect(concat).toHaveBeenCalledTimes(1);
+    } finally {
+      concat.mockRestore();
+    }
+    expect(await incoming.line(11)).toBe("rest of it");
+    await expect(incoming.line(7)).rejects.toThrow("A line of more than 7 bytes");
   });
 });
 
