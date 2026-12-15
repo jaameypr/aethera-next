@@ -22,12 +22,16 @@ import {
  * - cn_check refuses, before anything changes, a machine that is not one:
  *   not root, not Debian or Ubuntu, not amd64 or arm64, no systemd, the
  *   panel's machine, a servers node, Docker (its published ports bypass
- *   ufw), CloudNet or a part of it there already, another firewall, ufw
- *   with rules, too little room, SSH it cannot keep open.
+ *   ufw; on PATH, as a unit, by its socket or as a snap), CloudNet or a
+ *   part of it there already (all of it in one message), another firewall,
+ *   ufw with rules (a removed ufw's too) or rules files that are not its
+ *   package's, too little room, SSH it cannot keep open.
  * - cn_eula asks the only question: the Minecraft EULA.
  * - cn_install installs in nine steps; each notes its number (cn_step)
- *   first, and a failure after the first runs cn_undo, which takes away
- *   what the steps made.
+ *   first. Its first change, the install's folder, is a lock: a second
+ *   install beside it stops with nothing to undo. A failure after that runs
+ *   cn_undo, which takes away what the steps made, puts ufw's files back as
+ *   they were, and says what it could not remove.
  *
  * What it installs is pinned: the runner by the release's signed manifest
  * and the panel's own pin of its SHA-256s (cloudnetInstall), CloudNet's
@@ -120,6 +124,13 @@ APT_KEYRINGS=/etc/apt/keyrings
 APT_SOURCES=/etc/apt/sources.list.d
 OS_RELEASE=/etc/os-release
 SYSTEMD_RUN=/run/systemd/system
+# ufw's rules files as its package ships them.
+UFW_SHARE=/usr/share/ufw/iptables
+# Docker's socket (its name under var/run is a link to it on every machine
+# the install takes), and where a snap's commands are, which sudo's PATH
+# leaves out on Debian.
+DOCKER_SOCKET=/run/docker.sock
+SNAP_BIN=/snap/bin
 
 # The CloudNet runner this panel installs: the version and each
 # architecture's SHA-256 its release's signed manifest must name, where the
@@ -141,16 +152,65 @@ cn_step=
 CN_TMP=
 CN_USERS=
 CN_ENROLLED=
-CN_IPV6_SET=
-CN_IPV6_BEFORE=
+CN_UFW_SAVED=
 CN_FAILED="The CloudNet install did not finish (see above)."
 
 # The servers install refuses a CloudNet node: its runner is a service of
-# the machine's, not a container.
+# the machine's, not a container. Its other modes say they are a servers
+# node's.
 cn_refuse_servers() {
   if grep -qsx cloudnet "$CN_ETC/role" || [ -f "$UNIT_DIR/aethera-runner.service" ]; then
+    cn_mode=
+    if [ "$MODE" != install ]; then
+      cn_mode=--$MODE
+    elif [ -n "$FIREWALL" ] && [ -z "$INSTALL_OPTION" ]; then
+      cn_mode=--firewall
+    fi
+    [ -z "$cn_mode" ] || fail "This machine is a CloudNet node. $cn_mode is for servers nodes."
     fail "This machine is a CloudNet node. A servers node needs a machine of its own."
   fi
+}
+
+# What an install makes, and its undo takes away again, that is on the
+# machine: its paths (a link too) and users, in cn_left, one list ("" for none).
+cn_leftovers() {
+  cn_left=
+  for cn_path in "$CN_ETC" "$CN_STATE" "$CN_HELPER_STATE" "$CN_DIR" "$CN_BIN/aethera-runner" \\
+    "$UNIT_DIR/cloudnet.service" "$UNIT_DIR/aethera-runner.service" \\
+    "$UNIT_DIR/aethera-cloudnet-helper.socket" "$UNIT_DIR/aethera-cloudnet-helper@.service"; do
+    if [ -e "$cn_path" ] || [ -L "$cn_path" ]; then cn_left="$cn_left, $cn_path"; fi
+  done
+  for cn_user in aethera-runner cloudnet; do
+    if getent passwd "$cn_user" >/dev/null 2>&1 || getent group "$cn_user" >/dev/null 2>&1; then
+      cn_left="$cn_left, the user or group $cn_user"
+    fi
+  done
+  cn_left=\${cn_left#, }
+}
+
+# ufw's rules files an owner can add rules to, each as ufw's package ships
+# it, where the package is there: what they hold is live once ufw is on.
+cn_ufw_own() {
+  [ -d "$UFW_SHARE" ] || return 0
+  for cn_rules in before.rules after.rules before6.rules after6.rules; do
+    [ -e "$UFW_DIR/$cn_rules" ] || continue
+    cmp -s "$UFW_DIR/$cn_rules" "$UFW_SHARE/$cn_rules" ||
+      fail "$UFW_DIR/$cn_rules is not ufw's own ($UFW_SHARE/$cn_rules): its rules would be live once the install turns the firewall on. The CloudNet install sets the firewall up on a fresh machine."
+  done
+}
+
+# ufw's rules: none, also in the files of a ufw that was removed but not
+# purged, which its package takes again.
+cn_ufw_none() {
+  if command -v ufw >/dev/null 2>&1; then
+    if fw_ufw_active || LC_ALL=C LANGUAGE=C ufw show added 2>/dev/null | grep -q '^ufw '; then
+      fail "ufw has rules already. The CloudNet install sets the firewall up on a fresh machine."
+    fi
+  fi
+  if grep -qs '^### tuple' "$UFW_DIR/user.rules" "$UFW_DIR/user6.rules" || grep -qs '^ENABLED=yes' "$UFW_DIR/ufw.conf"; then
+    fail "ufw has rules already. The CloudNet install sets the firewall up on a fresh machine."
+  fi
+  cn_ufw_own
 }
 
 # A value of $OS_RELEASE ($1), read, never sourced, without its quotes.
@@ -220,25 +280,21 @@ cn_check() {
       fail "This machine runs a servers node's runner. A CloudNet node needs a machine of its own."
     fi
   fi
-  if command -v docker >/dev/null 2>&1 || systemctl cat docker.service >/dev/null 2>&1; then
+  # Docker also by its socket, and as a snap, which sudo's PATH does not
+  # find on Debian.
+  if command -v docker >/dev/null 2>&1 || systemctl cat docker.service >/dev/null 2>&1 ||
+    [ -e "$DOCKER_SOCKET" ] || [ -L "$DOCKER_SOCKET" ] || [ -e "$SNAP_BIN/docker" ] ||
+    systemctl list-unit-files --no-legend 'snap.docker*' 2>/dev/null | grep -q '^snap\\.docker'; then
     fail "Docker is installed: its published ports bypass the firewall. A CloudNet node runs on a machine without Docker."
   fi
 
-  [ ! -e "$CN_ETC/cloudnet.json" ] || fail "CloudNet is installed here already."
+  [ ! -e "$CN_ETC/cloudnet.json" ] ||
+    fail "CloudNet is installed here already. No command of this panel removes a CloudNet node yet: to install one again, start from a fresh machine."
   # What the install makes, and its undo takes away again: none of it may
   # be there before, or the undo would take what is not its own.
-  for cn_path in "$CN_ETC" "$CN_STATE" "$CN_HELPER_STATE" "$CN_DIR" "$CN_BIN/aethera-runner" \\
-    "$UNIT_DIR/cloudnet.service" "$UNIT_DIR/aethera-runner.service" \\
-    "$UNIT_DIR/aethera-cloudnet-helper.socket" "$UNIT_DIR/aethera-cloudnet-helper@.service"; do
-    if [ -e "$cn_path" ] || [ -L "$cn_path" ]; then
-      fail "$cn_path is there already: an install of CloudNet that was cut short left it, or something else uses it. Nothing was changed: remove it, then run this again."
-    fi
-  done
-  for cn_user in aethera-runner cloudnet; do
-    if getent passwd "$cn_user" >/dev/null 2>&1 || getent group "$cn_user" >/dev/null 2>&1; then
-      fail "The user or group $cn_user is there already. The CloudNet install makes it, and its undo would remove it: nothing was changed."
-    fi
-  done
+  cn_leftovers
+  [ -z "$cn_left" ] ||
+    fail "Already on this machine: $cn_left. A CloudNet install that was cut short left this, or something else uses it, and the install's undo would remove it. Nothing was changed: remove it, then run this again."
 
   # Another firewall, or what installing ufw would remove.
   if systemctl is-active --quiet firewalld 2>/dev/null; then
@@ -255,11 +311,7 @@ cn_check() {
       fail "$cn_package is installed, which ufw's package breaks: installing ufw would remove it, and the rules it loads at boot. The CloudNet install does not run beside it: remove it first (apt-get remove $cn_package)."
     fi
   done
-  if command -v ufw >/dev/null 2>&1; then
-    if fw_ufw_active || LC_ALL=C LANGUAGE=C ufw show added 2>/dev/null | grep -q '^ufw '; then
-      fail "ufw has rules already. The CloudNet install sets the firewall up on a fresh machine."
-    fi
-  fi
+  cn_ufw_none
   # Adoptium's repository: the install adds its own source for it, which
   # apt refuses beside another one with another key.
   cn_line=$(cn_adoptium_line)
@@ -309,14 +361,13 @@ cn_fetch() {
   curl -fsSL --proto '=https' --tlsv1.2 --retry 3 --max-filesize "$3" -o "$2" "$1" || fail "Could not download $1"
 }
 
-# Runs "$@" until it succeeds, at most about $1 seconds.
+# Runs "$@" until it succeeds, for $1 seconds by the clock: no try starts
+# after that, however long the tries took.
 cn_wait() {
-  cn_tries=$(($1 / CN_WAIT_SCALE))
-  [ "$cn_tries" -ge 1 ] || cn_tries=1
+  cn_deadline=$(($(date +%s) + $1 / CN_WAIT_SCALE))
   shift
   until "$@"; do
-    cn_tries=$((cn_tries - 1))
-    [ "$cn_tries" -gt 0 ] || return 1
+    [ "$(date +%s)" -lt "$cn_deadline" ] || return 1
     sleep 1
   done
 }
@@ -337,7 +388,7 @@ cn_type() {
 cn_auth() {
   rm -f "$CN_TMP/auth.json"
   cn_code=$(printf 'user = "%s:%s"\\n' "$CN_REST_USER" "$cn_password" |
-    curl -sS --max-time 10 -o "$CN_TMP/auth.json" -w '%{http_code}' -K - -X POST -H 'Content-Type: application/json' \\
+    curl -sS --max-time 5 -o "$CN_TMP/auth.json" -w '%{http_code}' -K - -X POST -H 'Content-Type: application/json' \\
       --data '{"scopes":[]}' "http://127.0.0.1:$CN_REST_PORT/api/v3/auth" 2>/dev/null) || cn_code=
   [ "$cn_code" = 200 ]
 }
@@ -362,7 +413,7 @@ cn_rest_ok() {
       ;;
   esac
   cn_code=$(printf 'header = "Authorization: Bearer %s"\\n' "$cn_token" |
-    curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -K - "http://127.0.0.1:$CN_REST_PORT/api/v3/node" 2>/dev/null) || cn_code=
+    curl -sS --max-time 5 -o /dev/null -w '%{http_code}' -K - "http://127.0.0.1:$CN_REST_PORT/api/v3/node" 2>/dev/null) || cn_code=
   cn_seen="GET /api/v3/node answered \${cn_code:-nothing}"
   [ "$cn_code" = 200 ]
 }
@@ -374,35 +425,63 @@ cn_session_ok() {
     [ "$(head -c 100 "$CN_STATE/session-ok")" = "$CN_RUNNER_VERSION" ]
 }
 
+# Whether CloudNet's journal since the install started it ($cn_since) says
+# its start is done: its REST port listens a second sooner, and a line typed
+# then finds no rest command yet ("Command could not be found!").
+cn_started() {
+  journalctl -a -u cloudnet --since "@$cn_since" -o cat --no-pager 2>/dev/null | grep -q 'Startup done'
+}
+
+# Fails unless CloudNet's journal since the install started it is free of
+# the line with the REST user's password. A line CloudNet's console is still
+# reading when CloudNet logs comes back in its journal (JLine shows it
+# again); the undo then removes CloudNet, its database and the user with it,
+# so what the journal holds opens nothing.
+cn_no_echo() {
+  journalctl -a -u cloudnet --since "@$cn_since" -o cat --no-pager > "$CN_TMP/journal" 2>/dev/null ||
+    fail "CloudNet's journal could not be read, so the install cannot tell its REST user's password is not in it. The install stops."
+  cn_head=$(printf '%s' "$cn_password" | cut -c1-12)
+  if grep -Eq "user create $CN_REST_USER [0-9a-f]|$cn_head" "$CN_TMP/journal"; then
+    rm -f "$CN_TMP/journal"
+    fail "CloudNet wrote the line with its REST user's password into its journal. The install stops, and its undo removes CloudNet with that user, so the password opens nothing: run the install again."
+  fi
+  rm -f "$CN_TMP/journal"
+}
+
+# Types the line $1 into CloudNet's console until the check $2 holds: a
+# round of 10 s for each, three rounds at most, since CloudNet may drop a
+# line (S3; the first line once came before its rest command, 9 installs of
+# 10, until the install waited for its start to be done). After a round
+# that failed, CloudNet's journal is shown, any password in it hidden, and
+# a retype is said.
+cn_type_until() {
+  cn_round=1
+  while :; do
+    cn_type "$1" || fail "Could not write to CloudNet's console. $CN_FAILED"
+    if cn_wait 10 "$2"; then return 0; fi
+    journalctl -a -u cloudnet -n 30 --no-pager | sed "s/user create $CN_REST_USER [0-9a-f]*/user create $CN_REST_USER (password hidden)/" >&2 || true
+    [ "$cn_round" -lt 3 ] || return 1
+    cn_round=$((cn_round + 1))
+    say "CloudNet did not take the line; typing it again (round $cn_round)"
+  done
+}
+
 # CloudNet's REST user, typed into its console (it keeps users in its own
 # database): created, then given its scope, each its own command, since a
-# second command typed at once runs before the first has finished. A line
-# CloudNet drops (it says nothing then) is typed again, twice at most.
+# second command typed at once runs before the first has finished. Each
+# typed again is harmless, as a real CloudNet 4.0.0-RC17 showed: a create
+# for a user that is there changes nothing ("already exists"), a scope added
+# twice is added again, and the user's auth and read go on.
 cn_rest_user() {
   cn_password=$(openssl rand -hex 24) || fail "$CN_FAILED"
   case "$cn_password" in
     "" | *[!0-9a-f]*) fail "openssl gave no password: $CN_FAILED" ;;
   esac
-  cn_round=0
-  while :; do
-    cn_type "rest user create $CN_REST_USER $cn_password" || fail "Could not write to CloudNet's console. $CN_FAILED"
-    if cn_wait 10 cn_auth; then break; fi
-    cn_round=$((cn_round + 1))
-    if [ "$cn_round" -gt 2 ]; then
-      journalctl -a -u cloudnet -n 30 --no-pager >&2 || true
-      fail "CloudNet's REST API does not take the user the install created (the auth answered \${cn_code:-nothing}; see above). $CN_FAILED"
-    fi
-  done
-  cn_round=0
-  while :; do
-    cn_type "rest user $CN_REST_USER add scope global:admin" || fail "Could not write to CloudNet's console. $CN_FAILED"
-    if cn_wait 15 cn_rest_ok; then break; fi
-    cn_round=$((cn_round + 1))
-    if [ "$cn_round" -gt 2 ]; then
-      journalctl -a -u cloudnet -n 30 --no-pager >&2 || true
-      fail "CloudNet's REST API does not let the install's user read the node ($cn_seen; see above). $CN_FAILED"
-    fi
-  done
+  cn_type_until "rest user create $CN_REST_USER $cn_password" cn_auth ||
+    fail "CloudNet's REST API does not take the user the install created (the auth answered \${cn_code:-nothing}; see above). $CN_FAILED"
+  cn_type_until "rest user $CN_REST_USER add scope global:admin" cn_rest_ok ||
+    fail "CloudNet's REST API does not let the install's user read the node ($cn_seen; see above). $CN_FAILED"
+  cn_no_echo
   (umask 077 && printf '{"user":"%s","password":"%s"}\\n' "$CN_REST_USER" "$cn_password" > "$CN_TMP/cloudnet-rest.json") || fail "$CN_FAILED"
   install -m 0600 -o aethera-runner -g aethera-runner "$CN_TMP/cloudnet-rest.json" "$CN_STATE/cloudnet-rest.json" || fail "$CN_FAILED"
   rm -f "$CN_TMP/cloudnet-rest.json" "$CN_TMP/auth.json"
@@ -415,6 +494,18 @@ cn_loopback_only() {
   [ -z "$cn_wide" ] || fail "CloudNet listens on $cn_wide, which other machines could reach: the install stops."
 }
 
+# Fails unless the rules ufw has live in the chain $2 of $1 (iptables or
+# ip6tables) are the install's alone: SSH's ports and the proxy's, tcp.
+cn_live_only() {
+  cn_live=$("$1" -S "$2" 2>/dev/null) || fail "$1 does not show ufw's live rules ($2). $CN_FAILED"
+  cn_want=$(for cn_port in $SSH_PORTS $PROXY_PORT; do printf '%s %s -p tcp -m tcp --dport %s -j ACCEPT\\n' -A "$2" "$cn_port"; done | sort)
+  cn_have=$(printf '%s\\n' "$cn_live" | grep '^-A ' | sort)
+  if [ "$cn_have" != "$cn_want" ]; then
+    printf '%s\\n' "$cn_live" >&2
+    fail "ufw's live rules ($1 -S $2) let in more than SSH and the proxy: rules the install did not write, which an earlier ufw left. The install stops. $CN_FAILED"
+  fi
+}
+
 # A unit file ($1) from stdin, root's, 0644.
 cn_unit() {
   cat > "$UNIT_DIR/$1" && chmod 0644 "$UNIT_DIR/$1" || fail "$CN_FAILED"
@@ -423,18 +514,25 @@ cn_unit() {
 cn_install() {
   umask 022
 
-  # 1: the machine is marked as a CloudNet node; from here on, a failure undoes.
+  # 1: the machine is marked as a CloudNet node. Its folder, made first, is
+  # the lock: a second install that passed the checks beside this one stops
+  # here, with nothing to undo. From here on, a failure undoes.
+  mkdir -m 0755 "$CN_ETC" 2>/dev/null ||
+    fail "Another CloudNet install runs here, or one was cut short: $CN_ETC is there. Nothing was changed."
   cn_step=1
   trap 'cn_undo' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
-  install -d -m 0755 -o root -g root "$CN_ETC" || fail "$CN_FAILED"
+  chown root:root "$CN_ETC" || fail "$CN_FAILED"
   printf 'cloudnet\\n' > "$CN_ETC/role" && chmod 0644 "$CN_ETC/role" || fail "$CN_FAILED"
   say "Installing ${BASE_PACKAGES.join(", ")}..."
   DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null || fail "apt-get update failed (see above). $CN_FAILED"
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ${BASE_PACKAGES.join(" ")} >/dev/null ||
     fail "The system's packages could not be installed (see above). $CN_FAILED"
+  # ufw as its package installed it: no rule, and its files the package's
+  # (a removed ufw's stay, and its package takes them again).
+  cn_ufw_none
 
   # 2: the runner, from the release this panel pins: its manifest signed with
   # the release key, naming the pinned version and SHA-256s, and the file
@@ -472,8 +570,13 @@ AETHERA_RELEASE_KEY
   install -d -m 0700 -o aethera-runner -g aethera-runner "$CN_STATE" || fail "$CN_FAILED"
   mkdir -p "\${CN_HELPER_STATE%/*}" && install -d -m 0755 -o root -g root "$CN_HELPER_STATE" || fail "$CN_FAILED"
   install -d -m 0750 -o cloudnet -g cloudnet "$CN_DIR" || fail "$CN_FAILED"
+  # The panel's CA: its certificates alone, which openssl reads. A CA is
+  # public: root's, readable by all.
   if [ -n "$CA_CERT" ]; then
-    install -m 0644 -o root -g root "$CA_CERT" "$CN_ETC/panel-ca.pem" || fail "$CN_FAILED"
+    awk '/^-----BEGIN CERTIFICATE-----/ { keep = 1 } keep { print } /^-----END CERTIFICATE-----/ { keep = 0 }' "$CA_CERT" > "$CN_TMP/panel-ca.pem" &&
+      openssl x509 -noout -in "$CN_TMP/panel-ca.pem" >/dev/null 2>&1 ||
+      fail "The CA certificate $CA_CERT is not one openssl can read. $CN_FAILED"
+    install -m 0644 -o root -g root "$CN_TMP/panel-ca.pem" "$CN_ETC/panel-ca.pem" || fail "$CN_FAILED"
   fi
 
   # 4: enrolled as the runner's user, the token in its environment only.
@@ -571,7 +674,7 @@ LockPersonality=yes
 CapabilityBoundingSet=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallArchitectures=native
-InaccessiblePaths=-/var/run/docker.sock -/run/docker.sock -$CN_STATE
+InaccessiblePaths=-/var/run/docker.sock -$DOCKER_SOCKET -$CN_STATE
 
 [Install]
 WantedBy=multi-user.target
@@ -616,7 +719,7 @@ AmbientCapabilities=
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
-InaccessiblePaths=-/var/run/docker.sock -/run/docker.sock -/run/containerd
+InaccessiblePaths=-/var/run/docker.sock -$DOCKER_SOCKET -/run/containerd
 
 [Install]
 WantedBy=multi-user.target
@@ -666,6 +769,7 @@ RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_INET AF_INET6
 SystemCallArchitectures=native
 AETHERA_UNIT
   systemctl daemon-reload || fail "$CN_FAILED"
+  cn_since=$(date +%s)
   systemctl enable --now cloudnet.service aethera-cloudnet-helper.socket >/dev/null 2>&1 ||
     fail "CloudNet did not start (journalctl -a -u cloudnet). $CN_FAILED"
   say "CloudNet starts for the first time and fetches its libraries (up to 5 minutes)..."
@@ -673,15 +777,19 @@ AETHERA_UNIT
     journalctl -a -u cloudnet -n 30 --no-pager >&2 || true
     fail "CloudNet's REST API did not come up on 127.0.0.1:$CN_REST_PORT within 5 minutes (see above). $CN_FAILED"
   fi
+  cn_wait 60 cn_started || say "CloudNet did not say within a minute that its start is done; the install types its lines now."
   cn_rest_user
   cn_loopback_only
 
-  # 8: the firewall: nothing comes in but SSH and the proxy.
+  # 8: the firewall: nothing comes in but SSH and the proxy. First ufw's
+  # files as they are, kept (root's temp folder) for the undo to put back;
+  # last what is live then: the install's rules alone.
   cn_step=8
+  mkdir -m 0700 "$CN_TMP/ufw" && cp -p "$UFW_DIR"/*.rules "$CN_TMP/ufw/" && cp -p "$UFW_DEFAULTS" "$CN_TMP/ufw/defaults" ||
+    fail "ufw's files could not be kept for an undo. $CN_FAILED"
+  CN_UFW_SAVED=$CN_TMP/ufw
   say "Turning the firewall on: only SSH ($SSH_PORTS) and the proxy ($PROXY_PORT/tcp) are open..."
   if fw_ipv6_to_set; then
-    CN_IPV6_BEFORE=$(grep '^IPV6=' "$UFW_DEFAULTS" 2>/dev/null | tail -n 1)
-    CN_IPV6_SET=1
     fw_put_ipv6 IPV6=yes || fail "$CN_FAILED"
     fw_ipv6_yes || fail "ufw does not read IPV6=yes from $UFW_DEFAULTS, and without it the node would be open over IPv6. $CN_FAILED"
   fi
@@ -692,6 +800,8 @@ AETHERA_UNIT
   done
   ufw allow "$PROXY_PORT/tcp" comment aethera-proxy >/dev/null || fail "$CN_FAILED"
   ufw --force enable >/dev/null || fail "$CN_FAILED"
+  cn_live_only iptables ufw-user-input
+  [ ! -d "$KERNEL_IPV6" ] || cn_live_only ip6tables ufw6-user-input
 
   # 9: cloudnet.json, last: the install is complete; then the runner, until
   # it has had a session with the panel.
@@ -712,11 +822,15 @@ AETHERA_UNIT
 }
 
 # What a failed install made, taken away again: the units, the runner, its
-# and CloudNet's folders and users, and from step 8 on the firewall. What
-# apt installed stays, and Adoptium's source.
+# and CloudNet's folders and users, and from step 8 on the firewall: off,
+# and ufw's files as they were. What apt installed stays, and Adoptium's
+# source. Then the same list cn_check asks: what is still there is said.
 cn_undo() {
   set +e
-  trap - EXIT INT TERM HUP
+  # A dropped SSH session must not cut the undo short: no hangup, and no
+  # broken pipe when it says something then.
+  trap '' HUP PIPE
+  trap - EXIT INT TERM
   [ -n "$cn_step" ] || return 0
   say "The install stopped at step $cn_step of 9. Undoing what it did..."
   for cn_unit_name in aethera-runner.service cloudnet.service aethera-cloudnet-helper.socket; do
@@ -727,10 +841,13 @@ cn_undo() {
     "$UNIT_DIR/aethera-cloudnet-helper.socket" "$UNIT_DIR/aethera-cloudnet-helper@.service"
   systemctl daemon-reload >/dev/null 2>&1
   if [ "$cn_step" -ge 8 ]; then
-    # ufw had no rule before (cn_check): off, and its rules as installed.
+    # ufw had no rule and was off before (cn_check): off again, and its
+    # files (the rules, the defaults) as they were.
     ufw --force disable >/dev/null 2>&1
-    ufw --force reset >/dev/null 2>&1
-    [ -z "$CN_IPV6_SET" ] || fw_put_ipv6 "$CN_IPV6_BEFORE"
+    if [ -n "$CN_UFW_SAVED" ]; then
+      cp -p "$CN_UFW_SAVED"/*.rules "$UFW_DIR/"
+      cp -p "$CN_UFW_SAVED/defaults" "$UFW_DEFAULTS"
+    fi
   fi
   rm -f "$CN_BIN/aethera-runner"
   rm -rf "$CN_ETC" "$CN_STATE" "$CN_HELPER_STATE" "$CN_DIR"
@@ -739,7 +856,12 @@ cn_undo() {
     userdel "$cn_user" >/dev/null 2>&1
   done
   [ -z "$CN_TMP" ] || rm -rf "$CN_TMP"
-  say "Undone. What apt installed stays (Java, ufw and the rest), and Adoptium's apt source."
+  cn_leftovers
+  if [ -z "$cn_left" ]; then
+    say "Undone. What apt installed stays (Java, ufw and the rest), and Adoptium's apt source."
+  else
+    say "Not everything could be removed: $cn_left. Remove it, then run this again. What apt installed stays (Java, ufw and the rest), and Adoptium's apt source."
+  fi
   [ -z "$CN_ENROLLED" ] || say "The node was enrolled. Remove it in the panel, add it again, and run the new command."
 }
 
@@ -763,10 +885,18 @@ cn_main() {
     fail "No install token given, or not one the panel makes. Copy the command from the panel again."
   [ -n "$PROXY_PORT" ] || PROXY_PORT=$CN_PROXY_DEFAULT
   cn_proxy_port_ok "$PROXY_PORT" || fail "The proxy port must be from ${PORT_MIN} to 65535 and not $CN_NODE_PORT, $CN_REST_PORT or $CN_WIREGUARD_PORT."
+  # The panel's CA: the file itself, at the path its folder really has, and
+  # certificates alone; it is copied readable by all.
   if [ -n "$CA_CERT" ]; then
+    [ ! -L "$CA_CERT" ] || fail "The CA certificate $CA_CERT is a symlink: give the file itself."
     [ -f "$CA_CERT" ] && [ -r "$CA_CERT" ] || fail "Cannot read the CA certificate $CA_CERT"
-    CA_CERT=$(cd "$(dirname "$CA_CERT")" && pwd)/$(basename "$CA_CERT")
+    cn_ca_dir=$(cd "$(dirname "$CA_CERT")" && pwd -P) || fail "Cannot read the CA certificate $CA_CERT"
+    CA_CERT=$cn_ca_dir/$(basename "$CA_CERT")
     check_path "The CA certificate" "$CA_CERT"
+    if grep '^-----BEGIN ' "$CA_CERT" | grep -qv '^-----BEGIN CERTIFICATE-----'; then
+      fail "The CA certificate $CA_CERT holds more than certificates: give the panel's CA certificate alone."
+    fi
+    grep -q '^-----BEGIN CERTIFICATE-----' "$CA_CERT" || fail "The CA certificate $CA_CERT holds no certificate (PEM)."
   fi
   cn_check
   cn_eula
