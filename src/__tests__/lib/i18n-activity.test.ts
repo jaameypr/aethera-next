@@ -193,6 +193,10 @@ describe("the changes of a network's cluster (#63)", () => {
           if (action !== "NETWORK_CLUSTER_APPLIED") expect(label).toContain("vm-b");
         }
       }
+      // Who ended the wait of a removal somebody else may have started.
+      const hurried = formatActivityLabel(t, "NETWORK_NODE_REMOVED", "ben", { ...details, result: "now" });
+      expect(hurried).toMatch(/ben.*vm-b.*Hub/);
+      expect(hurried).not.toBe(formatActivityLabel(t, "NETWORK_NODE_REMOVED", "ben", details));
       const shutOut = [undefined, "failed"].map((result) =>
         formatActivityLabel(t, "NETWORK_NODE_SHUT_OUT", "ada", { ...details, revokedName: "vm-x", ...(result ? { result } : {}) }),
       );

@@ -32,7 +32,7 @@ export const POST = withNetwork<{ key: string; nodeId: string }>(
     if (action === "start" && typeof wait === "boolean") {
       await removeFromNetwork(access.id, node.id, session.userId, { wait });
     } else if (action === "now" || action === "cancel") {
-      if (!(await sayToJob(access.id, node.id, action))) {
+      if (!(await sayToJob(access.id, node.id, action, session.userId))) {
         return Response.json(
           { error: "Nothing waits for this node's services", code: "CLUSTER_NOT_REMOVING" },
           { status: 409, headers: NO_STORE },

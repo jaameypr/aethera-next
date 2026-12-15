@@ -2676,6 +2676,7 @@ export const de = {
       NETWORK_NODE_REMOVED_REQUESTED: "{actor} hat begonnen, den Node {node} aus dem Netzwerk {network} zu entfernen",
       NETWORK_NODE_REMOVED_FAILED: "Der Node {node} konnte nicht aus dem Netzwerk {network} entfernt werden (gestartet von {actor})",
       NETWORK_NODE_REMOVED_CANCELLED: "{actor} hat den Node {node} doch im Netzwerk {network} behalten",
+      NETWORK_NODE_REMOVED_NOW: "{actor} hat das Warten auf die Dienste des Nodes {node} beendet, der das Netzwerk {network} verlässt",
       NETWORK_NODE_STANDALONE: "Der Node {node} des Netzwerks {network} läuft wieder für sich allein (gestartet von {actor})",
       NETWORK_NODE_STANDALONE_REQUESTED: "{actor} hat begonnen, den Node {node} des Netzwerks {network} wieder für sich allein laufen zu lassen",
       NETWORK_NODE_STANDALONE_FAILED:
