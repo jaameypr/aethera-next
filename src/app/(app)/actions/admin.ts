@@ -83,7 +83,7 @@ export async function deleteUserAction(userId: string) {
   return refusing(async () => {
     try {
       await changingAccounts(async () =>
-        userService.deleteUser(userId, await assertMayManageUser(session.userId, userId, "delete")),
+        userService.deleteUser(userId, session.userId, await assertMayManageUser(session.userId, userId, "delete")),
       );
     } catch (err) {
       if (err instanceof OwnsNetworksError) return { ownedNetworks: err.networks };

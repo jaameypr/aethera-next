@@ -102,6 +102,19 @@ describe("the routing limits card", () => {
 });
 
 describe("the held names on the routing limits card (#94)", () => {
+  it("says whose a name is that a CloudNet network gave up (#64)", async () => {
+    const hold = { host: "local", hostName: null, name: "lobby", projectKey: null, network: "Hub", until: "2026-12-15T12:00:00.000Z" };
+    globalThis.fetch = vi.fn(async (url: string) =>
+      ({
+        ok: true,
+        status: 200,
+        json: async () => (String(url).endsWith("/holds") ? { holds: [hold] } : { quota: 20, holdHours: 24, quotaMax: 1000, holdHoursMax: 720 }),
+      }) as Response) as unknown as typeof fetch;
+    render(<AdminDashboardClient data={DATA} canMovePanel />);
+    expect(await screen.findByText("Network Hub")).toBeTruthy();
+    expect(screen.queryByText("A deleted project")).toBeNull();
+  });
+
   it("lists the names held now and releases one with its button", async () => {
     let holds = [
       { host: "local", hostName: null, name: "lobby", projectKey: "alpha", until: "2026-12-15T12:00:00.000Z" },

@@ -58,7 +58,7 @@ export function NetworkCard({ networkKey, name, description, role, nodes, online
         <span aria-hidden className={cn("absolute inset-y-4 left-0 w-1 rounded-r-full", health)} />
         <CardHeader className="pb-4">
           <CardTitle className="flex items-center justify-between gap-2">
-            <span className="truncate">{name}</span>
+            <span className="truncate" title={name}>{name}</span>
             <RoleBadge role={role} />
           </CardTitle>
           <CardDescription className="font-mono text-xs">{networkKey}</CardDescription>

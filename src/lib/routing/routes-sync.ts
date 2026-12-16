@@ -7,6 +7,7 @@ import { getSystemSettings, SystemSettingsModel } from "@/lib/db/models/system-s
 import { ROUTING_PROTOCOL } from "@/host/protocol/messages";
 import type { RoutingState, RoutingWish } from "@/host/types";
 import { hostFor, localHostOff, LOCAL_HOST_ID, onHost, serverRef } from "@/lib/hosts";
+import { localNodeRoute } from "@/lib/nodes/local-node";
 import { isOnline } from "@/lib/nodes/presence";
 import { runnerFactsOf } from "@/lib/nodes/runner-support";
 import { isRoutableContainer } from "./routable";
@@ -98,6 +99,10 @@ export async function speaksRouting(hostId: string): Promise<boolean> {
  * reach by its container's name (isRoutableContainer) is left out (and
  * logged): one such route would make a node's guard refuse the whole wish,
  * and no route of the host would change.
+ *
+ * The panel's own machine also gets the route to its CloudNet node's proxy
+ * (#64); no node's wish ever has that field. A server that has the name
+ * keeps it.
  */
 export async function wishFor(hostId: string): Promise<RoutingWish> {
   const domain = await playersDomainOf(hostId);
@@ -124,7 +129,13 @@ export async function wishFor(hostId: string): Promise<RoutingWish> {
     .filter((server) => claims.get(server.route!.name) === 1 && routable(server))
     .map((server) => ({ name: server.route!.name, server: serverRef(server) }))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
-  return { domain, routes };
+  const cloudnet = hostId === LOCAL_HOST_ID ? await localNodeRoute() : null;
+  if (!cloudnet) return { domain, routes };
+  if (claims.has(cloudnet.name)) {
+    console.error(`[routing] A server of this machine has the name "${cloudnet.name}" of the CloudNet network ${cloudnet.networkId}: it is not routed to CloudNet`);
+    return { domain, routes };
+  }
+  return { domain, routes, cloudnet: { name: cloudnet.name, port: cloudnet.port, proxyProtocol: cloudnet.proxyProtocol } };
 }
 
 async function sendWish(hostId: string, force: boolean, check: boolean): Promise<RoutingState | null> {

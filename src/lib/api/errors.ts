@@ -117,6 +117,28 @@ export class RouteNameHeldError extends HttpError {
 }
 
 /**
+ * A network's template stays as it is, for the links in it on the node of
+ * that name (see networks/template-links): those that were found (with
+ * `more`, there may be others), or null where nobody can say.
+ */
+export class TemplateLinksError extends HttpError {
+  constructor(
+    public readonly node: string,
+    public readonly links: string[] | null,
+    public readonly more = false,
+  ) {
+    super(
+      409,
+      links
+        ? `The template holds links on ${node}, and CloudNet would delete what they lead to: ${links.join(", ")}`
+        : `${node} could not say whether the template holds links, and CloudNet would delete what they lead to`,
+      links ? "TEMPLATE_HAS_LINKS" : "TEMPLATE_LINKS_UNKNOWN",
+    );
+    this.name = "TemplateLinksError";
+  }
+}
+
+/**
  * A server's env refused (400 ENV_KEY_INVALID or ENV_KEY_RESERVED, see
  * reserved-env): the keys it refused, for the page to name them in the
  * user's language.
@@ -211,10 +233,26 @@ const CONFLICT_CODES = new Set<string>([
   "NOT_OPENED",
   "TOO_MANY_PORTS",
   "OPEN_OUTSIDE_PANEL",
+  "FIREWALL_NOT_OURS",
   "HELPER_UNREACHABLE",
+  "HELPER_BUSY",
   "CLOUDNET_UNREACHABLE",
   "REST_AUTH_FAILED",
   "UPDATE_REFUSED",
+  "NO_DISK_ROOM",
+  "FILE_CUT_OFF",
+  // The files and backups of a CloudNet node's static services.
+  "LINK_REFUSED",
+  "FILE_EXISTS",
+  "FILE_CHANGED",
+  "NOT_TEXT",
+  "BACKUP_BUSY",
+  "BACKUP_CHANGED",
+  "FILES_CHANGING",
+  "NOT_ALL_REMOVED",
+  "NODE_UPDATING",
+  "FILES_HELPER_MISSING",
+  "RANGE_TAKEN",
 ]);
 
 /**
@@ -325,6 +363,10 @@ export function errorResponse(error: unknown) {
     if (error.rename) body.rename = true;
   }
   if (error instanceof RouteNameHeldError) body.until = error.until.toISOString();
+  if (error instanceof TemplateLinksError) {
+    body.node = error.node;
+    if (error.links) Object.assign(body, { links: error.links, more: error.more });
+  }
   if (error instanceof EnvKeysError) body.keys = error.keys;
   if (error instanceof ImportLimitError) {
     body.limit = error.limit;

@@ -566,6 +566,8 @@ describe("a guarded host's routing", () => {
       { ...wish, routes: [{ ...route, hostname: "a.example.com" }] },
       { ...wish, default: "survival" },
       { ...wish, "proxy-protocol": true },
+      // The way to CloudNet on the panel's machine (#64): no node takes one.
+      { ...wish, cloudnet: { name: "lobby", port: 44950, proxyProtocol: false } },
       { domain: wish.domain },
       "wish",
       null,

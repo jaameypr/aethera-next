@@ -31,19 +31,34 @@ export const GATEWAY = "172.31.250.1";
 export const REGISTRY = { name: "nodes-test-registry", ip: "172.31.250.10", volume: "nodes-test-registry-data" };
 export const NODE1 = { name: "nodes-test-node1", ip: "172.31.250.21", volume: "nodes-test-node1-docker" };
 export const REGISTRY_ADDRESS = `${REGISTRY.ip}:5000`;
-export const PANEL_PORT = 8443;
-/** Where the stand-ins keep what the harness gives them. */
-export const CA_FILE = "/harness/tls/ca.pem";
-
-// Pinned by digest, as every image the panel's own builds take: they run
-// privileged, and a tag can be moved to other bytes.
-export const DIND_IMAGE =
-  "docker:29.10.1-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679";
-const REGISTRY_IMAGE = "registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373";
+/** Another one for each run of Docker rows beside another. */
+export const PANEL_PORT = Number(process.env.NODES_TEST_PANEL_PORT ?? 8443);
+// Every image below is pinned by digest, as every image the panel's own builds
+// take: they run privileged, and a tag can be moved to other bytes.
 /** The plain machines (and those that boot systemd, privileged) of the opt-in tests. */
 export const DEBIAN_IMAGE =
   "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e";
 export const UBUNTU_IMAGE = "ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391";
+/** Debian as a provider installs it, not cut down for a container. */
+export const DEBIAN_FULL_IMAGE = "debian:12@sha256:1d04200c2ece1d4d75a2a6f8e11ebce7d86a2ae28b34bb2c9cbb3ee9f4953e75";
+/** The oldest Ubuntu a CloudNet node may have. */
+export const JAMMY_IMAGE = "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb";
+/** Stand-ins for the machine the panel runs on (panel-host.ts), each with a Docker of its own. */
+export const PANEL_HOSTS = [
+  { name: "nodes-test-cn-panel", image: DEBIAN_FULL_IMAGE, ip: "172.31.250.33", volume: "nodes-test-cn-panel-docker" },
+  { name: "nodes-test-cn-panel-jammy", image: JAMMY_IMAGE, ip: "172.31.250.35", volume: "nodes-test-cn-panel-jammy-docker" },
+  { name: "nodes-test-cn-panel-noble", image: UBUNTU_IMAGE, ip: "172.31.250.34", volume: "nodes-test-cn-panel-noble-docker" },
+] as const;
+/** The second node of a network whose first is on such a machine: a machine of CloudNet's own. */
+export const PANEL_HOSTS_REMOTE = { name: "nodes-test-cn-panel-remote", ip: "172.31.250.45" } as const;
+/** Another machine on the stand-ins' network, for a moment: one that may set its own routes. */
+export const NEIGHBOUR = "nodes-test-cn-neighbour";
+/** Where the stand-ins keep what the harness gives them. */
+export const CA_FILE = "/harness/tls/ca.pem";
+
+export const DIND_IMAGE =
+  "docker:29.10.1-dind@sha256:788c403e819858c41171119a6fa32ac79431d3ea5b50596a9712a5a7db5a1679";
+const REGISTRY_IMAGE = "registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373";
 const REPO = path.resolve(__dirname, "../../../..");
 
 export interface Harness {
@@ -232,13 +247,13 @@ export function cloudnetRunnerBinary(
     : ["scripts/build-cloudnet-runner.mjs", "--out", dist, "--version", runnerVersion];
   const bundle = spawnSync(process.execPath, build, { cwd: REPO, encoding: "utf-8" });
   if (bundle.status !== 0) throw new Error(`The CloudNet runner's bundle failed: ${bundle.stdout}${bundle.stderr}`);
-  const nodeImage = /^FROM (node:\S+)/m.exec(readFileSync(path.join(REPO, "Dockerfile.runner"), "utf-8"))?.[1];
-  if (!nodeImage) throw new Error("Dockerfile.runner pins no Node image");
+  const nodeImage = pinnedNodeImage();
   log(`Making it a single executable with ${nodeImage}...`);
-  docker(["rm", "-f", "nodes-test-cn-sea"]);
+  // A name for each process: runs beside each other build at the same time.
+  const name = `nodes-test-cn-sea-${process.pid}`;
   must(
     docker(
-      ["run", "--rm", "--name", "nodes-test-cn-sea", "-v", `${REPO}:/w`, "-w", "/w", nodeImage, "node", "--build-sea", `${dist}/sea-config.json`],
+      ["run", "--rm", "--name", name, "-v", `${REPO}:/w`, "-w", "/w", nodeImage, "node", "--build-sea", `${dist}/sea-config.json`],
       { timeoutMs: 600_000 },
     ),
     "the single executable",
@@ -246,6 +261,22 @@ export function cloudnetRunnerBinary(
   const binary = path.join(out, "aethera-runner");
   if (!existsSync(binary)) throw new Error(`No single executable at ${binary}`);
   return binary;
+}
+
+/** The Node image Dockerfile.runner pins. */
+function pinnedNodeImage(): string {
+  const image = /^FROM (node:\S+)/m.exec(readFileSync(path.join(REPO, "Dockerfile.runner"), "utf-8"))?.[1];
+  if (!image) throw new Error("Dockerfile.runner pins no Node image");
+  return image;
+}
+
+/** The image of a player (player-bot.cjs, offline mode), built when there is none yet. */
+export function playerBotImage(): string {
+  const tag = "nodes-test-player-bot";
+  if (docker(["image", "inspect", tag]).status === 0) return tag;
+  const dockerfile = [`FROM ${pinnedNodeImage()}`, "WORKDIR /bot", "RUN npm i --silent --no-audit --no-fund mineflayer@4.39.1"].join("\n");
+  must(docker(["build", "-q", "-t", tag, "-"], { input: dockerfile, timeoutMs: 600_000 }), `build ${tag}`);
+  return tag;
 }
 
 /** Builds the runner image from this checkout in node1 and pushes it to the registry. */
@@ -276,15 +307,18 @@ export function upRegistry(): void {
   registry();
 }
 
-/** Brings up whatever of the harness is missing. */
-export function up(log: (line: string) => void = console.log): Harness {
+/**
+ * Brings up whatever of the harness is missing. `node1: "as it is"` for a run
+ * that only takes its certificates: another one beside it may use the node.
+ */
+export function up(log: (line: string) => void = console.log, o: { node1?: "fresh" | "as it is" } = {}): Harness {
   network();
   registry();
   node1(log);
   const { ip, listenHost } = hostAddress();
   tls(ip, log);
   if (exec(NODE1.name, "test -s /harness/runner-image").status !== 0) buildRunnerImage(log);
-  resetNode1();
+  if (o.node1 !== "as it is") resetNode1();
   return info(listenHost, ip);
 }
 
@@ -446,7 +480,15 @@ export function down(log: (line: string) => void = console.log): void {
     "nodes-test-cn-loop",
     "nodes-test-cn-spike",
     "nodes-test-cn-spike-jammy",
+    // The network that runs, and its player.
+    "nodes-test-live",
+    "nodes-test-live-bot",
+    // A build of the runner that was cut short.
+    ...docker(["ps", "-a", "--filter", "name=^nodes-test-cn-sea-", "--format", "{{.Names}}"]).out.split("\n").filter(Boolean),
     "nodes-test-cn-sea",
+    ...PANEL_HOSTS.map((m) => m.name),
+    PANEL_HOSTS_REMOTE.name,
+    NEIGHBOUR,
   ]) {
     if (exists("container", name)) {
       log(`Removing ${name}`);
@@ -464,6 +506,7 @@ export function down(log: (line: string) => void = console.log): void {
     "nodes-test-fw-debian-docker-containerd",
     "nodes-test-fw-ubuntu-docker",
     "nodes-test-fw-ubuntu-docker-containerd",
+    ...PANEL_HOSTS.flatMap((m) => [m.volume, `${m.volume}-containerd`]),
   ]) {
     if (exists("volume", volume)) docker(["volume", "rm", volume]);
   }

@@ -102,14 +102,23 @@ interface FinishState {
 }
 
 /**
- * Has the panel hand the upload at `base`, all of it there, to its host and
- * follows that job: finished again while its job ends in an error another
- * finish may mend, FINISHES times in all. One only the user can mend
- * (MENDED_BY_THE_USER) is said at once, the upload kept. Resolves with the
- * done job.
+ * Where an upload's pieces go (PUT, and DELETE lets go of it), and where its
+ * finish is asked for.
+ */
+export interface UploadPlace {
+  url: string;
+  finishUrl: string;
+}
+
+/**
+ * Has the panel hand the upload that is finished at `finishUrl`, all of it
+ * there, to its host and follows that job: finished again while its job ends
+ * in an error another finish may mend, FINISHES times in all. One only the
+ * user can mend (MENDED_BY_THE_USER) is said at once, the upload kept.
+ * Resolves with the done job.
  */
 async function finishAndFollow(
-  base: string,
+  finishUrl: string,
   finishBody: Record<string, unknown>,
   options: ServerUploadOptions,
   state: FinishState,
@@ -122,7 +131,7 @@ async function finishAndFollow(
   async function startHandOver(): Promise<string> {
     for (let failures = 0; ; ) {
       if (signal?.aborted) throw new UploadError("cancelled");
-      const res = await fetch(`${base}/finish`, {
+      const res = await fetch(finishUrl, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(finishBody),
@@ -191,12 +200,12 @@ function letGoOfStopped(): void {
 }
 
 /** Takes an upload off those that stopped: it goes on, or is let go of. Says what the panel has of it. */
-function takeStopped(uploadId: string | undefined): { uploadId: string; bytes: number } | null {
+function takeStopped(uploadId: string | undefined): { uploadId: string; base: string; bytes: number } | null {
   const found = uploadId === undefined ? undefined : stopped.get(uploadId);
   if (!found) return null;
   stopped.delete(uploadId!);
   if (stopped.size === 0) window.removeEventListener("pagehide", letGoOfStopped);
-  return { uploadId: uploadId!, bytes: found.bytes };
+  return { uploadId: uploadId!, ...found };
 }
 
 /**
@@ -215,10 +224,21 @@ function takeStopped(uploadId: string | undefined): { uploadId: string; bytes: n
  * page dropped as it was left ends as failed (UPLOAD_DROPPED) when the page
  * is shown again from the back/forward cache.
  */
-export async function uploadToServer(
+export function uploadToServer(
   serverId: string,
   file: Blob,
   purpose: UploadPurpose,
+  finishBody: Record<string, unknown>,
+  options: ServerUploadOptions = {},
+): Promise<FollowedJob> {
+  return uploadTo((uploadId) => placeOf(serverId, uploadId), file, purpose, finishBody, options);
+}
+
+/** The same for any place of the panel's that takes uploads as a server's does (a template of a network). */
+export async function uploadTo(
+  placeFor: (uploadId: string) => UploadPlace,
+  file: Blob,
+  purpose: string,
   finishBody: Record<string, unknown>,
   options: ServerUploadOptions = {},
 ): Promise<FollowedJob> {
@@ -227,7 +247,7 @@ export async function uploadToServer(
   const goOn = takeStopped(options.goOn);
   const uploadId = goOn?.uploadId ?? crypto.randomUUID();
   options.onStarted?.(uploadId);
-  const base = uploadBase(serverId, uploadId);
+  const { url: base, finishUrl } = placeFor(uploadId);
   let ended = false;
   let allSent = false;
   // While a job runs, the hand-over cannot be taken back. A hand-over that
@@ -276,7 +296,7 @@ export async function uploadToServer(
       { onProgress, signal: work.signal, waitMs, from: goOn?.bytes },
     );
     allSent = true;
-    const job = await finishAndFollow(base, finishBody, { ...options, signal: work.signal }, state);
+    const job = await finishAndFollow(finishUrl, finishBody, { ...options, signal: work.signal }, state);
     ended = true;
     return job;
   } catch (caught) {
@@ -316,7 +336,7 @@ export async function finishAgain(
   options: ServerUploadOptions = {},
 ): Promise<FollowedJob> {
   try {
-    return await finishAndFollow(uploadBase(serverId, uploadId), finishBody, options, {
+    return await finishAndFollow(placeOf(serverId, uploadId).finishUrl, finishBody, options, {
       jobRunning: false,
       removed: false,
     });
@@ -327,17 +347,29 @@ export async function finishAgain(
 
 /**
  * Has the panel let go of an upload it keeps (a world whose restore failed,
- * one that stopped at a full disk), which the user will not try again. What does not get through goes with the
- * panel's sweep.
+ * one that stopped at a full disk), which the user will not try again. What
+ * does not get through goes with the panel's sweep.
  */
 export function discardUpload(serverId: string, uploadId: string): Promise<void> {
   takeStopped(uploadId);
-  return fetch(uploadBase(serverId, uploadId), { method: "DELETE" }).then(
+  return letGoAt(placeOf(serverId, uploadId).url);
+}
+
+/** The same for one that stopped at the panel's full disk, wherever it went to. */
+export async function discardStopped(uploadId: string): Promise<void> {
+  const found = takeStopped(uploadId);
+  if (found) await letGoAt(found.base);
+}
+
+function letGoAt(url: string): Promise<void> {
+  return fetch(url, { method: "DELETE" }).then(
     () => {},
     () => {},
   );
 }
 
-function uploadBase(serverId: string, uploadId: string): string {
-  return `/api/servers/${encodeURIComponent(serverId)}/uploads/${encodeURIComponent(uploadId)}`;
+/** Where a server's upload goes. */
+export function placeOf(serverId: string, uploadId: string): UploadPlace {
+  const url = `/api/servers/${encodeURIComponent(serverId)}/uploads/${encodeURIComponent(uploadId)}`;
+  return { url, finishUrl: `${url}/finish` };
 }

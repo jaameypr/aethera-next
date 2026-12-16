@@ -85,6 +85,84 @@ export const PROJECT_LOG_ACTIONS = [
   "NETWORK_MEMBER_REMOVED",
   /** A CloudNet node console command, with its full text (`command`) and `outcome`: requested, hint or refused (`reason`). */
   "NETWORK_CONSOLE_COMMAND",
+  /** The hostname of a network on the panel's router was set, changed or taken away (networkId, networkKey, networkName, from, to, proxyProtocol). */
+  "NETWORK_ROUTE_CHANGED",
+  /** A player was kicked from a network (networkId, networkKey, networkName, playerId, playerName, `reason`, `outcome`: requested or refused with `reason`). */
+  "NETWORK_PLAYER_KICKED",
+  /** A player was sent to a server of a network (the same, with `server` and `task`). */
+  "NETWORK_PLAYER_SENT",
+  /**
+   * A change to a template of a CloudNet network (nodeId, nodeName, `template` as storage/prefix/name; `result: "failed"`
+   * with `error` when it failed, and part of it may have been made): the template made, or deleted with all it held, ...
+   */
+  "NETWORK_TEMPLATE_CREATED",
+  "NETWORK_TEMPLATE_DELETED",
+  /** ... a file written or uploaded (`path`, `size`), ... */
+  "NETWORK_TEMPLATE_FILE_WRITTEN",
+  /** ... a file deleted (`path`), or every file in a folder (`folder: true`, `count`), ... */
+  "NETWORK_TEMPLATE_FILE_DELETED",
+  /** ... a folder made (`path`), ... */
+  "NETWORK_TEMPLATE_FOLDER_CREATED",
+  /** ... a zip unpacked into it (`zip` its name, `count` files of `size` bytes, `paths` some of them, plugins first), ... */
+  "NETWORK_TEMPLATE_UNPACKED",
+  /** ... or it was sent to the other nodes of the cluster, over theirs (`nodes` their names, `away` those it did not reach). */
+  "NETWORK_TEMPLATE_COPIED",
+  /**
+   * An update of the network's CloudNet (networkId, networkKey, networkName, from, to; `result`: started,
+   * updated, failed with `node` and `error`, or `byHand: true` for one done on its node).
+   */
+  "NETWORK_CLOUDNET_UPDATED",
+  /** A network was deleted by its owner (networkId, networkKey, networkName, members, nodes). */
+  "NETWORK_DELETED",
+  /**
+   * A service of a network was started, stopped or restarted (networkId, networkKey, networkName, service, task, static,
+   * nodeId, nodeName; `result`: "requested" until its end is known, "refused" or "unknown"; `created`: CloudNet made it again).
+   */
+  "NETWORK_SERVICE_STARTED",
+  "NETWORK_SERVICE_STOPPED",
+  "NETWORK_SERVICE_RESTARTED",
+  /** A line for a service's console, with its full text (`command`) and `outcome`: requested or refused (`reason`). */
+  "NETWORK_SERVICE_COMMAND",
+  /**
+   * A change to the files of a static service of a CloudNet network (service, nodeId, nodeName, `path`;
+   * `result: "unknown"` when the node did not say whether it was done): a file saved or uploaded (`size`), ...
+   */
+  "NETWORK_FILE_WRITTEN",
+  /** ... a file, or a folder with all that was in it, deleted, ... */
+  "NETWORK_FILE_DELETED",
+  /** ... moved or given another name (`to`), ... */
+  "NETWORK_FILE_MOVED",
+  /** ... or a folder made. */
+  "NETWORK_FOLDER_CREATED",
+  /** A backup of a static service (service, nodeId, nodeName, `backup`; `result`: failed or unknown) was started, ... */
+  "NETWORK_BACKUP_CREATED",
+  /** ... put back into its service, ... */
+  "NETWORK_BACKUP_RESTORED",
+  /** ... or deleted (`byRule: true`: by the network's rule for how many are kept, or how long). */
+  "NETWORK_BACKUP_DELETED",
+  /** How many backups a network keeps of each service, and how long (`keep`, `days`; null for no limit). */
+  "NETWORK_BACKUP_RULE_CHANGED",
+  /** An admin added a node to a network, and got its install command (networkId, networkName, nodeId, nodeName). */
+  "NETWORK_NODE_ADDED",
+  /** An admin set where the others reach a node's WireGuard (the same, `endpoint`: address and port, or null for where it calls from). */
+  "NETWORK_NODE_ENDPOINT",
+  /**
+   * A change of a network's cluster (#63; the same, with `result`: requested,
+   * failed (`error`, `nodes`, `reason`) or cancelled; none when it is done,
+   * then `unreached` names nodes that were away). Connecting a node, giving
+   * all of them the others' addresses again, removing one, and taking the
+   * last one back to 127.0.0.1.
+   */
+  "NETWORK_NODE_CONNECTED",
+  "NETWORK_CLUSTER_APPLIED",
+  "NETWORK_NODE_REMOVED",
+  "NETWORK_NODE_STANDALONE",
+  /**
+   * A node (nodeId, nodeName) has a revoked one (`revokedId`, `revokedName`)
+   * of its network as a WireGuard peer no more; `result: "failed"` (`away`,
+   * `reason`): it may still have. By who revoked that one.
+   */
+  "NETWORK_NODE_SHUT_OUT",
 ] as const;
 
 export { NODES_LOG_KEY } from "@/lib/constants/nodes";

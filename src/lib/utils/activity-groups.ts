@@ -6,7 +6,7 @@ import type { ProjectLogAction } from "@/lib/db/models/project-log";
  * (server / backup / members / project) so the filter UI can offer both a
  * one-click group toggle and per-action precision.
  */
-export type ActionGroupKey = "server" | "backup" | "member" | "project" | "node" | "network";
+export type ActionGroupKey = "server" | "backup" | "member" | "project" | "node" | "network" | "networkCluster";
 
 export interface ActionGroup {
   key: ActionGroupKey;
@@ -85,7 +85,47 @@ export const ACTION_GROUPS: ActionGroup[] = [
   },
   {
     key: "network",
-    actions: ["NETWORK_CREATED", "NETWORK_UPDATED", "NETWORK_CONSOLE_COMMAND"],
+    actions: [
+      "NETWORK_CREATED",
+      "NETWORK_UPDATED",
+      "NETWORK_CONSOLE_COMMAND",
+      "NETWORK_ROUTE_CHANGED",
+      "NETWORK_PLAYER_KICKED",
+      "NETWORK_PLAYER_SENT",
+      "NETWORK_TEMPLATE_CREATED",
+      "NETWORK_TEMPLATE_DELETED",
+      "NETWORK_TEMPLATE_FILE_WRITTEN",
+      "NETWORK_TEMPLATE_FILE_DELETED",
+      "NETWORK_TEMPLATE_FOLDER_CREATED",
+      "NETWORK_TEMPLATE_UNPACKED",
+      "NETWORK_TEMPLATE_COPIED",
+      "NETWORK_CLOUDNET_UPDATED",
+      "NETWORK_DELETED",
+      "NETWORK_SERVICE_STARTED",
+      "NETWORK_SERVICE_STOPPED",
+      "NETWORK_SERVICE_RESTARTED",
+      "NETWORK_SERVICE_COMMAND",
+      "NETWORK_FILE_WRITTEN",
+      "NETWORK_FILE_DELETED",
+      "NETWORK_FILE_MOVED",
+      "NETWORK_FOLDER_CREATED",
+      "NETWORK_BACKUP_CREATED",
+      "NETWORK_BACKUP_RESTORED",
+      "NETWORK_BACKUP_DELETED",
+      "NETWORK_BACKUP_RULE_CHANGED",
+    ],
+  },
+  {
+    key: "networkCluster",
+    actions: [
+      "NETWORK_NODE_ADDED",
+      "NETWORK_NODE_CONNECTED",
+      "NETWORK_NODE_ENDPOINT",
+      "NETWORK_CLUSTER_APPLIED",
+      "NETWORK_NODE_REMOVED",
+      "NETWORK_NODE_STANDALONE",
+      "NETWORK_NODE_SHUT_OUT",
+    ],
   },
 ];
 

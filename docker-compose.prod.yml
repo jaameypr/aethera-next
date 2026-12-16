@@ -40,9 +40,12 @@ services:
       - mongo-data:/data/db
     mem_limit: ${MONGO_MEM_LIMIT:-512m}
     memswap_limit: ${MONGO_MEM_LIMIT:-512m}
+    # ping needs no login. With one, every user of the machine could read the
+    # password in the process list. By the container's own name: on localhost
+    # MongoDB answers already while its first start sets it up.
     healthcheck:
       test: >-
-        mongosh -u "$$MONGO_INITDB_ROOT_USERNAME" -p "$$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --quiet --eval "db.adminCommand('ping')"
+        mongosh --host "$$(hostname)" --quiet --eval "db.adminCommand('ping')"
       interval: 10s
       timeout: 5s
       retries: 5

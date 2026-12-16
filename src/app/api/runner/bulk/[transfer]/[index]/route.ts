@@ -9,7 +9,7 @@ import {
   TOTAL_HASH_HEADER,
 } from "@/host/protocol/messages";
 import { findTransfer, keepTransfer, pieceOnItsWay, type PieceMeta } from "@/lib/nodes/bulk";
-import { authenticateRunner, runnerJson, runnerRoute, serversOnly } from "@/lib/nodes/gateway";
+import { authenticateRunner, runnerJson, runnerRoute } from "@/lib/nodes/gateway";
 import { GatewayError, readBytes, takeLargeBodySlot } from "@/lib/nodes/limits";
 
 export const dynamic = "force-dynamic";
@@ -53,10 +53,12 @@ function meta(req: Request): PieceMeta {
  * let in before a byte of it is read (in order, one per transfer at a time,
  * when its reader has room), and a node has at most two pieces read and
  * handed on at once: what has to wait is asked for again (429), unread.
+ *
+ * For a runner of either role: a CloudNet node's templates, files and
+ * backups come this way too. A transfer is one node's alone (findTransfer).
  */
 export const PUT = runnerRoute<Context>(async (req, { params }) => {
-  // A CloudNet runner has no transfers: refused before a byte is read.
-  const { nodeId } = serversOnly(await authenticateRunner(req));
+  const { nodeId } = await authenticateRunner(req);
   const { transfer, index } = await piece(params);
   const upload = findTransfer(transfer, index, nodeId, "upload");
   if (!upload) throw new GatewayError(404, "No such piece");
@@ -96,7 +98,7 @@ export const PUT = runnerRoute<Context>(async (req, { params }) => {
 
 /** GET /api/runner/bulk/<transfer>/<index> — one piece of what the panel sends the node, with its checksum. */
 export const GET = runnerRoute<Context>(async (req, { params }) => {
-  const { nodeId } = serversOnly(await authenticateRunner(req));
+  const { nodeId } = await authenticateRunner(req);
   const { transfer, index } = await piece(params);
   const download = findTransfer(transfer, index, nodeId, "download");
   if (!download) throw new GatewayError(404, "No such piece");

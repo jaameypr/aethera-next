@@ -29,7 +29,8 @@ export async function logNetworkAction(
  * cannot be written, nothing changes (it throws). When `apply` throws, the
  * change may or may not have happened, so the entry stays, marked
  * `result: "unknown"`: an entry too many is the safe side, a change without
- * one is not.
+ * one is not. `resultOf` is for a caller that can say more than that from
+ * what was thrown.
  */
 export async function changeWithEntry(
   networkId: string,
@@ -37,13 +38,14 @@ export async function changeWithEntry(
   actorId: string,
   details: Record<string, unknown>,
   apply: () => Promise<boolean>,
+  resultOf: (err: unknown) => string = () => "unknown",
 ): Promise<boolean> {
   const entryId = await logNetworkAction(networkId, action, actorId, details);
   let applied: boolean;
   try {
     applied = await apply();
   } catch (err) {
-    await ProjectLogModel.updateOne({ _id: entryId }, { $set: { "details.result": "unknown" } }).catch((e: unknown) =>
+    await ProjectLogModel.updateOne({ _id: entryId }, { $set: { "details.result": resultOf(err) } }).catch((e: unknown) =>
       console.warn(`[networks] An entry (${action}) for a change with an unknown outcome could not be marked:`, e),
     );
     throw err;

@@ -116,13 +116,19 @@ describe("a node's role", () => {
     expect((await NodeModel.findById(node._id).lean())?.cloudnetVersion).toBe("4.0.0-RC17");
   });
 
-  it("gives a network one live node: a revoked one frees it", async () => {
-    const first = await NodeModel.create({ name: "n1", createdBy: someone, role: "cloudnet", network });
-    await expect(NodeModel.create({ name: "n2", createdBy: someone, role: "cloudnet", network })).rejects.toThrow(
-      /duplicate/i,
-    );
-    await NodeModel.updateOne({ _id: first._id }, { state: "revoked", revokedAt: new Date() });
-    await expect(NodeModel.create({ name: "n2", createdBy: someone, role: "cloudnet", network })).resolves.toBeTruthy();
+  it("gives a network as many nodes as it likes, each with an address of its own", async () => {
+    const place = (address: string) => ({ state: "member" as const, address, outdated: false });
+    const add = (name: string, net: mongoose.Types.ObjectId, address?: string) =>
+      NodeModel.create({ name, createdBy: someone, role: "cloudnet", network: net, ...(address ? { cluster: place(address) } : {}) });
+    await add("n1", network, "10.64.1.1");
+    await add("n2", network);
+    await add("n3", network);
+    await expect(add("n4", network, "10.64.1.1")).rejects.toThrow(/duplicate/i);
+    // A removed one keeps its address from coming back.
+    await NodeModel.updateOne({ name: "n1" }, { $set: { state: "removed" } });
+    await expect(add("n5", network, "10.64.1.1")).rejects.toThrow(/duplicate/i);
+    await expect(add("n6", new mongoose.Types.ObjectId(), "10.64.1.1")).resolves.toBeTruthy();
+    await expect(NodeModel.create({ name: "n7", createdBy: someone, role: "cloudnet", network, cluster: { state: "boss", address: "10.64.1.9", outdated: false } })).rejects.toThrow();
   });
 
   it("reads as missing on a record from before roles: every reader takes that as servers", async () => {

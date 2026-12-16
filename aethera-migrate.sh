@@ -278,13 +278,14 @@ wait_mongo() {
 }
 
 # Runs JavaScript in the panel's database. Values go in through the
-# environment (AETHERA_*), never into the script text.
+# environment (AETHERA_*), never into the script text. So does the login: in
+# the arguments every user of the machine could read it.
 mongo_eval() { # mongo_eval JS [VAR=VALUE ...]
   local js="$1"; shift
   local envs=(-e "AETHERA_JS=$js") kv
   for kv in "$@"; do envs+=(-e "$kv"); done
   docker exec "${envs[@]}" aethera-mongo sh -c \
-    'exec mongosh -u "$MONGO_INITDB_ROOT_USERNAME" -p "$MONGO_INITDB_ROOT_PASSWORD" --authenticationDatabase admin --quiet aethera --eval "$AETHERA_JS"'
+    'exec mongosh --quiet aethera --eval "void db.getSiblingDB(\"admin\").auth(process.env.MONGO_INITDB_ROOT_USERNAME, process.env.MONGO_INITDB_ROOT_PASSWORD)" --eval "$AETHERA_JS"'
 }
 
 # Stops the database, and checks it stopped cleanly.
@@ -979,6 +980,16 @@ valid_module_ref() { # valid_module_ref MODULE REF PANEL_REF
   return 0
 }
 
+# CloudNet runs plugins from the internet. Beside a panel that is safe only
+# with the walls of a node that was installed there for it (its role names it
+# "local"). Any other CloudNet of this machine's could reach the panel and its
+# database.
+open_cloudnet_here() {
+  local role=/etc/aethera-runner/role unit=/etc/systemd/system/cloudnet.service
+  if [ -e "$role" ] && grep -qx local "$role"; then return 1; fi
+  { [ -e "$role" ] && grep -qx cloudnet "$role"; } || [ -e "$unit" ]
+}
+
 cmd_restore() {
   local bundle="" a
   while [ $# -gt 0 ]; do
@@ -997,6 +1008,8 @@ cmd_restore() {
   root_only "$bundle" ||
     die "The bundle $bundle, or a folder above it, can be changed by a user other than root: only root can change a bundle that is restored. Move it, e.g.: sudo mv $bundle /root/"
   need_docker
+  ! open_cloudnet_here ||
+    die "CloudNet runs on this machine, and nothing would keep it away from the panel and its database. Move the panel to another machine, or remove CloudNet first (a node of a panel: on its page there, Remove) and add it again from the panel. Nothing was changed."
   gpg_setup
 
   # The helper first: the MongoDB image the panel uses.

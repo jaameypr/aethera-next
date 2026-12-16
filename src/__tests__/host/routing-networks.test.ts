@@ -8,7 +8,7 @@ import {
   projectNetworks,
   cleanUpProjectNetworks,
 } from "@/host/routing/networks";
-import { parseRoutingSubnet, ROUTER_NAME, ROUTER_NET } from "@/host/rules/routing";
+import { parseRoutingSubnet, ROUTER_BRIDGE, ROUTER_NAME, ROUTER_NET } from "@/host/rules/routing";
 import { HostError } from "@/host/errors";
 
 const DEFAULT = parseRoutingSubnet(undefined);
@@ -26,6 +26,20 @@ describe("project networks", () => {
     expect(docker.calls.filter((c) => c.startsWith("createNetwork"))).toEqual([`createNetwork ${ROUTER_NET}`]);
     expect(docker.networks.get(ROUTER_NET)?.labels).toEqual({ "aethera.type": "router-net" });
     expect(docker.networks.get(ROUTER_NET)?.subnets).toEqual([]);
+  });
+
+  it("gives the router's network a bridge of one name, again after routing was off, and no project's", async () => {
+    const docker = new FakeRoutingDocker();
+    await ensureRouterNetwork(docker);
+    await docker.removeNetwork(ROUTER_NET);
+    docker.bridges.clear();
+    await ensureRouterNetwork(docker);
+    await ensureProjectNetwork(docker, "p1", DEFAULT);
+    expect([...docker.bridges]).toEqual([[ROUTER_NET, ROUTER_BRIDGE]]);
+    // What Linux takes for an interface, and the install script's firewall for a bridge of Docker's.
+    expect(ROUTER_BRIDGE).toMatch(/^br-[a-z-]{1,12}$/);
+    // Never one Docker would make itself.
+    expect(ROUTER_BRIDGE).not.toMatch(/^br-[0-9a-f]{12}$/);
   });
 
   it("takes the lowest /24 that no network overlaps", async () => {

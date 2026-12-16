@@ -159,20 +159,20 @@
   --accent: rgb(15 23 42 / 0.07);
   --accent-foreground: #0d1424;
 
-  --brand: #047857;
+  --brand: #036b4c;
   --brand-foreground: #ffffff;
   --brand-muted: rgb(16 185 129 / 0.16);
 
-  --success: #15803d;
+  --success: #166d38;
   --success-foreground: #ffffff;
   --success-muted: rgb(34 197 94 / 0.16);
-  --warning: #b45309;
+  --warning: #a14807;
   --warning-foreground: #ffffff;
   --warning-muted: rgb(245 158 11 / 0.18);
   --info: #1d4ed8;
   --info-foreground: #ffffff;
   --info-muted: rgb(59 130 246 / 0.14);
-  --destructive: #c81e1e;
+  --destructive: #b91c1c;
   --destructive-foreground: #ffffff;
   --destructive-muted: rgb(239 68 68 / 0.13);
 
@@ -567,6 +567,11 @@
   li a[href] {
     min-height: 0;
   }
+  /* A box or a switch keeps its shape: its label is the target. */
+  [role="checkbox"],
+  [role="switch"] {
+    min-height: 0;
+  }
 }
 
 /* ---------------------------------------------------------------- */
@@ -731,6 +736,14 @@
   width: 28px;
   height: 28px;
   margin-inline-end: 6px;
+}
+
+/* The light ones are a little too pale to read there. */
+html [data-sonner-toaster][data-sonner-theme="light"] {
+  --success-text: var(--success);
+  --info-text: var(--info);
+  --warning-text: var(--warning);
+  --error-text: var(--destructive);
 }
 
 /* Icons are nudged a pixel to the left there; a mob sits on the pixel grid. */

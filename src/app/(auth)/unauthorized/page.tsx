@@ -18,7 +18,7 @@ export default async function UnauthorizedPage() {
         <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-xl bg-destructive-muted text-destructive">
           <ShieldAlert className="h-6 w-6" />
         </div>
-        <CardTitle>{t("auth.unauthorized.title")}</CardTitle>
+        <CardTitle role="heading" aria-level={1}>{t("auth.unauthorized.title")}</CardTitle>
         <CardDescription>
           {t("auth.unauthorized.description")}
         </CardDescription>

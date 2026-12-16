@@ -41,14 +41,51 @@ export type HostErrorCode =
    * the panel did not add): the panel neither opens nor closes it.
    */
   | "OPEN_OUTSIDE_PANEL"
+  /**
+   * A port on the CloudNet node of the panel's own machine (#64): the
+   * firewall there is its owner's, so nothing is opened or closed from the
+   * panel.
+   */
+  | "FIREWALL_NOT_OURS"
   /** The root helper of a CloudNet node did not answer. */
   | "HELPER_UNREACHABLE"
+  /** The runner's line to the root helper was taken: the order was not sent, so nothing changed. */
+  | "HELPER_BUSY"
   /** CloudNet's REST API on the node did not answer. */
   | "CLOUDNET_UNREACHABLE"
   /** CloudNet's REST API did not take the runner's credentials. */
   | "REST_AUTH_FAILED"
+  /** A CloudNet node's disk has no room for what an order would write to it. */
+  | "NO_DISK_ROOM"
+  /** CloudNet stopped in the middle of writing a file of a template: what it had written was removed. */
+  | "FILE_CUT_OFF"
   /** A build a CloudNet runner is not replaced with: not signed, not newer, not the one ordered, or one is under way. */
-  | "UPDATE_REFUSED";
+  | "UPDATE_REFUSED"
+  // The files and backups of a CloudNet node's static services.
+  /** The path is a link, leads through one, or names a pipe or a device: never followed, never opened. */
+  | "LINK_REFUSED"
+  /** Something has the name already that a folder or a moved file is to get. */
+  | "FILE_EXISTS"
+  /** A text was to be saved over a file that is another one than it was read from. */
+  | "FILE_CHANGED"
+  /** A folder was to be removed and something in it could not be: the rest of it may be gone. */
+  | "NOT_ALL_REMOVED"
+  /** A file opened as text that is none. */
+  | "NOT_TEXT"
+  /** The disk has no room for it, with a margin left free. */
+  | "NO_DISK_ROOM"
+  /** Another backup or restore of the service is under way, the backup is being used, or the service still runs. */
+  | "BACKUP_BUSY"
+  /** The archive on the node is not the one that was made: it is damaged, or somebody changed it. */
+  | "BACKUP_CHANGED"
+  /** A file of the service is being changed, so no backup of it is restored now. */
+  | "FILES_CHANGING"
+  /** CloudNet or the runner of the node is being updated: no backup is made or restored meanwhile. */
+  | "NODE_UPDATING"
+  /** The node has no files helper: it was installed before there was one. */
+  | "FILES_HELPER_MISSING"
+  /** A cluster's range that holds an address or a network a CloudNet node uses already. */
+  | "RANGE_TAKEN";
 
 /** What removing a container only if it is stopped refuses a running one with. */
 export const CONTAINER_RUNNING_TEXT = "The container is running: it is not removed";
@@ -170,3 +207,10 @@ export class JobInputError extends Error {
     this.name = "JobInputError";
   }
 }
+
+/**
+ * What a runner without HELPER_BUSY said for an order it did not send (it used
+ * HELPER_UNREACHABLE): the panel reads that text as HELPER_BUSY.
+ */
+export const HELPER_NOT_SENT_TEXT =
+  "The CloudNet helper is still at work on an earlier request, so this one was not sent: try again in a minute";

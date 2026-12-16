@@ -23,7 +23,9 @@ import { link, open, rename, unlink } from "node:fs/promises";
  * (the other's new one) puts it back (link: the same file, so its holder
  * still lets it go) and waits for it. That holds for two takers, the most
  * the socket starts; a third (root by hand) could slip in while the lock is
- * moved aside, and then finds the put-back refused.
+ * moved aside. Then the put-back is refused for the taker, but the third and
+ * the original holder both hold until the holder lets go. Only root can be
+ * such a third: the lock's folder is root's.
  */
 
 const NO_FOLLOW = process.platform === "win32" ? 0 : constants.O_NOFOLLOW;
@@ -46,6 +48,8 @@ export interface LockOptions {
   onLeftBehind?: () => void;
   /** For tests: runs after a lock is judged stale, before it is moved aside. */
   beforeTakeover?: () => Promise<void>;
+  /** For tests: runs after the moved lock is judged held, before it is put back. */
+  beforePutBack?: () => Promise<void>;
 }
 
 const BOOK_LOCK = "The port book's lock";
@@ -97,7 +101,7 @@ async function stateOf(file: string, staleMs: number, what: string): Promise<"go
  * so of two takers only one has it; a lock that is held after all (a
  * taker's new one) is put back as it was. Resolves to whether it removed it.
  */
-async function takeOver(file: string, staleMs: number, what: string): Promise<boolean> {
+async function takeOver(file: string, staleMs: number, what: string, beforePutBack?: () => Promise<void>): Promise<boolean> {
   const aside = `${file}.${process.pid}-${randomBytes(6).toString("hex")}`;
   try {
     await rename(file, aside);
@@ -106,9 +110,12 @@ async function takeOver(file: string, staleMs: number, what: string): Promise<bo
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw new Error(`${what}, left behind, cannot be moved aside (${(err as NodeJS.ErrnoException).code ?? "error"})`);
   }
-  const held = (await stateOf(aside, staleMs, what)) === "held";
+  // A judgment that fails is held: a live lock must not stay aside, and the
+  // put-back is the safe way out.
+  const held = (await stateOf(aside, staleMs, what).catch(() => "held" as const)) === "held";
   if (held) {
     // Not a stale lock: another taker's, taken since. Back, as the same file.
+    await beforePutBack?.();
     try {
       await link(aside, file);
     } catch (err) {
@@ -137,7 +144,7 @@ export async function takeLock(file: string, o: LockOptions): Promise<() => Prom
       const state = await stateOf(file, o.staleMs, what);
       if (state === "stale") {
         await o.beforeTakeover?.();
-        if (await takeOver(file, o.staleMs, what)) o.onLeftBehind?.();
+        if (await takeOver(file, o.staleMs, what, o.beforePutBack)) o.onLeftBehind?.();
         continue;
       }
       if (state === "gone") continue;

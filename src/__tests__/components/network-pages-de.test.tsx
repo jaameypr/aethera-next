@@ -60,6 +60,6 @@ describe("the network pages in German", () => {
     expect(screen.getByText("Wartet auf Installation")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Node hinzufügen" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Neuer Befehl lobby-2" })).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Widerrufen lobby-1" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Sperren lobby-1" })).toBeTruthy();
   });
 });

@@ -49,9 +49,22 @@ export const HELPER_SEND_MIN_MS = 15_000;
  */
 export const HELPER_UPDATE_ASK_MAX_MS = 90_000;
 export const HELPER_UPDATE_SEND_MIN_MS = 60_000;
+/** The same two for a cluster's verbs: the peers of a large one are dozens of firewall rules. */
+export const HELPER_WIREGUARD_ASK_MAX_MS = 80_000;
+export const HELPER_WIREGUARD_SEND_MIN_MS = 45_000;
+const CLUSTER_VERBS: ReadonlySet<HelperRequest["verb"]> = new Set([
+  "cluster",
+  "wireguard",
+  "wireguardKeep",
+  "wireguardOff",
+  "clusterConfig",
+  "clusterLocal",
+  "stopCloudnet",
+]);
 
 /** How long a request may take the runner, and how much of that must be left when its turn comes. */
 export function askLimits(r: HelperRequest): { maxMs: number; sendMinMs: number } {
+  if (CLUSTER_VERBS.has(r.verb)) return { maxMs: HELPER_WIREGUARD_ASK_MAX_MS, sendMinMs: HELPER_WIREGUARD_SEND_MIN_MS };
   return r.verb === "update"
     ? { maxMs: HELPER_UPDATE_ASK_MAX_MS, sendMinMs: HELPER_UPDATE_SEND_MIN_MS }
     : { maxMs: HELPER_ASK_MAX_MS, sendMinMs: HELPER_SEND_MIN_MS };
@@ -78,7 +91,15 @@ function lineOf(r: HelperRequest): string {
       ? { verb: r.verb, port: r.port, proto: r.proto }
       : r.verb === "update"
         ? { verb: r.verb, version: r.version }
-        : { verb: r.verb };
+        : r.verb === "updateCloudnet"
+          ? { verb: r.verb, id: r.id, version: r.version }
+          : r.verb === "wireguard"
+            ? { verb: r.verb, address: r.address, range: r.range, peers: r.peers }
+            : r.verb === "wireguardKeep"
+              ? { verb: r.verb, peers: r.peers }
+              : r.verb === "clusterConfig"
+                ? { verb: r.verb, clusterId: r.clusterId, self: r.self, nodes: r.nodes, restart: r.restart }
+                : { verb: r.verb };
   return `${JSON.stringify(sent)}\n`;
 }
 
@@ -161,7 +182,7 @@ export async function askHelper(
 ): Promise<HelperCall> {
   const socketPath = o.socketPath ?? (process.env.AETHERA_CLOUDNET_HELPER_SOCKET || HELPER_SOCKET);
   const { maxMs } = askLimits(r);
-  const timeoutMs = o.timeoutMs ?? (r.verb === "update" ? maxMs : TIMEOUT_MS);
+  const timeoutMs = o.timeoutMs ?? (r.verb === "update" || CLUSTER_VERBS.has(r.verb) ? maxMs : TIMEOUT_MS);
   const holdMaxMs = o.holdMaxMs ?? helperRuntimeMaxMs(r);
   const deadline = Date.now() + Math.min(o.totalMs ?? maxMs, maxMs);
   const line = lineOf(r);

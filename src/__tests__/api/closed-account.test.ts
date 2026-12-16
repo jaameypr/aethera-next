@@ -69,7 +69,7 @@ afterEach(() => vi.useRealTimers());
 const CLOSED = [
   ["disabled", () => users.setEnabled(ID, false)],
   ["disabled by an edit", () => users.updateUser(ID, { enabled: false })],
-  ["deleted", () => users.deleteUser(ID)],
+  ["deleted", () => users.deleteUser(ID, ID)],
 ] as const;
 
 const tokenOf = async (userId: string) => (await jwt.signAccessToken(userId, [])).token;
@@ -297,13 +297,13 @@ describe("every part of the panel", () => {
   it("says what a stream was opened with, for the guards to ask it again", () => {
     // withPermission asks for its permission itself; withAuth knows of the account only.
     const told = [...naming(/\ballowed: /), ...naming(/\bwithPermission\(/)];
-    const streaming = naming(/\bsseResponse\(/).filter((file) => file.startsWith("app/"));
-    expect(streaming.length).toBeGreaterThan(3);
-    // A network's console looks at its right again itself, and says why it ends.
-    // A runner has no account: its stream ends with its own session.
+    const streaming = naming(/\bsseResponse\(/);
+    expect(streaming.filter((file) => file.startsWith("app/")).length).toBeGreaterThan(3);
     expect(streaming.filter((file) => !told.includes(file))).toEqual([
-      "app/api/networks/[key]/console/stream/route.ts",
+      // A runner has no account: its stream ends with its own session.
       "app/api/runner/channel/route.ts",
+      // A network's streams look at their right again themselves (check), and say why they end.
+      "lib/networks/guarded-stream.ts",
     ]);
   });
 });

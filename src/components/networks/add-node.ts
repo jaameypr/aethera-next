@@ -22,24 +22,37 @@ export function isProxyPortText(value: string): boolean {
   return port >= 1024 && port <= 65535 && !RESERVED_PORTS.has(port);
 }
 
+/** Where the proxy and CloudNet's services listen on the panel's own machine, as its install sets them up. */
+export const LOCAL_PROXY_PORT = 44950;
+export const LOCAL_SERVICE_PORTS = { from: 44955, to: 45954 } as const;
+
+/** A proxy port the panel takes for its own machine: also none of the services'. */
+export function isLocalProxyPortText(value: string): boolean {
+  if (!isProxyPortText(value)) return false;
+  const port = Number(value.trim());
+  return port < LOCAL_SERVICE_PORTS.from || port > LOCAL_SERVICE_PORTS.to;
+}
+
 export type AddResult = { ok: true; added: AddedNode } | { ok: false; text: string };
 
 /**
  * Adds a CloudNet node to the network (or asks again for a pending node of
  * that name: a new command). The failure comes back as the text to show.
+ * `local`: the command for the panel's own machine (#64).
  */
 export async function addNetworkNode(
   networkKey: string,
   name: string,
   proxyPort: number,
   t: TFunction,
+  options: { local?: boolean } = {},
 ): Promise<AddResult> {
   const generic = t("networks.nodes.errors.add");
   try {
     const res = await fetch(`/api/networks/${networkKey}/nodes`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, proxyPort }),
+      body: JSON.stringify({ name, proxyPort, ...(options.local ? { local: true } : {}) }),
     });
     const body = (await res.json().catch(() => ({}))) as Partial<AddedNode> & FailedBody;
     if (!res.ok) return { ok: false, text: networkErrorText(body, t, generic) };

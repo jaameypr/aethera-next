@@ -107,6 +107,23 @@ describe("closing a port", () => {
   });
 });
 
+describe("on the panel's own machine", () => {
+  const HERE: CloudnetConfig = {
+    ...CONFIG,
+    proxyPort: 44950,
+    local: { servicePorts: [44955, 45954], memoryMaxMb: 4096, proxyAddress: "172.17.0.1" },
+  };
+
+  it.each(PROTOS)("no port is opened or closed over %s, whatever it is, and before every other rule", (proto) => {
+    for (const port of [80, 1410, 2222, 25570, 44950, 44960]) {
+      expect(openProblem(spec(port, proto), HERE, []), `${port}/${proto}`).toBe("FIREWALL_NOT_OURS");
+      expect(openProblem(spec(port, proto), HERE, [spec(port, proto)]), `${port}/${proto}`).toBe("FIREWALL_NOT_OURS");
+      expect(closeProblem(spec(port, proto), HERE, [spec(port, proto)]), `${port}/${proto}`).toBe("FIREWALL_NOT_OURS");
+      expect(closeProblem(spec(port, proto), HERE, []), `${port}/${proto}`).toBe("FIREWALL_NOT_OURS");
+    }
+  });
+});
+
 describe("the list", () => {
   it("names the opened ports, and SSH's and the proxy's as fixed over tcp, sorted", () => {
     const list = portList({ ...CONFIG, sshPorts: [2222, 22] }, [spec(30001, "udp"), spec(25570), spec(30001, "tcp")]);

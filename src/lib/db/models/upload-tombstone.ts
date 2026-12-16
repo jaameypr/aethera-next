@@ -8,7 +8,7 @@ import mongoose, { Schema, type Document, type Model } from "mongoose";
  */
 export interface IUploadTombstone extends Document {
   owner: string;
-  /** "<kind>:<uploadId>", kind being server, import or pack. */
+  /** "<kind>:<uploadId>", with the kind of upload-tombstones.ts. */
   key: string;
   expiresAt: Date;
 }

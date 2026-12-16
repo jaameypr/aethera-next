@@ -18,6 +18,7 @@ import {
   writeConsoleHistory,
 } from "@/lib/utils/console-history";
 import { visibleText } from "@/lib/utils/visible-text";
+import { takeConsoleInserts } from "./console-insert";
 
 /**
  * The console of a network's CloudNet node (#57): its live log, and one
@@ -26,7 +27,8 @@ import { visibleText } from "@/lib/utils/visible-text";
  * Everything shown here is text of CloudNet, of players or of plugins, or
  * what somebody typed: it is only ever a text child, never markup. Nothing
  * is sent but by Enter or the Send button: a paste of several lines keeps
- * the first one and says so, and a hint's commands only fill the input.
+ * the first one and says so, and the commands of a hint, a note or the first
+ * steps only fill the input.
  *
  * The answers of commands come with the request that sent them: CloudNet
  * does not write them to its log, so the stream never repeats them.
@@ -62,6 +64,12 @@ const HINT_TEXTS: Record<DialogHintId, string> = {
 };
 const NOTE_TEXTS: Record<ConsoleNoteId, string> = {
   "create-many": "networkConsole.notes.createMany",
+  "proxy-task": "networkFirstSteps.notes.proxyTask",
+  "server-task": "networkFirstSteps.notes.serverTask",
+  "install-runs": "networkFirstSteps.notes.installRuns",
+  "public-proxy": "networkFirstSteps.notes.publicProxy",
+  "public-server": "networkFirstSteps.notes.publicServer",
+  "public-unknown": "networkFirstSteps.notes.publicUnknown",
 };
 /** Why a command was not sent, by the answer's code (and reason). */
 const ERROR_TEXTS: Record<string, string> = {
@@ -114,7 +122,8 @@ const STOPPED_TEXTS: Record<Stopped["why"], string> = {
 };
 
 type NewRow =
-  | { kind: "log" | "echo" | "answer" | "gap" | "note" | "error"; text: string }
+  | { kind: "log" | "echo" | "answer" | "gap" | "error"; text: string }
+  | { kind: "note"; text: string; suggestions?: string[] }
   | { kind: "hint"; text: string; suggestions: string[] };
 type Row = NewRow & { id: number };
 
@@ -123,9 +132,9 @@ const ROW_CLASS: Record<Row["kind"], string> = {
   echo: "mt-1 text-brand",
   answer: "text-foreground",
   gap: "my-1 text-center text-xs text-warning",
-  note: "font-sans text-xs text-warning",
-  error: "font-sans text-xs text-destructive",
-  hint: "my-1 font-sans text-sm text-foreground",
+  note: "break-words font-sans text-xs text-warning",
+  error: "break-words font-sans text-xs text-destructive",
+  hint: "my-1 break-words font-sans text-sm text-foreground",
 };
 
 /** The level of a line of CloudNet's log: "[15.12 05:07:13.536] WARN : …". */
@@ -158,12 +167,13 @@ function useSteady(connected: boolean): boolean {
 /** One row. Memoized: new output renders only the new rows. */
 const ConsoleRow = memo(function ConsoleRow({ row, onInsert }: { row: Row; onInsert: (command: string) => void }) {
   const { t } = useLocale();
+  const suggestions = row.kind === "hint" || row.kind === "note" ? (row.suggestions ?? []) : [];
   return (
     <div className={cn("whitespace-pre-wrap break-all leading-5", ROW_CLASS[row.kind], row.kind === "log" && levelClass(row.text))}>
       {row.text}
-      {row.kind === "hint" && row.suggestions.length > 0 && (
-        <ul className="mt-1 space-y-1">
-          {row.suggestions.map((command) => (
+      {suggestions.length > 0 && (
+        <ul className="mt-1 space-y-1 text-foreground">
+          {suggestions.map((command) => (
             <li key={command} className="flex items-center gap-2">
               <Button
                 type="button"
@@ -175,7 +185,7 @@ const ConsoleRow = memo(function ConsoleRow({ row, onInsert }: { row: Row; onIns
               >
                 {t("networkConsole.insert")}
               </Button>
-              <code className="font-mono text-xs">{command}</code>
+              <code className="min-w-0 font-mono text-xs wrap-anywhere">{command}</code>
             </li>
           ))}
         </ul>
@@ -381,6 +391,9 @@ function NodeConsole({
     input.current?.focus();
   });
 
+  // The console on the page takes what the first steps put into it.
+  useEffect(() => (shown ? takeConsoleInserts(networkKey, insert) : undefined), [shown, networkKey, insert]);
+
   /** The text for who manages the panel's nodes, or the one that says whom to ask. */
   const forUser = (key: string) => t(canManageNodes ? key : (ASK_TEXTS[key] ?? key));
 
@@ -395,19 +408,17 @@ function NodeConsole({
     }
     const lines = textsOf(field(body, "lines"));
     if (kind !== "lines" || !lines) return append([{ kind: "note", text: t("networkConsole.unknown") }]);
-    if (lines.length === 0) {
-      // CloudNet clears nothing for a command from outside; the view is ours.
-      if (sent.toLowerCase() === "clear") return setRows([]);
-      return append([{ kind: "note", text: t("networkConsole.noOutput") }]);
-    }
+    // CloudNet clears nothing for a command from outside; the view is ours.
+    if (lines.length === 0 && sent.toLowerCase() === "clear") return setRows([]);
     const added: NewRow[] = lines.map((text) => ({ kind: "answer", text }));
     if (field(body, "cut") === true) added.push({ kind: "note", text: t("networkConsole.answerCut") });
     if (lines.includes(CONSOLE_ONLY)) added.push({ kind: "note", text: t("networkConsole.consoleOnly") });
     const note = field(body, "note");
-    if (typeof note === "string" && Object.hasOwn(NOTE_TEXTS, note)) {
-      added.push({ kind: "note", text: t(NOTE_TEXTS[note as ConsoleNoteId]) });
+    const noteId = field(note, "id");
+    if (typeof noteId === "string" && Object.hasOwn(NOTE_TEXTS, noteId)) {
+      added.push({ kind: "note", text: t(NOTE_TEXTS[noteId as ConsoleNoteId]), suggestions: textsOf(field(note, "suggestions")) ?? [] });
     }
-    append(added);
+    append(added.length > 0 ? added : [{ kind: "note", text: t("networkConsole.noOutput") }]);
   }
 
   /** Why a command got no answer, by the code of what the panel said instead. */

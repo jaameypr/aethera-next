@@ -8,6 +8,7 @@ import {
   WIREGUARD_PORT,
 } from "@/host/protocol/cloudnet";
 import { isVersion } from "@/host/protocol/messages";
+import { LOCAL_PROXY_PORT_DEFAULT } from "@/host/rules/local-node";
 
 /**
  * What the panel needs before it can add a node: an https address runners
@@ -109,10 +110,21 @@ export function isProxyPort(port: unknown): port is number {
   return typeof port === "number" && Number.isInteger(port) && port <= 65535 && !isPanelReservedPort(port);
 }
 
-/** The command that installs a CloudNet node: its token, its role, and its proxy's port unless it is 25565. */
-export function cloudnetInstallCommand(url: string, token: string, proxyPort: number): string {
-  const proxy = proxyPort === PROXY_PORT_DEFAULT ? "" : ` --proxy-port ${proxyPort}`;
-  return scriptCommand(url, `--token ${token} --role cloudnet${proxy}`);
+/**
+ * The command that installs a CloudNet node: its token, its role, and its
+ * proxy's port unless it is the install's own (25565; on the panel's machine,
+ * with `forceLocal`, 44950).
+ */
+export function cloudnetInstallCommand(
+  url: string,
+  token: string,
+  proxyPort: number,
+  options: { forceLocal?: boolean } = {},
+): string {
+  const own = options.forceLocal ? LOCAL_PROXY_PORT_DEFAULT : PROXY_PORT_DEFAULT;
+  const local = options.forceLocal ? " --force-local" : "";
+  const proxy = proxyPort === own ? "" : ` --proxy-port ${proxyPort}`;
+  return scriptCommand(url, `--token ${token} --role cloudnet${local}${proxy}`);
 }
 
 /** The install script of this panel, run on a node as root with `flags`. */
@@ -134,4 +146,14 @@ export function cloudnetUpdateCommand(): string | null {
 export function updateCommand(): string | null {
   const url = panelUrl();
   return url.ok ? scriptCommand(url.url, "--update") : null;
+}
+
+/**
+ * The command that takes a CloudNet node off its machine (install-cloudnet-remove.ts):
+ * CloudNet's data and the backups stay there, readable by root only, unless
+ * `purge` deletes them too. Null while the panel has no https address.
+ */
+export function cloudnetUninstallCommand(options: { purge?: boolean } = {}): string | null {
+  const url = panelUrl();
+  return url.ok ? scriptCommand(url.url, `--role cloudnet --uninstall${options.purge ? " --purge" : ""}`) : null;
 }

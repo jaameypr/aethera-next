@@ -66,6 +66,29 @@ describe("the ports dialog", () => {
     expect(within(items[2]).getByRole("button", { name: "Close 25570/udp" })).toBeTruthy();
   });
 
+  it("offers no change on the panel's own machine, and says what CloudNet uses there and where the router reaches it", async () => {
+    const local = { proxyPort: 44950, servicePorts: [44955, 45954], proxyAddress: "172.17.0.1", outside: [] as number[] };
+    routes[`GET ${URL_PORTS}`] = () => ({ status: 200, body: { opened: [], fixed: FIXED, local } });
+    const { unmount } = render(<NodePortsDialog node={NODE} onClose={() => {}} />);
+    const items = within(await screen.findByRole("list")).getAllByRole("listitem");
+    expect(items.map((i) => i.textContent)).toEqual(["44950Kept for the proxy", "44955–45954Kept for the services"]);
+    expect(screen.getByText(/does not touch this machine's firewall/)).toBeTruthy();
+    expect(screen.getByText("The router reaches the proxy at 172.17.0.1:44950.")).toBeTruthy();
+    expect(screen.queryByText(/always open/)).toBeNull();
+    expect(screen.queryByLabelText("Port")).toBeNull();
+    expect(screen.queryByRole("button", { name: /Open port/ })).toBeNull();
+    expect(screen.queryByRole("status")).toBeNull();
+    unmount();
+
+    routes[`GET ${URL_PORTS}`] = () => ({
+      status: 200,
+      body: { opened: [], fixed: FIXED, local: { ...local, proxyAddress: null, outside: [25570, 25571] } },
+    });
+    render(<NodePortsDialog node={NODE} onClose={() => {}} />);
+    expect((await screen.findByRole("status")).textContent).toMatch(/also listens on 25570, 25571/);
+    expect(screen.getByText(/router cannot reach the proxy/)).toBeTruthy();
+  });
+
   it("opens a port, and shows the list the panel answers", async () => {
     routes[`POST ${URL_PORTS}`] = () => ({
       status: 200,
@@ -206,7 +229,7 @@ describe("the ports dialog", () => {
     fireEvent.change(screen.getByLabelText("Port"), { target: { value: "25580" } });
     fireEvent.click(screen.getByRole("button", { name: /Open port/ }));
     await waitFor(() =>
-      expect(screen.getByText("Port changes for this node are still under way. Try again in a moment.")).toBeTruthy(),
+      expect(screen.getByText("Changes for this node are still under way. Try again in a moment.")).toBeTruthy(),
     );
   });
 
@@ -220,5 +243,33 @@ describe("the ports dialog", () => {
     render(<NodePortsDialog node={NODE} onClose={() => {}} />);
     await screen.findByRole("list");
     expect(calls.map((c) => c.key)).toEqual([`GET ${URL_PORTS}`]);
+  });
+});
+
+describe("the ports dialog and the node's line", () => {
+  it("ends its read when the dialog closes, so the node's line does not keep it (F6)", async () => {
+    const signals: AbortSignal[] = [];
+    const real = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.signal) signals.push(init.signal);
+      return real(input, init);
+    }) as unknown as typeof fetch;
+    const { rerender } = render(<NodePortsDialog node={NODE} onClose={() => {}} />);
+    await screen.findByRole("list");
+    expect(signals[0]?.aborted).toBe(false);
+    rerender(<NodePortsDialog node={null} onClose={() => {}} />);
+    expect(signals[0].aborted).toBe(true);
+  });
+
+  it.each([
+    ["BUSY", "Changes for this node are still under way. Try again in a moment."],
+    ["HELPER_BUSY", "The node's firewall helper is still at work on an earlier request, so nothing was changed. Try again in a minute."],
+  ])("says %s in its own words, not as an unknown outcome (F4)", async (code, text) => {
+    routes[`POST ${URL_PORTS}`] = () => ({ status: 409, body: { error: "x", code } });
+    render(<NodePortsDialog node={NODE} onClose={() => {}} />);
+    await screen.findByRole("list");
+    fireEvent.change(screen.getByLabelText("Port"), { target: { value: "25580" } });
+    fireEvent.click(screen.getByRole("button", { name: /Open port/ }));
+    expect(await screen.findByText(text)).toBeTruthy();
   });
 });

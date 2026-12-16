@@ -11,11 +11,14 @@
 
 /**
  * starting: prepared, or running but not yet online. running: online, players
- * may join. inRound: its State, Motd or Extra names a round that runs.
- * stopped: its lifecycle says so. Without CloudNet's Bridge module there is
- * no online and no round: a running service is `running`.
+ * may join. inRound: its State, Motd or Extra, as it last reported them,
+ * names a round that runs. stopping: its process is still there and has left
+ * CloudNet, so it saves and ends, whoever told it to. stopped: CloudNet keeps
+ * it without a process (one it does not keep is gone from the list). Without
+ * CloudNet's Bridge module there is no online and no round: a service that is
+ * connected is `running`, and one that ends looks like one that starts.
  */
-export type ServicePhase = "starting" | "running" | "inRound" | "stopped";
+export type ServicePhase = "starting" | "running" | "inRound" | "stopping" | "stopped";
 
 /** A proxy takes the players in; a server is where they play. */
 export type ServiceKind = "proxy" | "server";
@@ -34,15 +37,50 @@ export interface NetworkServiceState {
   /** CloudNet's uniqueId of that node. */
   cloudnetNode: string;
   phase: ServicePhase;
-  /** null without the Bridge module. */
+  /**
+   * Players, Motd, CPU and memory are what the service last reported, not
+   * live: it reports when someone joins or leaves, or a plugin has it do so,
+   * and else at no set time. null without the Bridge module.
+   */
   players: number | null;
   maxPlayers: number | null;
   motd: string | null;
-  /** Milliseconds since 1970. */
+  /** When it connected to its node (milliseconds since 1970). */
   startedAt: number | null;
   cpuPercent: number | null;
   memory: { usedBytes: number; maxBytes: number } | null;
   port: number | null;
+  /**
+   * CloudNet deletes it when it stops (its autoDeleteOnStop), and cannot
+   * restart it then: the files of a static one stay. null or missing: not known.
+   */
+  autoDelete?: boolean | null;
+  /**
+   * CloudNet lists it no more since its node is away (its runner, or
+   * CloudNet there): all of this is the last that was known of it. It goes
+   * when the node is back or removed, or when it is listed on another one.
+   */
+  old?: true;
+}
+
+/**
+ * Two nodes of the network's cluster (#63). connected: their CloudNets hear
+ * from each other. apart: they do not, though they should. joining: one of
+ * them is on its way in, and runs on its own until then. unknown: no node
+ * could be asked. A node that is in no cluster has none of these.
+ */
+export interface NetworkLink {
+  /** The panel's ids of the two. */
+  nodes: [string, string];
+  state: "connected" | "apart" | "joining" | "unknown";
+}
+
+/** A static service that CloudNet let go of when it stopped: the panel remembers it, as its files are still on its node. */
+export interface RememberedService {
+  name: string;
+  task: string;
+  /** The panel's id of the node it was last seen on; null when that is not known. */
+  nodeId: string | null;
 }
 
 export interface NetworkTaskState {
@@ -73,6 +111,12 @@ export interface NetworkNodeState {
   connected: boolean;
   /** Since when it is not connected (milliseconds since 1970). */
   disconnectedSince: number | null;
+  /**
+   * Whether its CloudNet runs and the others of its cluster hear from it: a
+   * runner can be connected beside a CloudNet that is down or cut off. null:
+   * nobody could say.
+   */
+  cloudnetAlive: boolean | null;
   /** On the panel's own machine (force mode, #64). */
   local: boolean;
   /** CloudNet starts nothing new on it. */
@@ -87,19 +131,57 @@ export interface NetworkNodeState {
 }
 
 export interface NetworkState {
-  /** When CloudNet was last read whole (milliseconds since 1970); null: not yet. */
+  /** When the services were last read (milliseconds since 1970); null: not yet, nothing is known. */
   readAt: number | null;
   /** No node of the network answers now: what follows is the last that was known. */
   stale: boolean;
-  /** Why it could not be read, as a code for error-text.ts; null when it was. */
+  /**
+   * Why it (or a part of it, which then stays as it was) could not be read,
+   * as a code for error-text.ts; null when it was. TIMEOUT: CloudNet takes
+   * long to answer, which is not the same as away.
+   */
   problem: string | null;
   /** Whether CloudNet's Bridge module answers: without it no players and no rounds. null: not known yet. */
   bridge: boolean | null;
   nodes: NetworkNodeState[];
+  /** Every two nodes of the cluster; empty while the network has none. */
+  links: NetworkLink[];
   tasks: NetworkTaskState[];
   services: NetworkServiceState[];
+  /** The static services that are not among `services`: stopped, and started again from here. While nothing was read (`readAt` null), nobody knows what they do. */
+  remembered: RememberedService[];
   /** null without the Bridge module. */
   players: NetworkPlayerState[] | null;
+  /** There are more players than `players` names: it has an end. */
+  playersCut: boolean;
+}
+
+/**
+ * A network in the overview of everything the panel is connected to, for who
+ * manages its nodes: its nodes and their runners' connections, and of what
+ * is in it only how much (who manages the nodes need not be a member). The
+ * numbers are the last known ones; null: nobody knows.
+ */
+export interface NetworkOverview {
+  id: string;
+  key: string;
+  name: string;
+  players: number | null;
+  /** `players` is the last that was known: no node of the network answers. */
+  old: boolean;
+  nodes: {
+    id: string;
+    name: string;
+    /** false with no `disconnectedSince` for one whose install has not been run yet. */
+    connected: boolean;
+    disconnectedSince: number | null;
+    /** As in NetworkNodeState. */
+    cloudnetAlive: boolean | null;
+    local: boolean;
+    services: number | null;
+    /** `services` is the last that was known of it. */
+    old: boolean;
+  }[];
 }
 
 export const EMPTY_NETWORK_STATE: NetworkState = Object.freeze({
@@ -108,7 +190,10 @@ export const EMPTY_NETWORK_STATE: NetworkState = Object.freeze({
   problem: null,
   bridge: null,
   nodes: [],
+  links: [],
   tasks: [],
   services: [],
+  remembered: [],
   players: null,
+  playersCut: false,
 });

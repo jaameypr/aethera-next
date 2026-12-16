@@ -11,7 +11,7 @@ import { activeCloudnetNode, networkFixture, setUpNetworkDb, type NetworkFixture
 
 type Send = (nodeId: string, command: string, beforeSend?: () => Promise<void>) => Promise<string[]>;
 
-const cloudnet = vi.hoisted(() => ({ command: vi.fn(), online: { value: true } }));
+const cloudnet = vi.hoisted(() => ({ command: vi.fn(), online: { value: true }, state: vi.fn() }));
 
 vi.mock("@/lib/networks/cloudnet-client", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/networks/cloudnet-client")>();
@@ -21,6 +21,8 @@ vi.mock("@/lib/nodes/presence", async (importOriginal) => {
   const real = await importOriginal<typeof import("@/lib/nodes/presence")>();
   return { ...real, isOnline: vi.fn(() => cloudnet.online.value) };
 });
+
+vi.mock("@/lib/networks/network-state", () => ({ getNetworkState: cloudnet.state }));
 
 setUpNetworkDb();
 
@@ -123,8 +125,30 @@ describe("a command", () => {
   });
 
   it("that makes many services is sent, with a note for the page", async () => {
-    expect(await run("create by Lobby 10")).toEqual({ kind: "lines", lines: ["Lobby"], note: "create-many" });
+    expect(await run("create by Lobby 10")).toEqual({ kind: "lines", lines: ["Lobby"], note: { id: "create-many", suggestions: [] } });
     expect(cloudnet.command).toHaveBeenCalledTimes(1);
+  });
+
+  it("that gives a server an address others can reach is sent, and warned about by what the network's tasks are", async () => {
+    cloudnet.state.mockReset().mockResolvedValue({ tasks: [{ name: "Lobby", kind: "server" }, { name: "Proxy", kind: "proxy" }] });
+    expect(await run("tasks task Lobby set hostAddress public")).toMatchObject({
+      kind: "lines",
+      note: { id: "public-server", suggestions: ["tasks task Lobby unset hostAddress"] },
+    });
+    expect(cloudnet.state).toHaveBeenCalledWith(f.id);
+    expect(await run("tasks task Proxy set hostAddress public")).toMatchObject({ note: { id: "public-proxy" } });
+    expect(cloudnet.command).toHaveBeenCalledTimes(2);
+  });
+
+  it("is answered though its network's tasks cannot be read, and reads them for no other command", async () => {
+    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
+    cloudnet.state.mockReset().mockRejectedValue(new Error("no state"));
+    expect(await run("tasks task Lobby set hostAddress public")).toEqual({ kind: "lines", lines: ["Lobby"] });
+    expect(cloudnet.state).toHaveBeenCalledTimes(1);
+    expect(await run("tasks create Proxy VELOCITY")).toMatchObject({ note: { id: "proxy-task" } });
+    await run("tasks list");
+    expect(cloudnet.state).toHaveBeenCalledTimes(1);
+    warned.mockRestore();
   });
 
   it("that asks questions gets a hint: logged, and not sent", async () => {

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
-import { createHash, generateKeyPairSync, sign } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, randomUUID, sign } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,6 +10,8 @@ import { MANIFEST_NAME, SIGNATURE_NAME, cloudnetAsset, manifestText } from "@/ho
 import type { CloudnetInstall } from "@/lib/nodes/install-script";
 import {
   CA_FILE,
+  DEBIAN_FULL_IMAGE,
+  JAMMY_IMAGE,
   NODE1,
   PANEL_PORT,
   cloudnetRunnerBinary,
@@ -22,8 +24,10 @@ import {
   version,
   type Harness,
   type Run,
+  UBUNTU_IMAGE,
 } from "./harness/harness";
 import { TestPanel, installScriptWith, runnerRoutes, serveFiles } from "./harness/test-panel";
+import { madeZip } from "../host/made-zip";
 import { nodeMaker } from "./maker";
 
 // The CloudNet install end to end, on a fresh Debian 12, Ubuntu 22.04 (the
@@ -51,11 +55,11 @@ import { nodeMaker } from "./maker";
 const ENABLED = process.env.NODES_TEST_CLOUDNET === "1";
 const LOOP = Number(process.env.NODES_TEST_CLOUDNET_LOOP ?? "0");
 const MACHINES = [
-  { name: "nodes-test-cn-debian", image: "debian:12", ip: "172.31.250.26" },
-  { name: "nodes-test-cn-jammy", image: "ubuntu:22.04", ip: "172.31.250.28" },
-  { name: "nodes-test-cn-ubuntu", image: "ubuntu:24.04", ip: "172.31.250.27" },
+  { name: "nodes-test-cn-debian", image: DEBIAN_FULL_IMAGE, ip: "172.31.250.26" },
+  { name: "nodes-test-cn-jammy", image: JAMMY_IMAGE, ip: "172.31.250.28" },
+  { name: "nodes-test-cn-ubuntu", image: UBUNTU_IMAGE, ip: "172.31.250.27" },
 ];
-const LOOP_MACHINE = { name: "nodes-test-cn-loop", image: "debian:12", ip: "172.31.250.29" };
+const LOOP_MACHINE = { name: "nodes-test-cn-loop", image: DEBIAN_FULL_IMAGE, ip: "172.31.250.29" };
 const RELEASE_PATH = "/test/cloudnet/";
 /** The releases a runner updates itself from: <path>v<version>/<asset>. */
 const UPDATES_PATH = "/test/releases/";
@@ -192,6 +196,9 @@ function withPanel() {
     process.env.MONGODB_URI = mongo.getUri();
     process.env.JWT_SECRET = "test-jwt-secret-that-is-long-enough-for-hmac-256";
     process.env.APP_PUBLIC_URL = harness.panelUrl;
+    // Where the panel keeps an upload until it is whole (rows 18 and 19).
+    process.env.AETHERA_DATA_DIR = path.join(release, "run");
+    process.env.AETHERA_BACKUP_DIR = path.join(release, "backups");
     process.env.AETHERA_RUNNER_IMAGE = harness.runnerImage;
     pin(first);
     await (await import("@/lib/db/connection")).connectDB();
@@ -319,6 +326,8 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
     /** The SHA-256 of a file on the machine, "" when there is none. */
     const sha = (at: string) => exec(m.name, `sha256sum ${at} 2>/dev/null | cut -d' ' -f1`).out.trim();
     const BIN = "/usr/local/bin/aethera-runner";
+    /** What systemd does when CloudNet's process ends, and when the machine has no memory left for one of its services. */
+    const whenItEnds = () => ok(exec(m.name, "systemctl show cloudnet -p Restart -p OOMPolicy"), "show").trim().split("\n").sort();
     /** A port opens and closes: the runner, its helper and their socket work as before an update. */
     async function helperWorks() {
       await cloudnet.openNodePort(nodeId, { port: 25572, proto: "tcp" }, admin);
@@ -429,6 +438,18 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       expect(ok(exec(m.name, "ip6tables -S INPUT"), "ip6tables INPUT")).toContain("-P INPUT DROP");
     }, 20 * MINUTE);
 
+    it("6b: CloudNet took the unit's settings: a name for the proxy's address, the node itself on 127.0.0.1, a minute for each stop, 256 lines of each log", () => {
+      const config = JSON.parse(ok(exec(m.name, "cat /opt/cloudnet/config.json"), "config.json"));
+      expect(config).toMatchObject({
+        hostAddress: "127.0.0.1",
+        ipAliases: { public: "0.0.0.0" },
+        processTerminationTimeoutSeconds: 60,
+        maxServiceConsoleLogCacheSize: 255,
+      });
+      expect(ok(exec(m.name, "systemctl show cloudnet -p TimeoutStopUSec"), "show").trim()).toBe("TimeoutStopUSec=5min");
+      expect(whenItEnds()).toEqual(["OOMPolicy=continue", "Restart=always"]);
+    });
+
     it("7: the runner has its own user, no Docker, and its hardening", () => {
       expect(ok(exec(m.name, "id -nG aethera-runner"), "id").trim()).toBe("aethera-runner");
       const shown = ok(exec(m.name, "systemctl show aethera-runner -p User -p NoNewPrivileges -p CapabilityBoundingSet -p ProtectSystem"), "show");
@@ -525,6 +546,21 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       expect(now).toMatch(/^[0-9a-f]{32}$/);
       expect(now).not.toBe(was);
     }, 5 * MINUTE);
+
+    it("10b: CloudNet's own process is killed: its launcher says all went well, and it is started again", async () => {
+      const pid = () => ok(exec(m.name, "systemctl show cloudnet -p MainPID --value"), "MainPID").trim();
+      const was = pid();
+      ok(exec(m.name, `kill -9 $(pgrep -P ${was} java)`), "the kill");
+      await until("CloudNet again", () => exec(m.name, "systemctl is-active cloudnet").status === 0 && pid() !== was, 2 * MINUTE);
+      await until("2812 again", () => /\s(127\.0\.0\.1|\[::ffff:127\.0\.0\.1\]):2812\s/.test(exec(m.name, "ss -Hltn").out), 3 * MINUTE);
+
+      // Stopped by systemd it stays so, however long it is waited for.
+      ok(exec(m.name, "systemctl stop cloudnet"), "the stop");
+      await new Promise((r) => setTimeout(r, 20_000));
+      expect(exec(m.name, "systemctl is-active cloudnet").out.trim()).toBe("inactive");
+      ok(exec(m.name, "systemctl start cloudnet"), "the start");
+      await until("2812 once more", () => /\s(127\.0\.0\.1|\[::ffff:127\.0\.0\.1\]):2812\s/.test(exec(m.name, "ss -Hltn").out), 3 * MINUTE);
+    }, 12 * MINUTE);
 
     it("11: a stopped panel does not stop CloudNet, and the runner comes back", async () => {
       await panel.stop();
@@ -681,9 +717,11 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       const stale = exec(
         m.name,
         [
+          // Before the helper's 5 s run: the copy of 120 MB takes seconds on a busy machine.
+          `cp -p ${BIN} ${BIN}.x`,
           `runuser -u aethera-runner -- perl -MIO::Socket::UNIX -e 'my $s = IO::Socket::UNIX->new(Peer => "/run/aethera-cloudnet-helper.sock") or die $!; sleep 4; print $s "{\\"verb\\":\\"update\\",\\"version\\":\\"${dead.version}\\"}\\n"; $s->flush; print <$s>;' > /tmp/stale &`,
           "sleep 2",
-          `cp -p ${BIN} ${BIN}.x && mv -f ${BIN}.x ${BIN}`,
+          `mv -f ${BIN}.x ${BIN}`,
           "wait",
           "cat /tmp/stale",
         ].join("\n"),
@@ -695,8 +733,13 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       expect(presence.isOnline(nodeId)).toBe(true);
     }, 8 * MINUTE);
 
-    it("11d: the update by hand puts this panel's runner in place, an older one too", async () => {
+    it("11d: the update by hand puts this panel's runner in place, an older one too, and gives a node from before them its unit's settings while CloudNet runs on", async () => {
       pin(first);
+      const unit = "/etc/systemd/system/cloudnet.service";
+      ok(exec(m.name, `sed -i '/^OOMPolicy=/d; /^StartLimitIntervalSec=/d; s/^Restart=always$/Restart=on-failure/' ${unit} && systemctl daemon-reload`), "the unit as it was");
+      expect(whenItEnds()).not.toContain("Restart=always");
+      const running = () => ok(exec(m.name, "systemctl show cloudnet -p InvocationID --value"), "InvocationID").trim();
+      const was = running();
       const run = await execAsync(m.name, `curl -fsSL ${harness.panelUrl}/api/nodes/install.sh | sh -s -- --role cloudnet --update`, {
         timeoutMs: 5 * MINUTE,
       });
@@ -704,6 +747,8 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       expect(run.status).toBe(0);
       expect(sha(BIN)).toBe(first.sha256.amd64);
       expect(sha(`${BIN}.old`)).toBe(next.sha256.amd64);
+      expect(whenItEnds()).toEqual(["OOMPolicy=continue", "Restart=always"]);
+      expect(running()).toBe(was);
       await until("its version", async () => (await row(nodeId))?.runnerVersion === first.version, MINUTE);
       await until("online", () => presence.isOnline(nodeId), MINUTE);
       const last = async () => (await audited("NODE_UPDATED")).filter((d) => d.nodeId === nodeId).at(-1);
@@ -833,12 +878,178 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       expect((await cloudnet.cloudnetRest(nodeId, { method: "GET", path: "/api/v3/node", query: {} })).status).toBe(200);
     }, 2 * MINUTE);
 
+    // Templates (#60), past their routes. CloudNet's part is the same on both distributions.
+    const TEMPLATES = "/opt/cloudnet/local/templates";
+    /** The template Lobby/<name> as the network's owner opens it. */
+    const lobbyTemplate = async (name: string) => {
+      const { resolveNetworkAccess } = await import("@/lib/networks/network-access");
+      const { templatePlace } = await import("@/lib/networks/templates.service");
+      const access = await resolveNetworkAccess(networkKey, admin);
+      if (!access) throw new Error(`The owner has no access to ${networkKey}`);
+      return templatePlace(access, nodeId, { storage: "local", prefix: "Lobby", name });
+    };
+    /** Uploads `bytes` to the template as the browser does, and waits for the job. */
+    const uploaded = async (name: string, bytes: Buffer, purpose: "template-file" | "template-zip", body: { path?: string }) => {
+      const { acceptTemplatePiece, finishTemplateUpload } = await import("@/lib/networks/template-uploads.service");
+      const { AsyncJobModel } = await import("@/lib/db/models/async-job");
+      const place = await lobbyTemplate(name);
+      const id = randomUUID();
+      await acceptTemplatePiece(place, admin, id, { offset: 0, size: bytes.byteLength, purpose, data: bytes });
+      const { jobId } = await finishTemplateUpload(place, admin, id, body);
+      const job = () => AsyncJobModel.findById(jobId).lean();
+      await until("the upload's job", async () => (await job())?.status !== "running", 5 * MINUTE);
+      return (await job()) as unknown as { status: string; error?: string; result?: Record<string, unknown> };
+    };
+    const whole = async (stream: ReadableStream<Uint8Array>) => Buffer.from(await new Response(stream as never).arrayBuffer());
+
+    onDebian("18: a template's files: made, read, changed by two, large ones both ways, deleted", async () => {
+      const t = await import("@/lib/networks/templates.service");
+      const place = await lobbyTemplate("aethera");
+      await t.makeTemplate(place, admin);
+      expect(await refusal(t.makeTemplate(place, admin))).toBe("TEMPLATE_EXISTS");
+      const { version: first } = await t.writeTemplateFile(place, admin, "config/a b \u00e4%#.yml", "a: 1", "none");
+      expect((await t.readTemplateFile(place, "config/a b \u00e4%#.yml")).content).toBe("a: 1");
+      await t.writeTemplateFile(place, admin, "config/a b \u00e4%#.yml", "a: 2", first);
+      expect(await refusal(t.writeTemplateFile(place, admin, "config/a b \u00e4%#.yml", "a: 3", first))).toBe("FILE_CHANGED");
+      await t.writeTemplateFile(place, admin, "empty.txt", "", "none");
+      await t.makeFolder(place, admin, "worlds");
+      expect(await refusal(t.makeFolder(place, admin, "worlds"))).toBe("FILE_EXISTS");
+
+      // Over CloudNet's body limit of 5 MiB: in parts, and the same bytes on the node and back.
+      const large = randomBytes(12 * 1024 * 1024 + 7);
+      expect(await uploaded("aethera", large.subarray(0, 7 * 1024 * 1024), "template-file", { path: "plugins/large.jar" })).toMatchObject({ status: "done" });
+      const hex = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
+      const there = () => ok(exec(m.name, `sha256sum ${TEMPLATES}/Lobby/aethera/plugins/large.jar | cut -d' ' -f1`), "sha256sum").trim();
+      expect(there()).toBe(hex(large.subarray(0, 7 * 1024 * 1024)));
+      const back = await t.downloadTemplate(place, admin, "plugins/large.jar");
+      expect(hex(await whole(back.stream))).toBe(there());
+
+      const { entries, leftOut } = await t.listTemplateFiles(place);
+      expect(leftOut).toBe(0);
+      expect(entries.map((e) => [e.path, e.isDirectory])).toEqual([
+        ["config", true],
+        ["plugins", true],
+        ["worlds", true],
+        ["empty.txt", false],
+      ]);
+      expect(await t.emptyFolder(place, admin, "config")).toEqual({ files: 1 });
+      // CloudNet keeps the folder.
+      expect((await t.listTemplateFiles(place)).entries.find((e) => e.path === "config")?.children).toEqual([]);
+      // Nothing of the transfers stays on the node.
+      expect(ok(exec(m.name, "find /var/lib/aethera-runner/bulk -type f | wc -l"), "the runner's folder").trim()).toBe("0");
+    }, 10 * MINUTE);
+
+    onDebian("19: a template goes down as a zip and comes up again from it; a bad zip changes nothing", async () => {
+      const t = await import("@/lib/networks/templates.service");
+      const { openTemplateZip } = await import("@/host/local/template-zip");
+      const from = await t.downloadTemplate(await lobbyTemplate("aethera"), admin, null);
+      const bytes = await whole(from.stream);
+      const at = path.join(release, "template.zip");
+      writeFileSync(at, bytes);
+      const zip = await openTemplateZip(at);
+      const names = zip.files.map((f) => f.path).sort();
+      zip.close();
+      expect(names).toEqual(["empty.txt", "plugins/large.jar"]);
+
+      const copy = await lobbyTemplate("copy");
+      await t.makeTemplate(copy, admin);
+      expect(await uploaded("copy", bytes, "template-zip", {})).toMatchObject({ status: "done", result: { files: 2 } });
+      expect(ok(exec(m.name, `cd ${TEMPLATES}/Lobby && diff -r aethera copy | grep -v '^Only in aethera: ' || true`), "diff").trim()).toBe("");
+
+      for (const entry of [{ name: "../../../../config.json", data: "x" }, { name: "plugins", data: "/opt/cloudnet", mode: 0o120777 }]) {
+        const job = await uploaded("copy", madeZip([{ name: "first.txt", data: "x" }, entry]), "template-zip", {});
+        expect(job).toMatchObject({ status: "error", result: { canRetry: false } });
+      }
+      expect(exec(m.name, `test -e ${TEMPLATES}/Lobby/copy/first.txt`).status).not.toBe(0);
+      await t.removeTemplate(copy, admin);
+      expect(exec(m.name, `test -e ${TEMPLATES}/Lobby/copy`).status).not.toBe(0);
+    }, 10 * MINUTE);
+
+    onDebian("20: the runner itself refuses a way out of a template, whatever the panel sends", async () => {
+      const transfer = "t".repeat(22);
+      const T = "/api/v3/template/local/Lobby/aethera";
+      const send = (type: "cloudnet.rest" | "cloudnet.restDownload" | "cloudnet.restUpload", args: Record<string, unknown>) =>
+        refusal(outbox.sendOrder(nodeId, type, args));
+      ok(exec(m.name, "touch /opt/cloudnet/aethera-canary.txt && chown cloudnet: /opt/cloudnet/aethera-canary.txt"), "the canary");
+      for (const out of ["../../../../aethera-canary.txt", "/opt/cloudnet/aethera-canary.txt", "a/../../../../../aethera-canary.txt", "..\\x", "a\u0000"]) {
+        expect(await send("cloudnet.rest", { method: "DELETE", path: `${T}/file`, query: { path: out } }), out).toBe("REFUSED");
+        expect(await send("cloudnet.restDownload", { path: `${T}/file/download`, query: { path: out }, transfer }), out).toBe("REFUSED");
+        expect(await send("cloudnet.restUpload", { path: `${T}/file/create`, query: { path: out }, transfer, size: 0 }), out).toBe("REFUSED");
+      }
+      for (const up of ["/api/v3/template/local/%2E%2E/%2E%2E", "/api/v3/template/local/../..", `${T}/deploy`, `${T}/file/append`]) {
+        expect(await send("cloudnet.restDownload", { path: up, query: {}, transfer }), up).toBe("PATH_REFUSED");
+        expect(await send("cloudnet.rest", { method: "DELETE", path: up, query: {} }), up).toBe("PATH_REFUSED");
+      }
+      ok(exec(m.name, "test -f /opt/cloudnet/aethera-canary.txt && rm /opt/cloudnet/aethera-canary.txt"), "the canary is still there");
+    }, 5 * MINUTE);
+
+    onDebian("21: a file edited in a template is in the next rotating service made from it", async () => {
+      const t = await import("@/lib/networks/templates.service");
+      const place = await lobbyTemplate("default");
+      // Answers at once, and downloads on: the jar is there when its size stands still.
+      await typedInPanel("version installtemplate local:Lobby/default paper 1.21.8");
+      const jar = () => exec(m.name, `stat -c %s ${TEMPLATES}/Lobby/default/paper.jar 2>/dev/null`).out.trim();
+      let was = "";
+      await until("the version in the template", async () => {
+        const now = jar();
+        const still = now !== "" && Number(now) > 1_000_000 && now === was;
+        was = now;
+        return still;
+      }, 5 * MINUTE);
+      await typedInPanel("tasks task Lobby set maxHeapMemory 512");
+
+      const inService = () => exec(m.name, "cat /opt/cloudnet/temp/services/Lobby-*/aethera-test.txt 2>/dev/null").out.trim();
+      let seen: string | undefined;
+      for (const text of ["first", "second"]) {
+        ({ version: seen } = await t.writeTemplateFile(place, admin, "aethera-test.txt", text, seen ?? "none"));
+        await typedInPanel("create by Lobby 1 --start");
+        await until(`"${text}" in the service`, () => inService() === text, 2 * MINUTE);
+        // Rotating: its folder goes with it.
+        await typedInPanel("service Lobby-1 stop");
+        await until("the service's folder is gone", () => exec(m.name, "ls -d /opt/cloudnet/temp/services/Lobby-1_* 2>/dev/null").out.trim() === "", 3 * MINUTE);
+      }
+      const logged = (await audited("NETWORK_TEMPLATE_FILE_WRITTEN")).filter((d) => d.nodeId === nodeId && d.path === "aethera-test.txt");
+      expect(logged.map((d) => [d.template, d.size, d.result])).toEqual([
+        ["local/Lobby/default", 5, undefined],
+        ["local/Lobby/default", 6, undefined],
+      ]);
+    }, 20 * MINUTE);
+
+    // Downloads Velocity and Paper and runs both, so on one machine only.
+    it.skipIf(m !== MACHINES[0])("12b: the first steps, as the panel shows them: a proxy players reach, and a lobby nobody else does", async () => {
+      const { cloudnetCommand } = await import("@/lib/networks/cloudnet-client");
+      const { FIRST_STEPS } = await import("@/lib/networks/first-steps");
+      // A new node has neither: the rows before made a Lobby of their own (15, 18 to 21).
+      await cloudnetCommand(nodeId, "tasks delete Lobby");
+      await until("the Lobby of the rows before is gone", () => exec(m.name, "test -e /opt/cloudnet/local/tasks/Lobby.json").status !== 0, MINUTE);
+      ok(exec(m.name, "rm -rf /opt/cloudnet/local/templates/Lobby /opt/cloudnet/local/templates/Proxy"), "the templates of the rows before");
+      for (const { command: line } of FIRST_STEPS.flatMap((part) => [...part.steps])) {
+        const answer = await cloudnetCommand(nodeId, line);
+        // A version's download says nothing to a command from outside; every other one says what it did.
+        expect(answer.join("\n"), line).toMatch(line.startsWith("version ") ? /^$/ : /successfully created|was changed to/);
+      }
+      expect(ok(exec(m.name, "cat /opt/cloudnet/local/templates/Lobby/default/spigot.yml"), "spigot.yml")).toMatch(/^\s*bungeecord: true$/m);
+      const listening = (port: number) =>
+        exec(m.name, `ss -Hltn 'sport = :${port}'`).out.trim().split("\n").filter(Boolean).map((one) => one.split(/\s+/)[3]);
+      await until("the proxy and the lobby", () => listening(25565).length > 0 && listening(44955).length > 0, 10 * MINUTE);
+      expect(listening(25565)).toEqual(["*:25565"]);
+      expect(listening(44955)).toEqual(["[::ffff:127.0.0.1]:44955"]);
+      expect(Object.fromEntries(await scan("-sT", m.ip, "25565,44955"))).toEqual({ 25565: "open", 44955: "filtered" });
+    }, 15 * MINUTE);
+
     it("13: a revoked node cannot come back", async () => {
       await nodes.revokeNode(nodeId, admin);
+      const journal = (since: string) => ok(exec(m.name, `journalctl -a --no-pager -o cat -u aethera-runner --since ${since}`), "journal");
+      await until("the runner's word on it", () => journal("'-1 min'").includes("The panel revoked this node"), MINUTE);
+      const since = ok(exec(m.name, "sleep 2; date +%s"), "date").trim();
       ok(exec(m.name, "systemctl restart aethera-runner"), "restart the runner");
       await new Promise((r) => setTimeout(r, 30_000));
       expect((await row(nodeId))?.online).toBe(false);
-      expect(ok(exec(m.name, "journalctl -a --no-pager -o cat -u aethera-runner --since '-1 min'"), "journal")).toContain("The panel refuses this node (revoked?)");
+      // The restarted one asks once. It stays, or systemd would start it anew every 5 s, to ask again.
+      const said = journal(`@${since}`);
+      expect(said.match(/\(cloudnet\) starting\./g)).toHaveLength(1);
+      expect(said.match(/The panel revoked this node/g)).toHaveLength(1);
+      expect(ok(exec(m.name, "systemctl is-active aethera-runner"), "the runner").trim()).toBe("active");
     }, 5 * MINUTE);
   });
 });

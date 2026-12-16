@@ -17,7 +17,7 @@ import {
 import { parseHostMetrics, type PortList, type RestCall } from "@/host/protocol/cloudnet";
 import type { CloudnetConfig } from "@/host/cloudnet/config";
 import type { HelperAnswer, HelperRequest } from "@/host/cloudnet/helper/request";
-import { HELPER_ASK_MAX_MS, HELPER_SEND_MIN_MS, type HelperCall } from "@/host/cloudnet/helper-client";
+import { HELPER_ASK_MAX_MS, HELPER_SEND_MIN_MS, HELPER_WIREGUARD_ASK_MAX_MS, type HelperCall } from "@/host/cloudnet/helper-client";
 import { HELPER_RUNTIME_MAX_MS } from "@/host/cloudnet/helper/request";
 import { createCloudnetHandlers } from "@/host/cloudnet/handlers";
 import { HOST_METRICS_MAX_MS } from "@/host/cloudnet/metrics";
@@ -26,6 +26,7 @@ import { helperOptions, main, runCloudnet, SESSION_OK_FILE } from "@/host/cloudn
 import { runHelper } from "@/host/cloudnet/helper/main";
 import { DEFAULT_STATE_DIR } from "@/host/runner/state";
 import { PassThrough } from "node:stream";
+import { noDisk } from "./cloudnet-files-stand";
 import { answerError } from "@/host/runner/answer-error";
 import { readPoint } from "@/host/runner/address";
 import { saveState, StateStore, storeKey, type RunnerState } from "@/host/runner/state";
@@ -123,18 +124,22 @@ type Helper = (r: HelperRequest, o: { totalMs: number }) => Promise<HelperCall>;
 
 const LIST: PortList = { opened: [{ port: 25570, proto: "tcp" }], fixed: FIXED };
 
-async function handlers(options: { helper?: Helper; call?: (c: RestCall) => Promise<unknown>; log?: (line: string) => void } = {}) {
+async function handlers(options: { helper?: Helper; call?: (c: RestCall) => Promise<unknown>; log?: (line: string) => void; diskBusy?: () => boolean } = {}) {
   const call = vi.fn(options.call ?? (async () => ({ status: 200, contentType: "application/json", body: "{}" })));
+  const bulk = { upload: vi.fn(async () => {}), download: vi.fn(async () => {}) };
   const h = createCloudnetHandlers({
     config,
     relay: { call } as never,
+    bulk,
     helper: options.helper ?? fakeHelper({ ok: true, ports: LIST }).helper,
     store: await store(),
     update: async (_pin, install) => install(),
     lastUpdate: async () => null,
+    disk: noDisk(),
+    diskBusy: options.diskBusy ?? (() => false),
     log: options.log ?? (() => {}),
   });
-  return { h, call };
+  return { h, call, bulk };
 }
 
 describe("the CloudNet runner's orders", () => {
@@ -165,6 +170,60 @@ describe("the CloudNet runner's orders", () => {
     }
     await expect(h["cloudnet.openPort"]!({ port: 25570, proto: "tcp", x: 1 })).rejects.toMatchObject({ code: "REFUSED" });
     await expect(h["cloudnet.openPort"]!({ port: "25570", proto: "tcp" })).rejects.toMatchObject({ code: "REFUSED" });
+  });
+
+  it("hand a cluster to the helper only as its parts, and refuse anything else unasked (#63)", async () => {
+    const status = { publicKey: `${"B".repeat(42)}A=`, cloudnet: "active" as const, wireguard: null, config: { mode: "local" as const }, used: [] };
+    const { helper, asked } = fakeHelper({ ok: true, cluster: status, state: "restarting" });
+    const logs: string[] = [];
+    const { h } = await handlers({ helper, log: (line) => logs.push(line) });
+    const peers = [{ publicKey: `${"C".repeat(42)}A=`, host: "203.0.113.2", port: 51820, address: "10.80.3.2" }];
+    const spec = { address: "10.80.3.1", range: "10.80.3.0/24", peers };
+    const config = { clusterId: "0f7d2a6c-3f55-4a0e-9b62-6f0d7f6a1b2c", self: "Node-1", nodes: [{ id: "Node-2", address: "10.80.3.2" }], restart: true };
+    expect(await h["cloudnet.cluster"]!({})).toEqual(status);
+    expect(await h["cloudnet.wireguard"]!(spec)).toEqual(status);
+    expect(await h["cloudnet.wireguard"]!({ off: true })).toEqual(status);
+    const keep = [{ publicKey: peers[0].publicKey, address: peers[0].address }];
+    expect(await h["cloudnet.wireguard"]!({ keep })).toEqual(status);
+    expect(await h["cloudnet.clusterConfig"]!(config)).toEqual({ state: "restarting" });
+    expect(await h["cloudnet.clusterConfig"]!({ local: true })).toEqual({ state: "restarting" });
+    expect(asked).toEqual([
+      { verb: "cluster" },
+      { verb: "wireguard", ...spec },
+      { verb: "wireguardOff" },
+      { verb: "wireguardKeep", peers: keep },
+      { verb: "clusterConfig", ...config },
+      { verb: "clusterLocal" },
+    ]);
+    expect(logs.join("\n")).not.toContain(config.clusterId);
+    for (const bad of [
+      { ...spec, peers: [{ ...peers[0], address: "0.0.0.0/0" }] },
+      { ...spec, postUp: "sh" },
+      { off: true, range: spec.range },
+      { keep: peers },
+    ]) {
+      await expect(h["cloudnet.wireguard"]!(bad)).rejects.toMatchObject({ code: "REFUSED" });
+    }
+    await expect(h["cloudnet.clusterConfig"]!({ ...config, address: "0.0.0.0" })).rejects.toMatchObject({ code: "REFUSED" });
+    await expect(h["cloudnet.stop"]!({ unit: "ssh" })).rejects.toMatchObject({ code: "REFUSED" });
+    expect(asked).toHaveLength(6);
+  });
+
+  it("join no cluster, which brings other game modes, while a backup is made or restored; all else of a cluster goes on", async () => {
+    let busy = true;
+    const status = { publicKey: `${"B".repeat(42)}A=`, cloudnet: "active" as const, wireguard: null, config: { mode: "local" as const }, used: [] };
+    const { helper, asked } = fakeHelper({ ok: true, cluster: status, state: "restarting" });
+    const { h } = await handlers({ helper, diskBusy: () => busy });
+    const config = { clusterId: "0f7d2a6c-3f55-4a0e-9b62-6f0d7f6a1b2c", self: "Node-1", nodes: [], restart: true };
+    await expect(h["cloudnet.clusterConfig"]!(config)).rejects.toMatchObject({ code: "BACKUP_BUSY" });
+    expect(asked).toEqual([]);
+    // Told for its next start; taken back out of a join that failed; and a revoked node shut out: none of them waits.
+    await h["cloudnet.clusterConfig"]!({ ...config, restart: false });
+    await h["cloudnet.clusterConfig"]!({ local: true });
+    await h["cloudnet.wireguard"]!({ keep: [] });
+    expect(asked.map((r) => r.verb)).toEqual(["clusterConfig", "clusterLocal", "wireguardKeep"]);
+    busy = false;
+    expect(await h["cloudnet.clusterConfig"]!(config)).toEqual({ state: "restarting" });
   });
 
   it("never ask the helper to open a reserved port", async () => {
@@ -212,6 +271,33 @@ describe("the CloudNet runner's orders", () => {
     ]);
   });
 
+  it("on the panel's own machine open and close nothing, and never ask the helper to", async () => {
+    config = { ...config, proxyPort: 44950, local: { servicePorts: [44955, 45954], memoryMaxMb: 4096, proxyAddress: null } };
+    const { helper } = fakeHelper({ ok: true, ports: LIST });
+    const { h } = await handlers({ helper });
+    for (const port of [25570, 1410, 44950]) {
+      for (const order of ["cloudnet.openPort", "cloudnet.closePort"] as const) {
+        const refused = await h[order]!({ port, proto: "tcp" }).catch((e: unknown) => e);
+        expect(answerError(refused).code, `${order} ${port}`).toBe("FIREWALL_NOT_OURS");
+      }
+    }
+    expect(helper).not.toHaveBeenCalled();
+    const list = ORDER_RESULTS["cloudnet.ports"](await h["cloudnet.ports"]!({})) as PortList;
+    expect(list.local).toMatchObject({ proxyPort: 44950, servicePorts: [44955, 45954], proxyAddress: null });
+    // The helper's own refusal keeps its code too.
+    const { h: other } = await handlers({ helper: fakeHelper({ ok: false, code: "FIREWALL_NOT_OURS", message: "no" }).helper });
+    const err = await other["cloudnet.ports"]!({}).catch((e: unknown) => e);
+    expect(answerError(err)).toEqual({ code: "FIREWALL_NOT_OURS", message: "no" });
+  });
+
+  it("name the rules around CloudNet with the machine's metrics, on the panel's own machine alone", async () => {
+    config = { ...config, cloudnetDir: os.tmpdir() };
+    const asked = async () => ORDER_RESULTS["cloudnet.hostMetrics"](await (await handlers({})).h["cloudnet.hostMetrics"]!({}));
+    expect(await asked()).not.toHaveProperty("walls");
+    config = { ...config, proxyPort: 44950, local: { servicePorts: [44955, 45954], memoryMaxMb: 4096, proxyAddress: null } };
+    expect(await asked()).toMatchObject({ walls: { state: "unknown", lostAt: null } });
+  });
+
   it("restart CloudNet through the helper", async () => {
     const { helper, asked } = fakeHelper({ ok: true, state: "restarting" });
     const { h } = await handlers({ helper });
@@ -226,6 +312,7 @@ describe("the CloudNet runner's orders", () => {
       ["OPEN_OUTSIDE_PANEL", "OPEN_OUTSIDE_PANEL"],
       ["RESERVED_PORT", "RESERVED_PORT"],
       ["HELPER_UNREACHABLE", "HELPER_UNREACHABLE"],
+      ["RANGE_TAKEN", "RANGE_TAKEN"],
       ["HOST_MESSAGE", "HOST_MESSAGE"],
       ["TIMEOUT", "HOST_MESSAGE"],
       ["CONTAINER_NOT_FOUND", "HOST_MESSAGE"],
@@ -322,7 +409,7 @@ describe("the CloudNet runner's orders", () => {
     // Its connection never closes. The next order waits its 40 s, and is not sent.
     const second = h["cloudnet.ports"]!({}).catch((e: unknown) => e);
     await vi.advanceTimersByTimeAsync(HELPER_ASK_MAX_MS);
-    expect(await second).toMatchObject({ code: "HELPER_UNREACHABLE", message: expect.stringMatching(/still at work/) });
+    expect(await second).toMatchObject({ code: "HELPER_BUSY", message: expect.stringMatching(/still at work/) });
     expect(asked).toHaveLength(1);
     // One at 70 s goes at 90 s, when the hold ends, with what is left of its 40 s.
     await vi.advanceTimersByTimeAsync(30_000);
@@ -351,7 +438,7 @@ describe("the CloudNet runner's orders", () => {
     await vi.advanceTimersByTimeAsync(HELPER_ASK_MAX_MS - 1);
     closes[0]();
     await vi.advanceTimersByTimeAsync(0);
-    expect(await late).toMatchObject({ code: "HELPER_UNREACHABLE", message: expect.stringMatching(/still at work.*not sent/) });
+    expect(await late).toMatchObject({ code: "HELPER_BUSY", message: expect.stringMatching(/still at work.*not sent/) });
     expect(asked.map((a) => a.r)).toEqual([{ verb: "openPort", port: 25570, proto: "tcp" }]);
     // The next goes at once; one whose turn comes with exactly 15 s left goes too.
     expect(await h["cloudnet.ports"]!({})).toEqual(LIST);
@@ -371,6 +458,10 @@ describe("the CloudNet runner's orders", () => {
     for (const type of ["cloudnet.ports", "cloudnet.openPort", "cloudnet.closePort", "cloudnet.restart"] as const) {
       expect(orderTimeoutMs(type, {}), type).toBeGreaterThanOrEqual(HELPER_ASK_MAX_MS + 10_000);
     }
+    // A cluster's: the same, within HELPER_WIREGUARD_ASK_MAX_MS.
+    for (const type of ["cloudnet.cluster", "cloudnet.wireguard", "cloudnet.clusterConfig", "cloudnet.stop"] as const) {
+      expect(orderTimeoutMs(type, {}), type).toBeGreaterThanOrEqual(HELPER_WIREGUARD_ASK_MAX_MS + 10_000);
+    }
     // The metrics: the disk within HOST_METRICS_MAX_MS.
     expect(orderTimeoutMs("cloudnet.hostMetrics", {})).toBeGreaterThanOrEqual(HOST_METRICS_MAX_MS + 10_000);
     expect(orderTimeoutMs("node.capacity", {})).toBeGreaterThanOrEqual(HOST_METRICS_MAX_MS + 10_000);
@@ -384,6 +475,28 @@ describe("the CloudNet runner's orders", () => {
     expect(await h["cloudnet.rest"]!(sent)).toEqual(answer);
     expect(call).toHaveBeenCalledTimes(1);
     expect(call).toHaveBeenCalledWith(sent);
+  });
+
+  it("hand bytes to the transfers for a template's endpoints only, and note a refusal in the journal", async () => {
+    const lines: string[] = [];
+    const { h, call, bulk } = await handlers({ log: (line) => lines.push(line) });
+    const transfer = "t".repeat(22);
+    const up = { path: "/api/v3/template/local/Lobby/default/file/create", query: { path: "server.properties" }, transfer, size: 3 };
+    const down = { path: "/api/v3/template/local/Lobby/default/download", query: {}, transfer };
+    await h["cloudnet.restUpload"]!(up);
+    await h["cloudnet.restDownload"]!(down);
+    expect(bulk.upload.mock.calls).toEqual([[up]]);
+    expect(bulk.download.mock.calls).toEqual([[down]]);
+    expect(lines).toEqual([]);
+
+    await expect(h["cloudnet.restUpload"]!({ ...up, query: { path: "../x" } })).rejects.toMatchObject({ code: "REFUSED" });
+    await expect(h["cloudnet.restUpload"]!({ ...up, path: up.path.replace("create", "append") })).rejects.toMatchObject({ code: "PATH_REFUSED" });
+    await expect(h["cloudnet.restDownload"]!({ ...down, path: "/api/v3/node/config" })).rejects.toMatchObject({ code: "PATH_REFUSED" });
+    expect(bulk.upload).toHaveBeenCalledTimes(1);
+    expect(bulk.download).toHaveBeenCalledTimes(1);
+    expect(call).not.toHaveBeenCalled();
+    expect(lines).toHaveLength(3);
+    expect(lines.every((l) => l.startsWith("Refused a REST call of the panel: "))).toBe(true);
   });
 
   it("never hand the relay a path it does not take, nor a call that is not one", async () => {

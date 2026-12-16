@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { NextRequest } from "next/server";
@@ -220,6 +220,26 @@ describe("enrolling", () => {
     }
   });
 
+  it("keeps nothing of an answer that is not signed with the key it names, as one changed on its way", async () => {
+    const { token } = await nodes.addNode("node-a", await nodeMaker(admin));
+    let given: Record<string, unknown> | undefined;
+    const changedBy = (change: Record<string, unknown>) =>
+      enrollment.enroll({
+        panelUrl: PANEL,
+        token,
+        stateDir,
+        fetch: async (input, init) => {
+          // The token is used once: each try gets the panel's one answer, changed.
+          given ??= (await (await routedFetch(input, init)).json()) as Record<string, unknown>;
+          return Response.json({ ...given, ...change });
+        },
+      });
+    for (const change of [{ panelPublicKey: generateKeyPair().publicKey }, { generation: 7 }, { nodeId: "65f0000000000000000000a1" }]) {
+      await expect(changedBy(change), Object.keys(change)[0]).rejects.toThrow(/not signed with its key/);
+    }
+    expect(await runnerState.loadState(stateDir)).toBeNull();
+  });
+
   it("refuses to enroll twice, and to enroll with a panel that is not https", async () => {
     await enrolled();
     const { token } = await nodes.addNode("node-b", await nodeMaker(admin));
@@ -303,6 +323,21 @@ describe("running", () => {
       await new Promise((r) => setTimeout(r, 400));
       expect(asks()).toBe(seen);
       expect(logs.filter((l) => /Trying again/.test(l))).toHaveLength(0);
+    });
+
+    it("waits for its end with a timer that keeps the process: one that ends is started again, and asks again", async () => {
+      const set = vi.spyOn(globalThis, "setTimeout");
+      try {
+        const nodeId = await enrolled();
+        await nodes.revokeNode(nodeId, admin);
+        start({ refusedWaitMs: 30 });
+        await until(() => logs.some((l) => /revoked this node/i.test(l)));
+        const HOUR = 3_600_000;
+        const held = set.mock.calls.flatMap(([, ms], i) => (Number(ms) >= HOUR ? [set.mock.results[i].value as NodeJS.Timeout] : []));
+        expect(held.filter((timer) => timer.hasRef())).toHaveLength(1);
+      } finally {
+        set.mockRestore();
+      }
     });
 
     // An answer as a panel with the key pinned would give, for the nonce of the request.

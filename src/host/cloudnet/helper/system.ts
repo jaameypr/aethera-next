@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { lstat } from "node:fs/promises";
 import type { PortSpec } from "../../protocol/cloudnet";
 import { readSmall } from "../config";
+import type { CloudnetUpdateSystem } from "./cloudnet-update";
 
 /**
  * What the root helper does to the machine: the only module of the CloudNet
@@ -11,6 +12,9 @@ import { readSmall } from "../config";
  * timeout. What the program prints is captured, never passed on: the
  * helper's stdout is the runner's socket, which gets its one answer line
  * only. It reads ufw's own rule files, to see whose a rule is.
+ *
+ * An update of CloudNet (cloudnet-update.ts) also runs this executable
+ * itself, as CloudNet's own user, for what is done in CloudNet's folder.
  */
 
 /**
@@ -29,6 +33,16 @@ export interface HelperSystem {
   /** Restarts the runner's own unit, and waits until systemd has started it (an update, update.ts). */
   restartRunner(): Promise<void>;
 }
+
+/** The unit of an update of CloudNet (install-cloudnet.ts). */
+export const CLOUDNET_UPDATE_UNIT = "aethera-cloudnet-update.service";
+/**
+ * A stop of CloudNet. Its unit ends it within minutes (CLOUDNET_STOP_SECONDS
+ * of the install script); one an older script wrote gives it up to 15.
+ */
+export const CLOUDNET_STOP_MAX_MS = 16 * 60_000;
+/** Copies of CloudNet's settings and its database, on a slow disk. */
+const CLOUDNET_FILES_MAX_MS = 5 * 60_000;
 
 export const UFW = "/usr/sbin/ufw";
 export const SYSTEMCTL = "/usr/bin/systemctl";
@@ -49,9 +63,10 @@ const TUPLE = /^### tuple ### (\S+) (\S+) (\S+) (\S+) (\S+) (\S+) (\S+)(?: comme
 /**
  * `### tuple ### <action> <proto> <dport> <dst> <sport> <src> <dapp> <sapp>
  * <direction>[ comment=<hex>]`: an app's rule (`ufw allow OpenSSH`), which
- * ufw keeps apart from `allow <port>/<proto>`.
+ * ufw keeps apart from `allow <port>/<proto>`. ufw writes this form only when
+ * an app is set, so `- -` for both is another form (a future one), not an app.
  */
-const APP_TUPLE = /^### tuple ### (?:\S+ ){6}(?!comment=)\S+ (?!comment=)\S+ (?:in|out)\S*(?: comment=[0-9a-f]*)?$/;
+const APP_TUPLE = /^### tuple ### (?:\S+ ){6}(?!- - )(?!comment=)\S+ (?!comment=)\S+ (?:in|out)\S*(?: comment=[0-9a-f]*)?$/;
 const ANYWHERE = new Set(["0.0.0.0/0", "::/0"]);
 /** The most one run of ufw or systemctl takes before it is killed. */
 export const PROGRAM_TIMEOUT_MS = 30_000;
@@ -114,26 +129,29 @@ function said(stderr: unknown, stdout: unknown): string {
   return text.length > SAID_MAX ? `…${text.slice(-SAID_MAX)}` : text;
 }
 
-function run(file: string, args: string[]): Promise<void> {
+/** Runs `file` with `args`, and nothing around them; resolves to what it printed. Also wireguard-system.ts's. */
+export function run(file: string, args: string[], o: { timeoutMs?: number; uid?: number; gid?: number; maxBytes?: number } = {}): Promise<string> {
+  const timeoutMs = o.timeoutMs ?? PROGRAM_TIMEOUT_MS;
   return new Promise((resolve, reject) => {
     execFile(
       file,
       args,
       {
-        timeout: PROGRAM_TIMEOUT_MS,
+        timeout: timeoutMs,
+        ...(o.uid !== undefined ? { uid: o.uid, gid: o.gid, cwd: "/" } : {}),
         // Nothing of the helper's own environment: the panel's typings name variables a node never has.
         env: ENV as NodeJS.ProcessEnv,
         encoding: "utf8",
-        maxBuffer: OUTPUT_MAX_BYTES,
+        maxBuffer: o.maxBytes ?? OUTPUT_MAX_BYTES,
         windowsHide: true,
       },
       (err: Error | null, stdout: string, stderr: string) => {
-        if (!err) return resolve();
+        if (!err) return resolve(stdout);
         // A number: the exit code; a text: why it did not start (ENOENT).
         const e = err as Error & { code?: unknown; killed?: boolean; signal?: string | null };
         const words = said(stderr, stdout);
         const why = e.killed
-          ? `it did not end within ${PROGRAM_TIMEOUT_MS / 1000} s`
+          ? `it did not end within ${timeoutMs / 1000} s`
           : typeof e.code === "number"
             ? `it exited with ${e.code}`
             : e.signal
@@ -186,6 +204,63 @@ export function realSystem(o: { ruleFiles?: readonly string[] } = {}): HelperSys
     },
     async restartRunner() {
       await run(SYSTEMCTL, ["restart", "aethera-runner.service"]);
+    },
+  };
+}
+
+/** Starts the unit that carries out an update of CloudNet (cloudnet-work.ts); nothing happens while it runs. */
+export async function startCloudnetUpdateUnit(): Promise<void> {
+  await run(SYSTEMCTL, ["start", "--no-block", CLOUDNET_UPDATE_UNIT]);
+}
+
+/** Has the disk `dir` is on hold all that was written to it: one call, where a folder has thousands of files. */
+export async function syncDisk(dir: string): Promise<void> {
+  await run("/usr/bin/sync", ["-f", dir], { timeoutMs: 60_000 });
+}
+
+/**
+ * The machine as an update of CloudNet changes it. What it does in
+ * `cloudnetDir` runs as that folder's owner, the user CloudNet runs as, with
+ * none of root's rights (setuid by the kernel, no group kept): never when
+ * that is root.
+ */
+export function cloudnetUpdateSystem(cloudnetDir: string, execPath: string = process.execPath): CloudnetUpdateSystem {
+  const files = async (args: string[]) => {
+    const info = await lstat(cloudnetDir);
+    if (!info.isDirectory()) throw new Error("CloudNet's folder is not a folder");
+    if (info.uid === 0 || info.gid === 0) throw new Error("CloudNet's folder belongs to root, not to CloudNet's own user");
+    const at = `${execPath} cloudnet-files ${args.join(" ")}: `;
+    return run(execPath, ["cloudnet-files", ...args], { timeoutMs: CLOUDNET_FILES_MAX_MS, uid: info.uid, gid: info.gid }).catch((err: Error) => {
+      // Its words alone: the panel shows as much of a reason as fits, and the order is long.
+      throw new Error(err.message.startsWith(at) ? err.message.slice(at.length) : err.message);
+    });
+  };
+  /** What it printed, which is a process's of CloudNet's own user. */
+  const list = (value: unknown) => {
+    if (!Array.isArray(value) || !value.every((one) => typeof one === "string")) throw new Error("cloudnet-files did not answer as it does");
+    return value.slice(0, 20).map((one: string) => one.slice(0, 300));
+  };
+  return {
+    async stopCloudnet() {
+      await run(SYSTEMCTL, ["stop", "cloudnet.service"], { timeoutMs: CLOUDNET_STOP_MAX_MS });
+    },
+    async startCloudnet() {
+      await run(SYSTEMCTL, ["start", "cloudnet.service"]);
+    },
+    files: {
+      async makeReady({ id, staged, files: placed }) {
+        const said = JSON.parse(await files(["ready", cloudnetDir, id, staged, JSON.stringify(placed)])) as { no?: unknown; leftOut?: unknown } | null;
+        return { no: typeof said?.no === "string" ? said.no : null, leftOut: list(said?.leftOut) };
+      },
+      async swapIn({ id, staged, files: placed }) {
+        await files(["swap", cloudnetDir, id, staged, JSON.stringify(placed)]);
+      },
+      async swapBack({ id }) {
+        return list(JSON.parse(await files(["back", cloudnetDir, id])));
+      },
+      async raiseStopTime() {
+        return (await files(["stop-time", cloudnetDir])).trim() === "changed";
+      },
     },
   };
 }

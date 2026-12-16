@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { HostError } from "@/host/errors";
 import { RELAY_BODY_MAX, type RelayMethod, type RelayPairs, type RestCall } from "@/host/protocol/cloudnet";
-import { RELAY_CALL_MAX_MS, RestRelay } from "@/host/cloudnet/rest";
+import { CALLS_AT_ONCE, RELAY_CALL_MAX_MS, RestRelay } from "@/host/cloudnet/rest";
 
 // The relay against a stand-in for CloudNet's REST API on 127.0.0.1: it
 // gets a token with Basic auth, keeps it until a minute before it runs
@@ -256,6 +256,92 @@ describe("a relayed call", () => {
       res.end();
     };
     expect(await refusal(relay().call(GET_NODE))).toBe("TOO_LARGE");
+  });
+
+  it("takes what the panel is not given out of the answers of #58, however deep it is", async () => {
+    const secret = "s3cret";
+    const process = { environmentVariables: { DB_PASSWORD: secret }, jvmOptions: [`-Dp=${secret}`], processParameters: [secret], environment: "VELOCITY" };
+    const said: Record<string, unknown> = {
+      "/api/v3/service": { services: [{ configuration: { port: 1, processConfig: process, includes: [{ url: secret }], deployments: [secret] }, processSnapshot: { pid: 7, threads: [secret] } }] },
+      "/api/v3/task": { tasks: [{ name: "Lobby", processConfiguration: process, includes: [secret], deployments: [secret] }] },
+      "/api/v3/cluster": { nodes: [{ local: true, nodeInfoSnapshot: { drain: false, processSnapshot: { threads: [secret] } } }] },
+      "/api/v3/player/online": {
+        onlinePlayers: [{ name: "Steve", networkPlayerProxyInfo: { uniqueId: "u", address: { host: secret }, listener: secret, xBoxId: secret }, lastNetworkPlayerProxyInfo: { address: secret }, onlineProperties: { x: secret } }],
+      },
+    };
+    answer = (req, res) => json(res, 200, said[req.url]);
+    const got: Record<string, unknown> = {};
+    for (const path of Object.keys(said)) {
+      const { body } = await relay().call({ method: "GET", path, query: {} });
+      expect(body, path).not.toContain(secret);
+      got[path] = JSON.parse(body);
+    }
+    expect(got).toEqual({
+      "/api/v3/service": { services: [{ configuration: { port: 1, processConfig: { environment: "VELOCITY" } }, processSnapshot: { pid: 7 } }] },
+      "/api/v3/task": { tasks: [{ name: "Lobby", processConfiguration: { environment: "VELOCITY" } }] },
+      "/api/v3/cluster": { nodes: [{ local: true, nodeInfoSnapshot: { drain: false, processSnapshot: {} } }] },
+      "/api/v3/player/online": { onlinePlayers: [{ name: "Steve", networkPlayerProxyInfo: { uniqueId: "u" } }] },
+    });
+  });
+
+  it("measures such an answer without what it takes out, and gives none it cannot look through", async () => {
+    const services: RestCall = { method: "GET", path: "/api/v3/service", query: {} };
+    const threads = Array.from({ length: 3 }, () => "t".repeat(RELAY_BODY_MAX / 2));
+    answer = (_req, res) => json(res, 200, { services: [{ processSnapshot: { threads } }] });
+    expect((await relay().call(services)).body).toBe('{"services":[{"processSnapshot":{}}]}');
+    answer = (_req, res) => json(res, 200, { services: [{ name: "x".repeat(RELAY_BODY_MAX) }] });
+    expect(await refusal(relay().call(services))).toBe("TOO_LARGE");
+    answer = (_req, res) => {
+      res.writeHead(200, { "content-type": "text/plain" });
+      res.end('environmentVariables: "s3cret"');
+    };
+    expect((await relay().call(services)).body).toBe("");
+  });
+
+  it("goes through what a plugin says of its service, however much and deep, and keeps the rest of the answer", async () => {
+    // Parsed whole, it is more than the memory the runner's unit has.
+    const deep = `${"[".repeat(6_000_000)}${"]".repeat(6_000_000)}`;
+    answer = (_req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(`{"services":[{"properties":{"mine":${deep},"Online":true},"lifeCycle":"RUNNING"}]}`);
+    };
+    const { body } = await relay().call({ method: "GET", path: "/api/v3/service", query: {} });
+    expect(body).toBe('{"services":[{"properties":{"Online":true},"lifeCycle":"RUNNING"}]}');
+  });
+
+  it("has no more than CALLS_AT_ONCE calls under way, their answers included, and sends none that waited too long", async () => {
+    const answers: ReadableStreamDefaultController<Uint8Array>[] = [];
+    const fetcher = (async (url: string | URL | Request) => {
+      if (String(url).endsWith("/auth")) return new Response(JSON.stringify({ accessToken: { token: "tok", expiresIn: EXPIRES_IN } }));
+      return new Response(new ReadableStream<Uint8Array>({ start: (controller) => void answers.push(controller) }), { status: 200 });
+    }) as typeof fetch;
+    const r = new RestRelay({ baseUrl: base, credentials: async () => ({ user: USER, password: PASSWORD }), fetch: fetcher, callMaxMs: 1500 });
+    const call = () => r.call({ method: "GET", path: "/api/v3/node", query: {} }).then((a) => a.body, (err: HostError) => err.code);
+    const answer = (n: number) => {
+      answers[n].enqueue(Buffer.from(`{"n":${n}}`));
+      answers[n].close();
+    };
+
+    const first = Array.from({ length: CALLS_AT_ONCE + 1 }, call);
+    await vi.waitFor(() => expect(answers).toHaveLength(CALLS_AT_ONCE));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Not sent: the kernel would hold its answer meanwhile.
+    expect(answers).toHaveLength(CALLS_AT_ONCE);
+    answers[0].error(new Error("gone"));
+    await vi.waitFor(() => expect(answers).toHaveLength(CALLS_AT_ONCE + 1));
+
+    // One more, whose turn comes after its time.
+    expect(await call()).toBe("CLOUDNET_UNREACHABLE");
+    for (let n = 1; n <= CALLS_AT_ONCE; n++) answer(n);
+    expect(await Promise.all(first)).toEqual(["CLOUDNET_UNREACHABLE", ...Array.from({ length: CALLS_AT_ONCE }, (_, i) => `{"n":${i + 1}}`)]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(answers).toHaveLength(CALLS_AT_ONCE + 1);
+
+    // And every turn is given back.
+    const later = Array.from({ length: CALLS_AT_ONCE }, call);
+    await vi.waitFor(() => expect(answers).toHaveLength(2 * CALLS_AT_ONCE + 1));
+    for (let n = CALLS_AT_ONCE + 1; n < answers.length; n++) answer(n);
+    expect(await Promise.all(later)).toHaveLength(CALLS_AT_ONCE);
   });
 
   it("gives TOO_LARGE for a body of 1 MiB or more, and sends nothing of it", async () => {

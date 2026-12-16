@@ -89,7 +89,8 @@ describe("bodies", () => {
       // @ts-expect-error Node's fetch wants this for a streamed body
       duplex: "half",
     });
-    await expect(readBytes(req, 4096)).rejects.toMatchObject({ status: 413 });
+    // Only the length of what was read: a failure would print ten megabytes.
+    await expect(readBytes(req, 4096).then((read) => read.length)).rejects.toMatchObject({ status: 413 });
     expect(pulled).toBeLessThan(20);
   });
 });

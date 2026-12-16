@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
+import { UninstallCommands } from "@/components/networks/node-commands";
 import { useLocale } from "@/context/locale-context";
 import { formatBytes } from "@/lib/formatters";
 import { CloudnetResidue } from "./cloudnet-residue";
@@ -39,7 +40,15 @@ export function NodeRemoveDialog({
   node,
   onClose,
 }: {
-  node: { id: string; name: string; role?: "servers" | "cloudnet"; state?: string; online?: boolean } | null;
+  node: {
+    id: string;
+    name: string;
+    role?: "servers" | "cloudnet";
+    state?: string;
+    online?: boolean;
+    /** It runs on the panel's own machine (#64). */
+    local?: object | null;
+  } | null;
   onClose: (changed: boolean) => void;
 }) {
   const { t } = useLocale();
@@ -48,6 +57,8 @@ export function NodeRemoveDialog({
   const [busy, setBusy] = useState(false);
   const [removed, setRemoved] = useState<Removed | null>(null);
   const [failed, setFailed] = useState(false);
+  // The ports are being closed: removing the node meanwhile would make the later closes fail unseen.
+  const [closingPorts, setClosingPorts] = useState(false);
 
   const nodeId = node?.id;
   useEffect(() => {
@@ -81,7 +92,8 @@ export function NodeRemoveDialog({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ leaveData }),
       });
-      const body = (await res.json().catch(() => null)) as (Removed & { error?: string }) | null;
+      const body = (await res.json().catch(() => null)) as (Removed & { error?: string; code?: string }) | null;
+      if (body?.code === "NODE_IN_CLUSTER") throw new Error(t("networkCluster.errors.nodeInCluster"));
       if (!res.ok || !body) throw new Error(body?.error ?? String(res.status));
       toast.success(t("admin.nodes.removal.removedToast", { name: node.name }));
       setRemoved(body);
@@ -99,20 +111,22 @@ export function NodeRemoveDialog({
           <>
             <DialogHeader>
               <DialogTitle>{t("admin.nodes.removal.removedTitle", { name: node?.name ?? "" })}</DialogTitle>
-              <DialogDescription>{t("admin.nodes.removal.uninstallDesc")}</DialogDescription>
+              <DialogDescription>
+                {node?.role === "cloudnet"
+                  ? t("networkUpdates.uninstall.desc")
+                  : t("admin.nodes.removal.uninstallDesc")}
+              </DialogDescription>
             </DialogHeader>
-            {removed.uninstall && removed.purge ? (
+            {node?.role === "cloudnet" ? (
+              <UninstallCommands commands={{ keep: removed.uninstall, purge: removed.purge }} />
+            ) : removed.uninstall && removed.purge ? (
               <div className="space-y-3">
                 <CopyableField value={removed.uninstall} label={t("admin.nodes.removal.uninstall")} />
                 <CopyableField value={removed.purge} label={t("admin.nodes.removal.purge")} />
                 <p className="text-xs text-muted-foreground">{t("admin.nodes.removal.purgeHint")}</p>
               </div>
             ) : (
-              <p className="text-sm text-muted-foreground">
-                {node?.role === "cloudnet"
-                  ? t("admin.nodes.removal.noCommandCloudnet")
-                  : t("admin.nodes.removal.noCommand")}
-              </p>
+              <p className="text-sm text-muted-foreground">{t("admin.nodes.removal.noCommand")}</p>
             )}
             <DialogFooter>
               <Button onClick={close}>{t("admin.nodes.close")}</Button>
@@ -131,16 +145,21 @@ export function NodeRemoveDialog({
               </p>
             )}
             {failed && <p className="text-sm text-destructive">{t("admin.nodes.errors.load")}</p>}
-            {node?.role === "cloudnet" && <CloudnetResidue node={node} />}
+            {node?.local && <p className="text-sm text-muted-foreground">{t("nodes.local.leaves")}</p>}
+            {node?.role === "cloudnet" && !node.local && node.state !== "pending" && (
+              <CloudnetResidue node={node} onClosingChange={setClosingPorts} />
+            )}
             {holds && (
               <div className="space-y-3 rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-sm">
                 <p className="flex items-start gap-2 text-foreground">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" />
                   <span>
-                    {t("admin.nodes.removal.left", {
-                      servers: String(left?.servers ?? 0),
-                      backups: String(left?.backups ?? 0),
-                    })}
+                    {node?.role === "cloudnet"
+                      ? t("networkBackups.leaving", { count: left?.backups ?? 0 })
+                      : t("admin.nodes.removal.left", {
+                          servers: String(left?.servers ?? 0),
+                          backups: String(left?.backups ?? 0),
+                        })}
                   </span>
                 </p>
                 <div className="flex items-start gap-2">
@@ -150,7 +169,7 @@ export function NodeRemoveDialog({
                     onCheckedChange={(v) => setLeaveData(v === true)}
                   />
                   <Label htmlFor="node-remove-leave-data" className="text-sm font-normal leading-snug">
-                    {t("admin.nodes.removal.leaveData")}
+                    {t(node?.role === "cloudnet" ? "networkBackups.leave" : "admin.nodes.removal.leaveData")}
                   </Label>
                 </div>
               </div>
@@ -177,7 +196,7 @@ export function NodeRemoveDialog({
               </Button>
               <Button
                 variant="destructive"
-                disabled={busy || !left || (holds && !leaveData)}
+                disabled={busy || closingPorts || !left || (holds && !leaveData)}
                 onClick={() => void remove()}
               >
                 {busy ? <Loader2 className="mr-1 h-4 w-4 animate-spin" /> : <Trash2 className="mr-1 h-4 w-4" />}

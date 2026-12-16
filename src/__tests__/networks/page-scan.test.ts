@@ -3,8 +3,9 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 
 // Every page under /networks/[key] asks requireNetworkPage for its own
-// permission first; the other network pages check what they need; and no
-// network page or component puts text in as HTML.
+// permission first; the other network pages check what they need; and nothing
+// the panel draws puts text in as HTML: log lines, MOTDs and names come from
+// a node, and land on the admins' pages and in the bell too.
 
 const ROOT = path.resolve(__dirname, "../..");
 const PAGES = path.join(ROOT, "app/(app)/networks");
@@ -22,7 +23,17 @@ const EXPECTED: Record<string, string> = {
   "layout.tsx": "network.view",
   "page.tsx": "network.view",
   "console/page.tsx": "network.node-console",
+  "services/page.tsx": "network.view",
+  "services/[name]/layout.tsx": "network.view",
+  "services/[name]/page.tsx": "network.view",
+  "templates/page.tsx": "network.templates",
+  "services/[name]/console/page.tsx": "network.console",
+  "services/[name]/logs/page.tsx": "network.console",
+  "services/[name]/files/page.tsx": "network.files",
+  "services/[name]/backups/page.tsx": "network.backups",
+  "backups/page.tsx": "network.backups",
   "nodes/page.tsx": "network.view",
+  "players/page.tsx": "network.view",
   "members/page.tsx": "network.view",
   "settings/page.tsx": "network.settings",
 };
@@ -61,15 +72,14 @@ describe("the other network pages", () => {
   });
 });
 
-describe("network text", () => {
-  it("is never put in as HTML", () => {
-    const all = [
-      ...files(PAGES, (n) => n.endsWith(".tsx")).map((f) => path.join(PAGES, f)),
-      ...files(path.join(ROOT, "components/networks"), (n) => n.endsWith(".tsx") || n.endsWith(".ts")).map((f) =>
-        path.join(ROOT, "components/networks", f),
-      ),
-    ];
-    expect(all.length).toBeGreaterThan(5);
-    for (const file of all) expect(readFileSync(file, "utf-8"), file).not.toContain("dangerouslySetInnerHTML");
+describe("text", () => {
+  const AS_HTML = /dangerouslySetInnerHTML|(inner|outer)HTML|insertAdjacentHTML|createContextualFragment|DOMParser|srcDoc|document\.write/;
+
+  it("is never put in as HTML, on no page and in no component", () => {
+    const all = ["app", "components", "context", "lib"].flatMap((folder) =>
+      files(path.join(ROOT, folder), (n) => /\.tsx?$/.test(n)).map((f) => path.join(ROOT, folder, f)),
+    );
+    expect(all.length).toBeGreaterThan(200);
+    expect(all.filter((file) => AS_HTML.test(readFileSync(file, "utf-8")))).toEqual([]);
   });
 });

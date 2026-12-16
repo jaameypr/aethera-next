@@ -54,6 +54,45 @@ export interface NodeUpdate {
   error?: string;
 }
 
+/**
+ * A CloudNet node on the panel's own machine (#64), as its enrollment proved
+ * it. The mark belongs to the machine: it counts only while the panel runs in
+ * the Docker named here (lib/nodes/local-node.ts), so after a move of the
+ * panel the node is one like any other.
+ */
+export interface NodeLocal {
+  /** The id of the Docker the panel ran in when the node enrolled. */
+  engine: string;
+  /** The panel's names for that machine as a host of servers: "local", and the node id of a servers runner there. */
+  hosts: string[];
+  proxyPort: number;
+  servicePorts: [from: number, to: number];
+  memoryMaxMb: number;
+  at: Date;
+}
+
+/**
+ * A CloudNet node's place in its network's cluster (#63).
+ *
+ * joining: it has an address and maybe a tunnel, its CloudNet is still on
+ * its own. member: its CloudNet is in the cluster. leaving: it takes no new
+ * services, and is on its way out.
+ */
+export const NODE_CLUSTER_STATES = ["joining", "member", "leaving"] as const;
+export type NodeClusterState = (typeof NODE_CLUSTER_STATES)[number];
+
+export interface NodeCluster {
+  state: NodeClusterState;
+  /** Its address in the network's range, its own for as long as its record is there. */
+  address: string;
+  /** Its WireGuard public key, as it said it; the private one never leaves the node. */
+  publicKey?: string | null;
+  /** Its uniqueId in CloudNet's cluster. */
+  cloudnetId?: string | null;
+  /** It was away when the cluster changed: it still has the peers and entries of before. */
+  outdated: boolean;
+}
+
 export interface INode extends Document {
   _id: mongoose.Types.ObjectId;
   name: string;
@@ -64,6 +103,8 @@ export interface INode extends Document {
   network?: mongoose.Types.ObjectId;
   /** The CloudNet version a CloudNet node's runner says it runs (the one its install pinned). */
   cloudnetVersion?: string;
+  /** Set at the enrollment of a CloudNet node on the panel's own machine, never after. */
+  local?: NodeLocal;
   /** The runner's Ed25519 public key (raw, base64url), bound at enrollment. */
   publicKey?: string;
   keyFingerprint?: string;
@@ -90,6 +131,10 @@ export interface INode extends Document {
   routingOffPending?: boolean;
   /** The address the runner last connected from, as the panel saw it: offered for `address`. */
   seenAddress?: string;
+  /** Where the other nodes of its network reach its WireGuard, set by an admin; else `seenAddress` and the usual port. */
+  wireguardEndpoint?: { host: string; port: number };
+  /** Its place in its network's cluster; none while it is alone in its network. */
+  cluster?: NodeCluster;
   capacity?: NodeCapacity;
   capacityAt?: Date;
   /**
@@ -106,6 +151,12 @@ export interface INode extends Document {
   createdAt: Date;
   revokedAt?: Date;
   revokedBy?: mongoose.Types.ObjectId;
+  /**
+   * Of a revoked (or removed) node: those of its network that may still have
+   * it as a WireGuard peer. Set with the revoke itself; one goes once it said
+   * that it has not (lib/networks/cluster-shut-out.ts).
+   */
+  stillPeerOf?: mongoose.Types.ObjectId[];
   removedAt?: Date;
   removedBy?: mongoose.Types.ObjectId;
 }
@@ -137,6 +188,19 @@ const NodeSchema = new Schema<INode>({
     required: [isCloudnet, "A CloudNet node belongs to a network"],
   },
   cloudnetVersion: { type: String, maxlength: 64 },
+  local: {
+    type: new Schema<NodeLocal>(
+      {
+        engine: { type: String, required: true, maxlength: 128 },
+        hosts: { type: [String], required: true },
+        proxyPort: { type: Number, required: true },
+        servicePorts: { type: [Number], required: true },
+        memoryMaxMb: { type: Number, required: true },
+        at: { type: Date, required: true },
+      },
+      { _id: false },
+    ),
+  },
   publicKey: { type: String },
   keyFingerprint: { type: String },
   runnerVersion: { type: String, maxlength: 64 },
@@ -160,6 +224,27 @@ const NodeSchema = new Schema<INode>({
   hostname: { type: String, maxlength: 253 },
   address: { type: String, maxlength: 253 },
   seenAddress: { type: String, maxlength: 64 },
+  wireguardEndpoint: {
+    type: new Schema<{ host: string; port: number }>(
+      {
+        host: { type: String, required: true, maxlength: 45 },
+        port: { type: Number, required: true, min: 1, max: 65535 },
+      },
+      { _id: false },
+    ),
+  },
+  cluster: {
+    type: new Schema<NodeCluster>(
+      {
+        state: { type: String, enum: NODE_CLUSTER_STATES, required: true },
+        address: { type: String, required: true, maxlength: 15 },
+        publicKey: { type: String, default: null, maxlength: 44 },
+        cloudnetId: { type: String, default: null, maxlength: 64 },
+        outdated: { type: Boolean, default: false },
+      },
+      { _id: false },
+    ),
+  },
   playersDomain: { type: String, maxlength: 189 },
   routingOffPending: { type: Boolean },
   capacity: { type: Schema.Types.Mixed },
@@ -172,6 +257,8 @@ const NodeSchema = new Schema<INode>({
   createdAt: { type: Date, default: Date.now },
   revokedAt: { type: Date },
   revokedBy: { type: Schema.Types.ObjectId, ref: "User" },
+  // No default: most nodes never have it.
+  stillPeerOf: { type: [Schema.Types.ObjectId], default: undefined },
   removedAt: { type: Date },
   removedBy: { type: Schema.Types.ObjectId, ref: "User" },
 });
@@ -193,12 +280,19 @@ NodeSchema.index(
     partialFilterExpression: { state: { $in: ["pending", "active"] }, playersDomain: { $type: "string" } },
   },
 );
-// A network has one live node until clusters (#63).
+// The nodes of a network.
+NodeSchema.index({ network: 1, state: 1 }, { partialFilterExpression: { network: { $type: "objectId" } } });
+// Two nodes of one network never have one address in its range.
 NodeSchema.index(
-  { network: 1 },
+  { network: 1, "cluster.address": 1 },
+  { unique: true, partialFilterExpression: { "cluster.address": { $type: "string" } } },
+);
+// One live CloudNet node beside the panel: one per Docker the panel ran in.
+NodeSchema.index(
+  { "local.engine": 1 },
   {
     unique: true,
-    partialFilterExpression: { state: { $in: ["pending", "active"] }, network: { $type: "objectId" } },
+    partialFilterExpression: { state: { $in: ["pending", "active"] }, "local.engine": { $type: "string" } },
   },
 );
 // A key belongs to one node, ever.

@@ -318,3 +318,76 @@ describe("formatActivityLabel for a server its node kept stopped", () => {
     );
   });
 });
+
+describe("formatActivityLabel for a change to a network's template", () => {
+  const details = { networkName: "Lobby net", template: "local/Lobby/default", path: "plugins/a.jar" };
+
+  it("says the template and the path, and a folder's files as that", () => {
+    expect(formatActivityLabel(t, "NETWORK_TEMPLATE_FILE_WRITTEN", "alice", details)).toBe(
+      "alice wrote plugins/a.jar in template local/Lobby/default of network Lobby net",
+    );
+    expect(formatActivityLabel(t, "NETWORK_TEMPLATE_FILE_DELETED", "alice", { ...details, path: "plugins", folder: true, count: 3 })).toBe(
+      "alice deleted all files in plugins (3) in template local/Lobby/default of network Lobby net",
+    );
+  });
+
+  it("says what was in a zip as text that can be seen, and how much is not named", () => {
+    const zip = { ...details, zip: "pack\u202egpj.zip", count: 5, paths: ["plugins/a.jar", "b, c\u0000.yml"] };
+    expect(formatActivityLabel(t, "NETWORK_TEMPLATE_UNPACKED", "alice", zip)).toBe(
+      'alice unpacked "pack\\u{202e}gpj.zip" into template local/Lobby/default of network Lobby net (files: 5): "plugins/a.jar", "b, c\\u{0}.yml" and 3 more',
+    );
+    expect(formatActivityLabel(t, "NETWORK_TEMPLATE_UNPACKED", "alice", { ...zip, count: 2, result: "failed" })).toMatch(/yml" \(ended in an error/);
+    // One without a name, or from before they were noted.
+    expect(formatActivityLabel(buildT(de), "NETWORK_TEMPLATE_UNPACKED", "alice", { ...details, count: 5 })).toBe(
+      "alice hat eine Zip in das Template local/Lobby/default des Netzwerks Lobby net entpackt (Dateien: 5)",
+    );
+  });
+
+  it("says which nodes a copy went to, and which it did not reach", () => {
+    const copied = { ...details, nodeName: "cn-1", nodes: ["cn-2", "cn-3"], away: [] as string[] };
+    expect(formatActivityLabel(t, "NETWORK_TEMPLATE_COPIED", "alice", copied)).toBe(
+      "alice copied template local/Lobby/default of network Lobby net from node cn-1 to cn-2, cn-3",
+    );
+    expect(formatActivityLabel(buildT(de), "NETWORK_TEMPLATE_COPIED", "alice", { ...copied, away: ["cn-4"] })).toBe(
+      "alice hat das Template local/Lobby/default des Netzwerks Lobby net von Node cn-1 auf cn-2, cn-3 kopiert; nicht erreicht: cn-4",
+    );
+  });
+
+  it("says of one that ended in an error that it may have been done all the same, in both languages", () => {
+    const failed = { ...details, result: "failed", error: "CLOUDNET_UNREACHABLE" };
+    expect(formatActivityLabel(t, "NETWORK_TEMPLATE_DELETED", "alice", failed)).toMatch(/some or all of it may have been done\)$/);
+    expect(formatActivityLabel(buildT(de), "NETWORK_TEMPLATE_DELETED", "alice", failed)).toMatch(/ganz oder teilweise geschehen sein\)$/);
+  });
+});
+
+describe("formatActivityLabel for the files and backups of a static service", () => {
+  const details = { networkName: "Lobby net", service: "Survival-1", path: "server.properties", backup: "65f0000000000000000000b1" };
+
+  it("says the path of every write, and where a file was moved to", () => {
+    expect(formatActivityLabel(t, "NETWORK_FILE_WRITTEN", "alice", details)).toBe(
+      "alice wrote server.properties of service Survival-1 in network Lobby net",
+    );
+    expect(formatActivityLabel(t, "NETWORK_FILE_MOVED", "alice", { ...details, to: "old/server.properties" })).toBe(
+      "alice moved server.properties to old/server.properties in service Survival-1 of network Lobby net",
+    );
+  });
+
+  it("says a backup deleted by the network's rule as that, not as what somebody did", () => {
+    expect(formatActivityLabel(t, "NETWORK_BACKUP_DELETED", "alice", details)).toBe(
+      "alice deleted a backup of service Survival-1 in network Lobby net",
+    );
+    expect(formatActivityLabel(t, "NETWORK_BACKUP_DELETED", "alice", { ...details, byRule: true })).toBe(
+      "A backup of service Survival-1 in network Lobby net was deleted: the network keeps no more",
+    );
+  });
+
+  it("says when it failed, and when the node did not say how it ended, in both languages", () => {
+    const tde = buildT(de);
+    expect(formatActivityLabel(t, "NETWORK_BACKUP_RESTORED", "alice", { ...details, result: "failed" })).toMatch(/Lobby net \(it failed\)$/);
+    expect(formatActivityLabel(t, "NETWORK_FILE_DELETED", "alice", { ...details, result: "unknown" })).toContain("the node did not say");
+    expect(formatActivityLabel(tde, "NETWORK_BACKUP_RESTORED", "alice", { ...details, result: "failed" })).toMatch(/\(fehlgeschlagen\)$/);
+    expect(formatActivityLabel(t, "NETWORK_FILE_DELETED", "alice", { ...details, result: "partly" })).toContain("part of it may be gone");
+    expect(formatActivityLabel(tde, "NETWORK_FILE_DELETED", "alice", { ...details, result: "partly" })).toContain("auf halbem Weg");
+    expect(formatActivityLabel(tde, "NETWORK_FILE_DELETED", "alice", { ...details, result: "unknown" })).toContain("Der Node hat nicht gesagt");
+  });
+});

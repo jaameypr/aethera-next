@@ -208,6 +208,7 @@ function ActionTypeMenu({
       <DropdownMenuTrigger asChild>
         <button
           type="button"
+          aria-label={`${t("activity.audit.filters.action")}: ${summary}`}
           className={cn(
             "flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 text-sm transition-colors",
             "hover:border-input focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background",
@@ -221,7 +222,7 @@ function ActionTypeMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="start"
-        className="max-h-[60vh] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto p-2"
+        className="max-h-[min(60vh,var(--radix-dropdown-menu-content-available-height))] w-[min(20rem,calc(100vw-2rem))] overflow-y-auto p-2"
       >
         {ACTION_GROUPS.map((group) => {
           const allOn = group.actions.every((a) => set.has(a));
@@ -513,7 +514,7 @@ export function AuditLogPanel({
                   value={projectKey || ALL}
                   onValueChange={onProjectChange}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label={t("activity.audit.filters.project")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -534,7 +535,7 @@ export function AuditLogPanel({
                   value={serverId || ALL}
                   onValueChange={(v) => setServerId(v === ALL ? "" : v)}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label={t("activity.audit.filters.server")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -569,7 +570,7 @@ export function AuditLogPanel({
                   value={actor || ALL}
                   onValueChange={(v) => setActor(v === ALL ? "" : v)}
                 >
-                  <SelectTrigger>
+                  <SelectTrigger aria-label={t("activity.audit.filters.actor")}>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>

@@ -39,7 +39,13 @@ export default async function NetworksPage() {
     <div className="space-y-8">
       <PageHeader
         title={t("networks.list.title")}
-        description={networks.length === 0 ? undefined : t("networks.list.subtitle", { count: networks.length })}
+        description={
+          networks.length === 0
+            ? undefined
+            : networks.length === 1
+              ? t("networks.list.subtitleOne")
+              : t("networks.list.subtitle", { count: networks.length })
+        }
         actions={create}
       />
 
@@ -51,7 +57,7 @@ export default async function NetworksPage() {
           action={create ?? undefined}
         />
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {networks.map((n) => {
             const count = counts.get(n.id) ?? { nodes: 0, online: 0 };
             return (

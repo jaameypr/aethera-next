@@ -1,8 +1,10 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
+import { writeWhole } from "../local/write-whole";
 import { fail, list, object, whole } from "../protocol/check";
-import { isCloudnetVersion } from "../protocol/cloudnet";
+import { isCloudnetVersion, PORT_MIN } from "../protocol/cloudnet";
+import { LOCAL_MEMORY_MIN_MB, localPortsProblem } from "../rules/local-node";
 
 /**
  * What a CloudNet runner is told by its install, and nothing it can change
@@ -39,8 +41,21 @@ export interface CloudnetConfig {
   nodePort: number;
   restPort: number;
   wireguardPort: number;
+  /** The first and last TCP port services are reached at from the network's other nodes; SERVICE_PORTS when it names none. */
+  servicePorts?: [number, number];
   /** When the owner accepted Mojang's EULA at the install. */
   eulaAcceptedAt: string;
+  /** Only on the panel's own machine (#64, --force-local): what CloudNet may use there. */
+  local?: LocalConfig;
+}
+
+export interface LocalConfig {
+  /** The ports CloudNet's services are kept to. */
+  servicePorts: [from: number, to: number];
+  /** The most memory all of CloudNet may take (its unit's MemoryMax). */
+  memoryMaxMb: number;
+  /** The address the panel's router reaches a proxy at: Docker's own bridge. Null where Docker has none. */
+  proxyAddress: string | null;
 }
 
 const FIELDS = [
@@ -67,12 +82,31 @@ const REST_USER = /^[a-zA-Z0-9]{4,16}$/;
 /** Printable ASCII without a space: typed into CloudNet's console as one word by the install. */
 const REST_PASSWORD = /^[\x21-\x7e]{6,128}$/;
 
+const IPV4 = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?!$)|$)){4}$/;
+
 function port(value: unknown, what: string): number {
   return whole(value, 1, 65535, what);
 }
 
+function parseLocal(v: unknown, proxyPort: number): LocalConfig {
+  const o = object(v, ["servicePorts", "memoryMaxMb", "proxyAddress"]);
+  const range = list(o.servicePorts, 2, "ports of a range").map((one) => port(one, "a service port"));
+  if (range.length !== 2) fail("Not a range of ports");
+  const servicePorts: [number, number] = [range[0], range[1]];
+  const problem = localPortsProblem({ proxyPort, servicePorts });
+  if (problem) fail(problem);
+  if (o.proxyAddress !== null && (typeof o.proxyAddress !== "string" || !IPV4.test(o.proxyAddress))) {
+    fail("Not the address of Docker's bridge");
+  }
+  return {
+    servicePorts,
+    memoryMaxMb: whole(o.memoryMaxMb, LOCAL_MEMORY_MIN_MB, Number.MAX_SAFE_INTEGER, "a memory limit"),
+    proxyAddress: o.proxyAddress as string | null,
+  };
+}
+
 export function parseCloudnetConfig(v: unknown): CloudnetConfig {
-  const o = object(v, FIELDS);
+  const o = object(v, FIELDS, ["servicePorts", "local"]);
   if (typeof o.cloudnetDir !== "string" || o.cloudnetDir.length > FOLDER_MAX || !FOLDER.test(o.cloudnetDir)) {
     fail("Not CloudNet's folder");
   }
@@ -83,15 +117,31 @@ export function parseCloudnetConfig(v: unknown): CloudnetConfig {
   const restPort = port(o.restPort, "CloudNet's REST port");
   const wireguardPort = port(o.wireguardPort, "WireGuard's port");
   const sshPorts = list(o.sshPorts, SSH_PORTS_MAX, "SSH ports").map((one) => port(one, "an SSH port"));
-  if (sshPorts.length < 1) fail("No SSH port");
+  const local = o.local === undefined ? undefined : parseLocal(o.local, proxyPort);
+  // A machine of CloudNet's own is reached over SSH only; the panel's may have no SSH server.
+  if (sshPorts.length < 1 && !local) fail("No SSH port");
   // Each port has one purpose: a proxy on SSH's port, or two of CloudNet's on one, is no install's.
   const all = [...sshPorts, proxyPort, nodePort, restPort, wireguardPort];
   if (new Set(all).size !== all.length) fail("A port is named twice");
+  if (local && all.some((one) => one >= local.servicePorts[0] && one <= local.servicePorts[1])) {
+    fail("A port is one of the services' too");
+  }
   if (o.restUrl !== `http://127.0.0.1:${restPort}`) fail("CloudNet's REST address is not http://127.0.0.1 at its REST port");
   if (typeof o.eulaAcceptedAt !== "string" || !UTC_TIME.test(o.eulaAcceptedAt)) fail("Not when the EULA was accepted");
   const accepted = new Date(o.eulaAcceptedAt);
   if (Number.isNaN(accepted.getTime()) || accepted.toISOString().slice(0, 19) !== o.eulaAcceptedAt.slice(0, 19)) {
     fail("Not when the EULA was accepted");
+  }
+  let servicePorts: [number, number] | undefined;
+  if (o.servicePorts !== undefined) {
+    const [from, to, more] = list(o.servicePorts, 2, "service ports").map((one) => whole(one, PORT_MIN, 65535, "a service's port"));
+    if (from === undefined || to === undefined || more !== undefined || from > to) fail("Not the first and last port of services");
+    servicePorts = [from, to];
+  }
+  // What a peer of a cluster may reach goes by the first, the panel's own rules by the second: one range.
+  if (local) {
+    servicePorts ??= local.servicePorts;
+    if (servicePorts.some((one, i) => one !== local.servicePorts[i])) fail("The services' ports are named twice, and differ");
   }
   return {
     cloudnetDir: o.cloudnetDir,
@@ -102,7 +152,9 @@ export function parseCloudnetConfig(v: unknown): CloudnetConfig {
     nodePort,
     restPort,
     wireguardPort,
+    ...(servicePorts ? { servicePorts } : {}),
     eulaAcceptedAt: o.eulaAcceptedAt,
+    ...(local ? { local } : {}),
   };
 }
 
@@ -165,17 +217,30 @@ export async function loadCloudnetConfig(file?: string): Promise<CloudnetConfig>
 }
 
 /**
+ * Writes `version` as CloudNet's into the config at `file`, root's own record
+ * of what is installed (an update, helper/cloudnet-update.ts). The rest stays.
+ */
+export async function saveCloudnetVersion(file: string, version: string): Promise<void> {
+  const config = await loadCloudnetConfig(file);
+  const next = parseCloudnetConfig({ ...config, cloudnetVersion: version });
+  await writeWhole(path.dirname(file), path.basename(file), `${JSON.stringify(next)}\n`, { dir: 0o755, file: 0o644 });
+}
+
+/**
  * The REST user and password the install created, from the runner's state
  * folder: a plain file of this user's at mode 0600, exactly `user` (4 to 16
  * letters and digits) and `password` (6 to 128 printable characters, no
- * space).
+ * space). Root, updating CloudNet, reads it as the runner's (`owner`).
  */
-export async function loadRestCredentials(stateDir: string): Promise<{ user: string; password: string }> {
+export async function loadRestCredentials(
+  stateDir: string,
+  owner: number | undefined = process.getuid?.(),
+): Promise<{ user: string; password: string }> {
   const file = path.join(stateDir, REST_CREDENTIALS_FILE);
   const { text, uid, mode } = await readSmall(file, CREDENTIALS_MAX_BYTES);
   if (CHECKS_OWNERS) {
     if (mode !== 0o600) throw new Error(`${file} must be mode 0600, not ${mode.toString(8).padStart(4, "0")}`);
-    if (uid !== process.getuid?.()) throw new Error(`${file} does not belong to this user`);
+    if (uid !== owner) throw new Error(`${file} does not belong to this user`);
   }
   let o: Record<string, unknown>;
   try {

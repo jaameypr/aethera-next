@@ -91,6 +91,29 @@ describe("the routing's Docker adapter", () => {
     ]);
   });
 
+  it("says the machine's own IPv4 address on Docker's default bridge, and nothing else for it (#64)", async () => {
+    const inspect = vi.fn();
+    const getNetwork = vi.fn(() => ({ inspect }));
+    const docker = createRoutingDocker({ getNetwork } as unknown as DockerClient);
+    const bridge = (...gateways: (string | undefined)[]) => ({ Driver: "bridge", IPAM: { Config: gateways.map((Gateway) => ({ Gateway })) } });
+
+    inspect.mockResolvedValueOnce(bridge("172.17.0.1"));
+    expect(await docker.bridgeGateway()).toBe("172.17.0.1");
+    expect(getNetwork).toHaveBeenCalledWith("bridge");
+    inspect.mockResolvedValueOnce(bridge("fd00::1", undefined, "10.9.0.1"));
+    expect(await docker.bridgeGateway()).toBe("10.9.0.1");
+
+    for (const none of [bridge("fd00::1"), bridge("127.0.0.1"), bridge("0.0.0.0"), bridge("evil.example"), bridge(), { Driver: "bridge", IPAM: { Config: null } }, { ...bridge("172.17.0.1"), Driver: "macvlan" }]) {
+      inspect.mockResolvedValueOnce(none);
+      expect(await docker.bridgeGateway()).toBeNull();
+    }
+    // A daemon with `"bridge": "none"` has no such network.
+    inspect.mockRejectedValueOnce(notFound());
+    expect(await docker.bridgeGateway()).toBeNull();
+    inspect.mockRejectedValueOnce(new Error("daemon away"));
+    await expect(docker.bridgeGateway()).rejects.toThrow("daemon away");
+  });
+
   it("creates a project network with its range, gateway and address range, and the router's from Docker's pool", async () => {
     const createNetwork = vi.fn(async () => ({}));
     const docker = createRoutingDocker({ createNetwork } as unknown as DockerClient);
@@ -101,7 +124,7 @@ describe("the routing's Docker adapter", () => {
       gateway: "10.213.0.1",
       ipRange: "10.213.0.128/25",
     });
-    await docker.createNetwork({ name: "aethera-router-net", labels: { "aethera.type": "router-net" } });
+    await docker.createNetwork({ name: "aethera-router-net", labels: { "aethera.type": "router-net" }, bridge: "br-aethera-rt" });
     expect(createNetwork.mock.calls).toEqual([
       [
         {
@@ -111,7 +134,14 @@ describe("the routing's Docker adapter", () => {
           IPAM: { Driver: "default", Config: [{ Subnet: "10.213.0.0/24", Gateway: "10.213.0.1", IPRange: "10.213.0.128/25" }] },
         },
       ],
-      [{ Name: "aethera-router-net", Driver: "bridge", Labels: { "aethera.type": "router-net" } }],
+      [
+        {
+          Name: "aethera-router-net",
+          Driver: "bridge",
+          Labels: { "aethera.type": "router-net" },
+          Options: { "com.docker.network.bridge.name": "br-aethera-rt" },
+        },
+      ],
     ]);
   });
 

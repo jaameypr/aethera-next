@@ -1,7 +1,9 @@
 import os from "node:os";
-import { HostError, type HostErrorCode } from "../errors";
+import { HELPER_NOT_SENT_TEXT, HostError, type HostErrorCode } from "../errors";
 import { ProtocolError } from "../protocol/check";
 import {
+  parseBulkDownload,
+  parseBulkUpload,
   parsePortSpec,
   parseRestCall,
   type PortList,
@@ -9,6 +11,9 @@ import {
   type RestAnswer,
   type RestCall,
 } from "../protocol/cloudnet";
+import type { CloudnetFilesOrderType } from "../protocol/cloudnet-files";
+import { parseCloudnetUpdateOrder } from "../protocol/cloudnet-releases";
+import { parseClusterConfigOrder, parseWireguardOrder, type ClusterStatus } from "../protocol/cluster";
 import { PROTOCOL, type CloudnetOrderType, type SHARED_ORDERS, type UpdateFailed } from "../protocol/messages";
 import { parseReleasePin, type ReleaseManifest } from "../protocol/release";
 import { compareVersions } from "../protocol/semver";
@@ -16,12 +21,14 @@ import { takeAnnouncement } from "../runner/announce";
 import type { OrderFn } from "../runner/order-handler";
 import type { StateStore } from "../runner/state";
 import { RUNNER_VERSION } from "../runner/version";
+import type { CloudnetBulk } from "./bulk";
+import type { CloudnetUpdates } from "./cloudnet-update";
 import type { CloudnetConfig } from "./config";
 import { askLimits, type HelperCall } from "./helper-client";
 import { HELPER_UPDATE_RUNTIME_MAX_MS, helperRuntimeMaxMs, type HelperAnswer, type HelperRequest } from "./helper/request";
 import type { LastUpdate } from "./helper/update";
-import { capacity, hostMetrics } from "./metrics";
-import { isFixed, isReserved, problemMessage } from "./port-rules";
+import { capacity, hostMetrics, localPortUse, unitMemory, wallsState } from "./metrics";
+import { firewallNotOurs, isFixed, isReserved, problemMessage } from "./port-rules";
 import type { RestRelay } from "./rest";
 
 /**
@@ -43,8 +50,10 @@ const HELPER_CODES = new Set<HostErrorCode>([
   "NOT_OPENED",
   "TOO_MANY_PORTS",
   "OPEN_OUTSIDE_PANEL",
+  "FIREWALL_NOT_OURS",
   "HELPER_UNREACHABLE",
   "UPDATE_REFUSED",
+  "RANGE_TAKEN",
   "REFUSED",
 ]);
 
@@ -97,6 +106,8 @@ function fromHelper(answer: { code: string; message: string }): Error {
 export function createCloudnetHandlers(d: {
   config: CloudnetConfig;
   relay: Pick<RestRelay, "call">;
+  /** The files of templates, as bytes (bulk.ts). */
+  bulk: Pick<CloudnetBulk, "upload" | "download">;
   /** One request to the root helper within `totalMs` (helper-client.ts askHelper). */
   helper: (r: HelperRequest, o: { totalMs: number }) => Promise<HelperCall>;
   /** The runner's state: where an address the panel announces is kept. */
@@ -105,6 +116,21 @@ export function createCloudnetHandlers(d: {
   update: (pin: ReleaseManifest, install: () => Promise<void>) => Promise<void>;
   /** How the helper says the last update ended (helper/update.ts, readLastUpdate). */
   lastUpdate: () => Promise<LastUpdate | null>;
+  /** What is done with the files and backups of static services (files/handlers.ts, backups/handlers.ts). */
+  disk: Record<CloudnetFilesOrderType, OrderFn>;
+  /**
+   * A backup is made or restored now: an update waits for another time, as
+   * it ends this process, or CloudNet with the service. One that begins is
+   * in this the moment its order is taken.
+   */
+  diskBusy: () => boolean;
+  /** Updates of CloudNet itself (cloudnet-update.ts); `install` asks the helper. Refused without it. */
+  cloudnetUpdates?: (
+    install: (order: { id: string; version: string }) => Promise<void>,
+    diskBusy: () => boolean,
+  ) => Pick<CloudnetUpdates, "start" | "state" | "underWay" | "downloading">;
+  /** CloudNet's version by root's record, which an update changes while this runs; the config's when not given. */
+  cloudnetVersion?: () => Promise<string>;
   log?: (line: string) => void;
 }): Record<CloudnetRunnerOrder, OrderFn> {
   const { config } = d;
@@ -118,8 +144,7 @@ export function createCloudnetHandlers(d: {
   // back first, and goes out only with enough of it left: otherwise it is
   // refused unsent, so its outcome is known (nothing changed).
   let free: Promise<void> = Promise.resolve();
-  const notSent = () =>
-    new HostError("HELPER_UNREACHABLE", "The CloudNet helper is still at work on an earlier request, so this one was not sent: try again in a minute");
+  const notSent = () => new HostError("HELPER_BUSY", HELPER_NOT_SENT_TEXT);
   async function ask(r: HelperRequest): Promise<HelperAnswer & { ok: true }> {
     const { maxMs, sendMinMs } = askLimits(r);
     const until = Date.now() + maxMs;
@@ -144,7 +169,7 @@ export function createCloudnetHandlers(d: {
       throw err;
     }
     // An update goes on after its answer: the helper restarts this runner.
-    const ended = call.answer.ok && call.answer.state === "updating" ? new Promise<void>(() => {}) : call.closed;
+    const ended = r.verb === "update" && call.answer.ok ? new Promise<void>(() => {}) : call.closed;
     void within(ended, helperRuntimeMaxMs(r)).then(done);
     if (!call.answer.ok) throw fromHelper(call.answer);
     return call.answer;
@@ -156,11 +181,20 @@ export function createCloudnetHandlers(d: {
     return answer.ports;
   }
 
+  async function cluster(r: HelperRequest): Promise<ClusterStatus> {
+    const answer = await ask(r);
+    if (!answer.cluster) throw new Error("The CloudNet helper answered without the cluster");
+    return answer.cluster;
+  }
+
   // One update at a time, from its download on. Once the helper carries one
   // out it ends this process; should it not, it has given up after its time.
   let updating = false;
   async function update(pin: ReleaseManifest): Promise<{ state: "updating" }> {
     if (updating) throw new HostError("UPDATE_REFUSED", "An update of this runner is under way");
+    if (d.diskBusy()) {
+      throw new HostError("UPDATE_REFUSED", "A backup is being made or restored on this node: update the runner once that is done");
+    }
     updating = true;
     try {
       await d.update(pin, async () => {
@@ -195,14 +229,31 @@ export function createCloudnetHandlers(d: {
    * node's journal: its reason, as one plain line, and never the command
    * itself.
    */
-  function restCall(a: unknown): RestCall {
+  function restCall<T>(parse: (value: unknown) => T, a: unknown): T {
     try {
-      return checked(() => parseRestCall(a));
+      return checked(() => parse(a));
     } catch (err) {
       const reason = err instanceof Error ? err.message : String(err);
       d.log?.(`Refused a REST call of the panel: ${reason.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "?").slice(0, 200)}`);
       throw err;
     }
+  }
+
+  const cloudnetUpdates = d.cloudnetUpdates?.(async ({ id, version }) => {
+    const answer = await ask({ verb: "updateCloudnet", id, version });
+    if (answer.state !== "updating") throw new Error("The CloudNet helper did not say it updates CloudNet");
+  }, d.diskBusy);
+
+  /** A backup or a restore: none begins while CloudNet or this runner is updated, which would stop it halfway. */
+  function notWhileUpdated(begin: OrderFn): OrderFn {
+    return async (...a) => {
+      const underWay = await cloudnetUpdates?.underWay();
+      // From here on nothing is waited for until the job has begun (diskBusy): an update may begin any moment, too.
+      if (underWay || cloudnetUpdates?.downloading || updating) {
+        throw new HostError("NODE_UPDATING", "CloudNet or the runner of this node is being updated: try again once that is done");
+      }
+      return begin(...a);
+    };
   }
 
   return {
@@ -212,7 +263,7 @@ export function createCloudnetHandlers(d: {
       return {
         version: RUNNER_VERSION,
         protocol: PROTOCOL,
-        cloudnetVersion: config.cloudnetVersion,
+        cloudnetVersion: (await d.cloudnetVersion?.()) ?? config.cloudnetVersion,
         ...(failed ? { updateFailed: failed } : {}),
       };
     },
@@ -229,10 +280,15 @@ export function createCloudnetHandlers(d: {
       await takeAnnouncement(d.store, o.announcement, d.log);
     },
 
-    "cloudnet.rest": async (a): Promise<RestAnswer> => d.relay.call(restCall(a)),
+    "cloudnet.rest": async (a): Promise<RestAnswer> => d.relay.call(restCall<RestCall>(parseRestCall, a)),
+    "cloudnet.restUpload": async (a) => d.bulk.upload(restCall(parseBulkUpload, a)),
+    "cloudnet.restDownload": async (a) => d.bulk.download(restCall(parseBulkDownload, a)),
     "cloudnet.hostMetrics": async (a) => {
       args(a);
-      return hostMetrics(config.cloudnetDir);
+      const machine = await hostMetrics(config.cloudnetDir);
+      if (!config.local) return machine;
+      const [ceiling, walls] = await Promise.all([unitMemory(), wallsState()]);
+      return { ...machine, ...(ceiling ? { ceiling } : {}), walls };
     },
     "cloudnet.restart": async (a) => {
       args(a);
@@ -243,10 +299,12 @@ export function createCloudnetHandlers(d: {
     },
     "cloudnet.ports": async (a) => {
       args(a);
-      return ports({ verb: "ports" });
+      const list = await ports({ verb: "ports" });
+      return config.local ? { ...list, local: await localPortUse(config, config.local) } : list;
     },
     "cloudnet.openPort": async (a) => {
       const s = spec(a);
+      if (firewallNotOurs(config)) throw new HostError("FIREWALL_NOT_OURS", problemMessage("FIREWALL_NOT_OURS", s));
       if (isReserved(s, config)) throw new HostError("RESERVED_PORT", problemMessage("RESERVED_PORT", s));
       const list = await ports({ verb: "openPort", port: s.port, proto: s.proto });
       d.log?.(`Port ${s.port}/${s.proto} is open, on the panel's order.`);
@@ -254,11 +312,70 @@ export function createCloudnetHandlers(d: {
     },
     "cloudnet.closePort": async (a) => {
       const s = spec(a);
+      if (firewallNotOurs(config)) throw new HostError("FIREWALL_NOT_OURS", problemMessage("FIREWALL_NOT_OURS", s));
       if (isFixed(s, config)) throw new HostError("FIXED_PORT", problemMessage("FIXED_PORT", s));
       const list = await ports({ verb: "closePort", port: s.port, proto: s.proto });
       d.log?.(`Port ${s.port}/${s.proto} is closed, on the panel's order.`);
       return list;
     },
     "cloudnet.update": async (a) => update(checked(() => parseReleasePin(a))),
+    ...d.disk,
+    "cloudnet.backups.create": notWhileUpdated(d.disk["cloudnet.backups.create"]),
+    "cloudnet.backups.restore": notWhileUpdated(d.disk["cloudnet.backups.restore"]),
+    "cloudnet.updateCloudnet": async (a) => {
+      const order = checked(() => parseCloudnetUpdateOrder(a));
+      if (!cloudnetUpdates) refuse("This runner does not update CloudNet");
+      return cloudnetUpdates.start(order);
+    },
+    "cloudnet.updateState": async (a) => {
+      args(a);
+      if (!cloudnetUpdates) refuse("This runner does not update CloudNet");
+      return cloudnetUpdates.state();
+    },
+
+    // A network over several machines: the helper checks each of these again (helper/cluster.ts).
+    "cloudnet.cluster": async (a) => {
+      args(a);
+      return cluster({ verb: "cluster" });
+    },
+    "cloudnet.wireguard": async (a) => {
+      const spec = checked(() => parseWireguardOrder(a));
+      if (spec && "keep" in spec) {
+        const status = await cluster({ verb: "wireguardKeep", peers: spec.keep });
+        d.log?.(`WireGuard has no peer but ${spec.keep.length} named one(s), on the panel's order.`);
+        return status;
+      }
+      const status = await cluster(spec ? { verb: "wireguard", ...spec } : { verb: "wireguardOff" });
+      d.log?.(
+        spec
+          ? `WireGuard is set to ${spec.address} with ${spec.peers.length} peer(s), on the panel's order.`
+          : "WireGuard is off, on the panel's order.",
+      );
+      return status;
+    },
+    "cloudnet.clusterConfig": async (a) => {
+      const spec = checked(() => parseClusterConfigOrder(a));
+      // A node that joins takes the cluster's game modes: one whose service is stopped for a restore might be gone then.
+      // A restart alone needs no such care: the backups' journal brings a service that met one to its end.
+      if (spec?.restart && d.diskBusy()) {
+        throw new HostError("BACKUP_BUSY", "A backup is being made or restored on this node: try again once that is done");
+      }
+      const answer = await ask(spec ? { verb: "clusterConfig", ...spec } : { verb: "clusterLocal" });
+      if (answer.state !== "restarting" && answer.state !== "saved") {
+        throw new Error("The CloudNet helper did not say what became of CloudNet's config");
+      }
+      d.log?.(
+        `CloudNet's cluster is set to ${spec ? `${spec.nodes.length} other node(s)` : "none"}` +
+          `${answer.state === "restarting" ? ", and CloudNet restarts" : ""}, on the panel's order.`,
+      );
+      return { state: answer.state };
+    },
+    "cloudnet.stop": async (a) => {
+      args(a);
+      const answer = await ask({ verb: "stopCloudnet" });
+      if (answer.state !== "stopping") throw new Error("The CloudNet helper did not say CloudNet stops");
+      d.log?.("CloudNet stops and stays off, on the panel's order.");
+      return { state: "stopping" };
+    },
   };
 }

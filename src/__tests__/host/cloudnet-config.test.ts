@@ -1,13 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import os from "node:os";
 import path from "node:path";
-import { chmod, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import {
   CLOUDNET_CONFIG_PATH,
   REST_CREDENTIALS_FILE,
   loadCloudnetConfig,
   loadRestCredentials,
   parseCloudnetConfig,
+  saveCloudnetVersion,
 } from "@/host/cloudnet/config";
 
 // What a CloudNet runner is told by its install: /etc/aethera-runner/
@@ -105,6 +106,14 @@ describe("the CloudNet config", () => {
     }
   });
 
+  it("takes the ports of services as a first and a last one from 1024 on, or none", () => {
+    expect(parseCloudnetConfig(CONFIG)).not.toHaveProperty("servicePorts");
+    expect(parseCloudnetConfig({ ...CONFIG, servicePorts: [44955, 65535] }).servicePorts).toEqual([44955, 65535]);
+    for (const servicePorts of [[], [44955], [1023, 2000], [2000, 1999], [44955, 65536], [1, 2, 3], ["44955", "65535"], "44955:65535", null]) {
+      expect(() => parseCloudnetConfig({ ...CONFIG, servicePorts }), JSON.stringify(servicePorts)).toThrow();
+    }
+  });
+
   it("takes a plain absolute folder, a printable version and a UTC time", () => {
     for (const cloudnetDir of ["opt/cloudnet", "/", "/opt/../etc", "/opt/./cloudnet", "/opt//cloudnet", "/opt/cloudnet/", "/opt/cloud net", "/opt/clöud", `/${"a".repeat(256)}`, 1]) {
       expect(() => parseCloudnetConfig({ ...CONFIG, cloudnetDir }), String(cloudnetDir)).toThrow();
@@ -114,6 +123,46 @@ describe("the CloudNet config", () => {
     }
     for (const eulaAcceptedAt of ["2026-12-13", "2026-12-13T10:00:00+01:00", "2026-13-40T10:00:00Z", "yesterday", 0]) {
       expect(() => parseCloudnetConfig({ ...CONFIG, eulaAcceptedAt }), String(eulaAcceptedAt)).toThrow();
+    }
+  });
+
+  it("says on the panel's machine what CloudNet may use there, and only there has it no SSH port", () => {
+    const local = { servicePorts: [44955, 45954], memoryMaxMb: 4096, proxyAddress: "172.17.0.1" };
+    const here = { ...CONFIG, proxyPort: 44950, servicePorts: [44955, 45954], local };
+    expect(parseCloudnetConfig(here)).toEqual(here);
+    // What the other nodes of its network may reach is the same range: an install before that named it once.
+    const { servicePorts: _both, ...once } = here;
+    expect(parseCloudnetConfig(once)).toEqual(here);
+    for (const servicePorts of [[44955, 65535], [44955, 45953], [30000, 31000]]) {
+      expect(() => parseCloudnetConfig({ ...here, servicePorts }), String(servicePorts)).toThrow(/named twice, and differ/);
+    }
+    expect(parseCloudnetConfig({ ...here, sshPorts: [] }).sshPorts).toEqual([]);
+    expect(parseCloudnetConfig({ ...here, local: { ...local, proxyAddress: null } }).local?.proxyAddress).toBeNull();
+    expect("local" in parseCloudnetConfig(CONFIG)).toBe(false);
+    for (const bad of [
+      null,
+      {},
+      { ...local, extra: 1 },
+      { ...local, servicePorts: [44955] },
+      { ...local, servicePorts: [44955, 45954, 45955] },
+      { ...local, servicePorts: [45954, 44955] },
+      { ...local, servicePorts: [44955, 44960] },
+      { ...local, servicePorts: [30000, 31000] },
+      { ...local, servicePorts: [44955, 48000] },
+      { ...local, memoryMaxMb: 1535 },
+      { ...local, memoryMaxMb: 2048.5 },
+      { ...local, memoryMaxMb: "4096" },
+      { ...local, proxyAddress: "" },
+      { ...local, proxyAddress: "172.17.0.256" },
+      { ...local, proxyAddress: "172.17.0" },
+      { ...local, proxyAddress: "172.17.0.1\n" },
+      { ...local, proxyAddress: "localhost" },
+    ]) {
+      expect(() => parseCloudnetConfig({ ...here, local: bad }), JSON.stringify(bad)).toThrow();
+    }
+    // Every other port stays out of the services' range.
+    for (const clash of [{ proxyPort: 44960 }, { sshPorts: [45000] }, { wireguardPort: 45954 }]) {
+      expect(() => parseCloudnetConfig({ ...here, ...clash }), JSON.stringify(clash)).toThrow();
     }
   });
 
@@ -182,6 +231,12 @@ describe("the REST credentials", () => {
     }
   });
 
+  it.skipIf(!linux)("are read only as the user's they are said to be of", async () => {
+    await credentials(CREDENTIALS);
+    expect(await loadRestCredentials(dir, process.getuid!())).toEqual(CREDENTIALS);
+    await expect(loadRestCredentials(dir, process.getuid!() + 1)).rejects.toThrow(/does not belong/);
+  });
+
   it("refuse a folder without them", async () => {
     await expect(loadRestCredentials(dir)).rejects.toThrow(/cloudnet-rest\.json/);
   });
@@ -198,5 +253,17 @@ describe("the REST credentials", () => {
     await writeFile(real, JSON.stringify(CREDENTIALS), { mode: 0o600 });
     await symlink(real, path.join(dir, REST_CREDENTIALS_FILE));
     await expect(loadRestCredentials(dir)).rejects.toThrow();
+  });
+});
+
+describe("CloudNet's version after an update", () => {
+  it.skipIf(!linux)("is written into the config, and nothing else of it changes", async () => {
+    const file = path.join(dir, "cloudnet.json");
+    await writeFile(file, JSON.stringify(CONFIG));
+    await chmod(file, 0o644);
+    await saveCloudnetVersion(file, "4.0.0-RC18");
+    expect(JSON.parse(await readFile(file, "utf-8"))).toEqual({ ...CONFIG, cloudnetVersion: "4.0.0-RC18" });
+    await expect(saveCloudnetVersion(file, "")).rejects.toThrow();
+    expect(await loadCloudnetConfig(file)).toEqual({ ...CONFIG, cloudnetVersion: "4.0.0-RC18" });
   });
 });
