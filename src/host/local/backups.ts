@@ -408,7 +408,11 @@ export function createLocalBackups(deps: LocalHostDeps): HostBackups {
     },
 
     async runJob(job, sink) {
-      const dirs = { data: path.resolve(deps.storage.getDataDir()), backup: backupDir() };
+      const dirs = {
+        data: path.resolve(deps.storage.getDataDir()),
+        backup: backupDir(),
+        upload: path.resolve(deps.storage.getUploadDir()),
+      };
       // A world's conversion asks for room for the world itself, once it has
       // read the zip's directory (see backup-worker). The worker is told which folder is the server's: it cannot tell
       // whether a folder of the older naming is (see LocalHostDeps.olderFolder).

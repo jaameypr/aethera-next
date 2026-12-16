@@ -2421,7 +2421,9 @@ export const de = {
       uploadBtn: "Hochladen",
       uploadSuccess: "Datei erfolgreich hochgeladen",
       uploadFailed: "Upload fehlgeschlagen",
-      tooLarge: "Diese Datei ist größer als {limit}, dem Maximum für diesen Upload.",
+      usage: "{used} von {limit} belegt",
+      overLimit: "Die Datei ist {size} groß, du hast aber nur noch {free} frei. Lösche Dateien, die du nicht mehr brauchst.",
+      sent: "{percent} % – {loaded} von {total}",
     },
     backups: {
       title: "Backups",
@@ -3018,6 +3020,9 @@ export const de = {
     proxyTimeout: "Das Panel hat nicht rechtzeitig geantwortet (504). Versuche es später erneut.",
     importLimit:
       "Dieser Import würde dein Import-Limit überschreiten. Lösche importierte Backups, die du nicht mehr brauchst, oder bitte einen Admin um ein höheres Limit.",
+    userFilesLimit:
+      "Für diese Datei reicht dein Platz im Verzeichnis nicht. Lösche Dateien, die du nicht mehr brauchst.",
+    identifierTaken: "Dieser Identifier ist schon vergeben. Wähle einen anderen.",
     handOverUnknown:
       "Das Panel wurde neu gestartet, gerade als die Datei abgelegt wurde, und der Upload ist weg. Schau in den Dateien des Servers nach, ob sie da ist; lade sie sonst noch einmal hoch.",
     dropped: "Der Upload hat aufgehört, als du die Seite verlassen hast. Starte ihn noch einmal.",

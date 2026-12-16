@@ -864,6 +864,12 @@ export interface PieceUploads {
    * `alsoOpen()` is counted by every call after it.
    */
   admit<T>(owner: string, uploadId: string, limits: OpenUploadLimits, start: () => Promise<T>): Promise<T>;
+  /**
+   * Refuses, before any of it is sent, an upload of `bytes` that its first
+   * piece would be refused for: what its user has promised already, or the
+   * room on the disk. It promises nothing: the first piece is asked again.
+   */
+  assertFits(owner: string, bytes: number): Promise<void>;
   /** The record and what has arrived; null if there is no such upload. */
   get(owner: string, uploadId: string): Promise<(PieceUploadRecord & { arrived: number }) | null>;
   /**
@@ -918,13 +924,26 @@ export interface TemplateZip {
 export interface PanelStore {
   /** Files users uploaded, each under one plain file name. */
   uploads: {
-    /** Stores a file, in place of what was there under that name. */
-    save(name: string, data: Uint8Array): Promise<void>;
+    /**
+     * Puts an upload of `userUploads` that has arrived whole in place as the
+     * file `name`, without a copy. False if nothing of it is there (any more).
+     */
+    take(owner: string, uploadId: string, name: string): Promise<boolean>;
     /** Fails with NOT_FOUND if there is no such file. */
     open(name: string): Promise<ReadableStream<Uint8Array>>;
     /** Removing what is gone is fine. */
     remove(name: string): Promise<void>;
+    /**
+     * The files under a name the panel makes (`upload-<uuid>`) that were last
+     * written more than `maxAgeMs` ago. Nothing else of the folder is named.
+     */
+    olderThan(maxAgeMs: number): Promise<string[]>;
   };
+  /**
+   * Files for `uploads` on their way in pieces, in a folder of the upload
+   * directory itself: that may be a disk of its own; see PieceUploads.
+   */
+  userUploads: PieceUploads;
   /** Uploads that arrive in pieces, for any target; see PieceUploads. */
   pieceUploads: PieceUploads;
   /** The zip of an upload in `pieceUploads`: checked, then open to be read. A JobInputError for one that is refused. */

@@ -6,8 +6,8 @@ import { connectDB } from "@/lib/db/connection";
 import { UploadTombstoneModel } from "@/lib/db/models/upload-tombstone";
 
 /**
- * Tombstones of cancelled uploads (of servers, imports of backups, packs, and
- * for a network's services and templates).
+ * Tombstones of cancelled uploads (of servers, imports of backups, packs, a
+ * user's own files, and for a network's services and templates).
  *
  * A cancel and a piece in flight race: the DELETE can arrive first, and the
  * piece then starts the upload again. A cancel leaves a tombstone, so a first
@@ -23,7 +23,7 @@ import { UploadTombstoneModel } from "@/lib/db/models/upload-tombstone";
  * same per-user bound, and past the global one its oldest go.
  */
 
-export type UploadKind = "server" | "import" | "pack" | "service" | "template";
+export type UploadKind = "server" | "import" | "pack" | "user-file" | "service" | "template";
 
 /** How long a first piece of a cancelled upload is refused. */
 export const CANCELLED_FOR_MS = UPLOAD_IDLE_MS;

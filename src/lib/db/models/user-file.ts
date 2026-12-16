@@ -8,6 +8,8 @@ export interface IUserFile extends Document {
   mimeType: string;
   sizeBytes: number;
   userId: mongoose.Types.ObjectId;
+  /** The upload in pieces the file came with: a finish asked for again finds it. Files of before have none. */
+  uploadId?: string;
   expiresAt: Date;
   createdAt: Date;
   updatedAt: Date;
@@ -21,6 +23,7 @@ const UserFileSchema = new Schema<IUserFile>(
     mimeType: { type: String, required: true },
     sizeBytes: { type: Number, required: true },
     userId: { type: Schema.Types.ObjectId, ref: "User", required: true },
+    uploadId: { type: String },
     expiresAt: { type: Date, required: true },
   },
   { timestamps: true },

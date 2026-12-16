@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
 import { uploadForm } from "@/lib/api/upload-form";
 import { errorResponse, notFound } from "@/lib/api/errors";
+import { attachment } from "@/lib/api/file-response";
 import { getServer } from "@/lib/services/server.service";
 import {
   readFile,
@@ -42,7 +43,7 @@ export const GET = withAuth<{ id: string; path: string[] }>(async (req: NextRequ
         return new Response(stream, {
           headers: {
             "Content-Type": "application/octet-stream",
-            "Content-Disposition": `attachment; filename="${encodeURIComponent(filename)}"`,
+            "Content-Disposition": attachment(filename),
             "Content-Length": String(size),
             // What the server's files hold is never taken for a page or a script.
             "X-Content-Type-Options": "nosniff",
@@ -53,7 +54,7 @@ export const GET = withAuth<{ id: string; path: string[] }>(async (req: NextRequ
         return new Response(stream, {
           headers: {
             "Content-Type": "application/zip",
-            "Content-Disposition": `attachment; filename="${encodeURIComponent(filename)}"`,
+            "Content-Disposition": attachment(filename),
             "X-Content-Type-Options": "nosniff",
           },
         });

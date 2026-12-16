@@ -1,5 +1,5 @@
 import { errorResponse } from "@/lib/api/errors";
-import { fileResponse } from "@/lib/networks/file-response";
+import { fileResponse } from "@/lib/api/file-response";
 import { checkBackupDownload, downloadNetworkBackup } from "@/lib/networks/network-backups.service";
 import { withNetwork } from "@/lib/networks/route";
 

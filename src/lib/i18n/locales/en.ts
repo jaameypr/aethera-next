@@ -2409,7 +2409,9 @@ export const en = {
       uploadBtn: "Upload",
       uploadSuccess: "File uploaded successfully",
       uploadFailed: "Upload failed",
-      tooLarge: "This file is larger than {limit}, the most that can be uploaded here.",
+      usage: "{used} of {limit} used",
+      overLimit: "This file is {size}, but you have only {free} left. Delete files you no longer need.",
+      sent: "{percent}% – {loaded} of {total}",
     },
     backups: {
       title: "Backups",
@@ -2992,6 +2994,8 @@ export const en = {
     proxyTimeout: "The panel did not answer in time (504). Try again later.",
     importLimit:
       "This import would take you past your import limit. Delete imported backups you no longer need, or ask an admin for a higher limit.",
+    userFilesLimit: "You have no room left in your directory for this file. Delete files you no longer need.",
+    identifierTaken: "This identifier is already taken. Choose another one.",
     handOverUnknown:
       "The panel restarted just as the file was put in place, and the upload is gone. Look in the server's files whether it is there; upload it again if it is not.",
     dropped: "The upload stopped when you left the page. Start it again.",

@@ -309,6 +309,15 @@ export function createPieceUploads(dir: () => string, options: PieceUploadsOptio
       });
     },
 
+    async assertFits(owner, bytes) {
+      if (typeof owner !== "string" || !OWNER.test(owner)) {
+        throw new HostError("INVALID_NAME", "Not a user an upload can belong to");
+      }
+      await mkdir(dir(), { recursive: true });
+      // No upload has this id: every promise there is counts.
+      await inRoomTurn(() => assertDiskRoom(owner, "new", bytes));
+    },
+
     async get(owner, uploadId) {
       try {
         check(owner, uploadId);

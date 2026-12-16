@@ -4,7 +4,7 @@ import path from "node:path";
 import { mkdir, mkdtemp, rm, stat, utimes, writeFile } from "node:fs/promises";
 
 // Uploads that never finished, and modpack files no server took, are removed
-// after a day: when the panel starts, and once a day after that.
+// after a day: when the panel starts, and once an hour after that.
 
 let root: string;
 let old: string[];
@@ -13,11 +13,13 @@ beforeAll(async () => {
   root = await mkdtemp(path.join(os.tmpdir(), "aethera-staged-"));
   process.env.AETHERA_DATA_DIR = path.join(root, "run");
   process.env.AETHERA_BACKUP_DIR = path.join(root, "backup");
+  process.env.AETHERA_WORLD_UPLOAD_DIR = path.join(root, "world_upload");
 });
 
 afterAll(async () => {
   delete process.env.AETHERA_DATA_DIR;
   delete process.env.AETHERA_BACKUP_DIR;
+  delete process.env.AETHERA_WORLD_UPLOAD_DIR;
   await rm(root, { recursive: true, force: true });
 });
 
@@ -75,7 +77,7 @@ describe("staged uploads", () => {
     expect(await gone(backup)).toBe(false);
   });
 
-  it("are swept when the panel starts and once a day after that", async () => {
+  it("are swept when the panel starts and once an hour after that", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
       await seedOld();
@@ -85,7 +87,7 @@ describe("staged uploads", () => {
       await vi.waitFor(async () => expect(await gone(old[0])).toBe(true));
 
       await seedOld();
-      await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000);
+      await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
       await vi.waitFor(async () => expect(await gone(old[2])).toBe(true));
       stop();
     } finally {
