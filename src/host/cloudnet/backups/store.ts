@@ -87,6 +87,9 @@ async function* readAlong(source: AsyncIterable<Uint8Array>, check: (copy: Async
   await checking;
 }
 
+/** The user is told not to use it: trying again brings nothing. */
+export const archiveChanged = () => new HostError("BACKUP_CHANGED", "The backup's archive is damaged: it is not the one that was made");
+
 export class BackupStore {
   /** Backups being read, with how many read each. */
   private readonly used = new Map<string, number>();
@@ -254,7 +257,7 @@ export class BackupStore {
         const buffer = Buffer.allocUnsafe(256 * 1024);
         const { bytesRead } = await file.read(buffer, 0, buffer.byteLength, at);
         if (bytesRead === 0) {
-          if (at !== kept.size || hash.digest("hex") !== kept.sha256) throw new Error("The backup's archive is damaged");
+          if (at !== kept.size || hash.digest("hex") !== kept.sha256) throw archiveChanged();
           return;
         }
         at += bytesRead;

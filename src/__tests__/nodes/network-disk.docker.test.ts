@@ -377,7 +377,7 @@ describe.skipIf(!ENABLED)("the files and backups of a static service, against a 
         const { restore } = await row(first);
         return restore && restore.state !== "running" && restore;
       }, 10 * MINUTE);
-      expect(ended.state).toBe("failed");
+      expect(ended).toMatchObject({ state: "failed", error: "BACKUP_CHANGED" });
       // The files are those from before.
       await inPhase("running");
       expect(await blockIsThere()).toBe(true);
