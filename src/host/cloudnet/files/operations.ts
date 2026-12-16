@@ -25,8 +25,12 @@ import {
   isLeftOutOfBackup,
   isOwnName,
   KEPT_AT_RESTORE,
+  LINK_PATH_MAX,
+  LINKS_NAMED_MAX,
   NO_FILE_VERSION,
   type FolderList,
+  type LinksFound,
+  type TemplateAt,
 } from "../../protocol/cloudnet-files";
 import { READ_TEXT_MAX } from "./request";
 import { fetchesAnew } from "./server-kind";
@@ -48,6 +52,8 @@ import { packFolder, unpackInto, type Packed, type TarLimits } from "./tar";
  */
 
 const SERVICES = ["local", "services"];
+/** CloudNet's template storage `local`. */
+const TEMPLATES = ["local", "templates"];
 const LINK_TEXT = "This is a link, or lies behind one, or is no plain file: the panel does not follow it";
 
 /** The folders of a restore of `backup`, next to the services: no service's name starts with a dot. */
@@ -88,6 +94,12 @@ export function plainError(err: unknown): unknown {
 }
 
 const said = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+/** A path as one plain line that can be shown, cut where it is long. */
+function shownPath(parts: string[]): string {
+  const plain = parts.join("/").replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "?");
+  return plain.length <= LINK_PATH_MAX ? plain : `${plain.slice(0, LINK_PATH_MAX - 1)}…`;
+}
 
 export class ServiceFiles {
   constructor(
@@ -382,6 +394,69 @@ export class ServiceFiles {
       }
     }
     if (unpacked) await this.setAside(restored, backup);
+  }
+
+  /**
+   * The links in a template, at or below a path or on the way to it. CloudNet
+   * deletes through a link to a folder, so the panel asks before it has it
+   * delete anything (lib/networks/template-links.ts). Every link counts, also
+   * one to a file or to nowhere, and none is gone through. Nothing there is
+   * no link there.
+   */
+  async links({ prefix, name, path: parts, below }: TemplateAt): Promise<LinksFound> {
+    const way = [...TEMPLATES, prefix, name, ...parts];
+    // Without what is below it, the last one is not looked at: it may be a link.
+    const steps = below ? way.length : way.length - 1;
+    const found: LinksFound = { links: [], whole: true };
+
+    const meet = (at: string[]) => {
+      if (found.links.length < LINKS_NAMED_MAX) found.links.push(shownPath(at));
+      else found.whole = false;
+    };
+    const goInto = async (folder: HeldFolder, at: string[]): Promise<void> => {
+      if (at.length < steps) {
+        const next = way[at.length];
+        const stats = await folder.look(next);
+        if (stats?.isSymbolicLink()) meet([...at, next]);
+        else if (stats?.isDirectory()) await enter(folder, [...at, next]);
+        return;
+      }
+      if (!below) return;
+      for (const { name: next, kind } of await folder.names()) {
+        if (kind === "link") meet([...at, next]);
+        else if (kind === "folder") await enter(folder, [...at, next]);
+        if (!found.whole && found.links.length === LINKS_NAMED_MAX) return;
+      }
+    };
+    const enter = async (folder: HeldFolder, at: string[]): Promise<void> => {
+      const next = at[at.length - 1];
+      if (at.length > FILE_DEPTH_MAX) {
+        found.whole = false;
+        return;
+      }
+      let child: HeldFolder | null = null;
+      try {
+        child = await folder.enter(next);
+        if (child) await goInto(child, at);
+        // Gone meanwhile; or its name is no text, and it cannot be asked for.
+        else if (!isFileName(next)) found.whole = false;
+      } catch (err) {
+        const { code } = err as NodeJS.ErrnoException;
+        if (err instanceof NotAPlainFileError) meet(at); // it became a link meanwhile
+        else if (code === "EACCES" || code === "EPERM") found.whole = false;
+        else throw err;
+      } finally {
+        await child?.close();
+      }
+    };
+
+    const root = await this.hold([]);
+    try {
+      await goInto(root, []);
+    } finally {
+      await root.close();
+    }
+    return found;
   }
 
   /** Removes the folders restores set aside. */

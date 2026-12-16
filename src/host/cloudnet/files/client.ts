@@ -1,6 +1,6 @@
 import net from "node:net";
 import { HostError, type HostErrorCode } from "../../errors";
-import { parseFolderList, type FolderList } from "../../protocol/cloudnet-files";
+import { parseFolderList, parseLinksFound, type FolderList, type LinksFound, type TemplateAt } from "../../protocol/cloudnet-files";
 import { fitsShape } from "../../protocol/json-shape";
 import { BodyFailed, ConnectionBroken, Incoming, sendBody, write } from "./frames";
 import { FILES_ANSWER_MAX, FILES_ANSWER_SHAPE, FILES_SAID_MAX, filesRequestLine, READ_TEXT_MAX, type FilesRequest } from "./request";
@@ -261,6 +261,12 @@ export class FilesClient {
     } finally {
       end();
     }
+  }
+
+  /** The links of a template: see ServiceFiles.links. */
+  async links(at: TemplateAt): Promise<LinksFound> {
+    const answer = await this.ask({ op: "links", ...at }, FILES_ASK_MAX_MS);
+    return parseLinksFound({ links: answer.links, whole: answer.whole });
   }
 
   /** A file of at most READ_TEXT_MAX bytes, whole. */

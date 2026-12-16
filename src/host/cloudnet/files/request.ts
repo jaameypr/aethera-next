@@ -7,15 +7,18 @@ import {
   BACKUP_ENTRIES_MAX,
   filePath,
   FOLDER_LIST_MAX,
+  parseTemplateAt,
   seenVersion,
   serviceName,
+  type TemplateAt,
 } from "../../protocol/cloudnet-files";
 import type { TarLimits } from "./tar";
 
 /**
  * What the runner asks of the files helper: one request on a line, for one
- * service. The helper checks it all again: whoever reaches its socket names
- * a service and a path inside it, and nothing else of the machine.
+ * service (or one template). The helper checks it all again: whoever reaches
+ * its socket names a service and a path inside it, and nothing else of the
+ * machine.
  *
  *   list, read, mkdir, rename, remove   on what a path names
  *   write     the body becomes the file, in one step; with `seen`, only if
@@ -30,6 +33,8 @@ import type { TarLimits } from "./tar";
  *   swapBack  the folder from before takes it again
  *   settle    a restore's end: what it left next to the folder is set aside
  *   clear     what restores set aside is removed; names no service
+ *   links     which links a template holds, at or below a path or on the way
+ *             to it; names no service
  */
 export type FilesRequest =
   | { op: "list"; service: string; path: string[] }
@@ -46,7 +51,8 @@ export type FilesRequest =
   | { op: "swap"; service: string; backup: string }
   | { op: "swapBack"; service: string; backup: string }
   | { op: "settle"; service: string; backup: string }
-  | { op: "clear" };
+  | { op: "clear" }
+  | ({ op: "links" } & TemplateAt);
 
 export type FilesOp = FilesRequest["op"];
 
@@ -118,6 +124,10 @@ export function parseFilesRequest(text: string): FilesRequest {
     case "clear":
       object(value, ["op"]);
       return { op };
+    case "links": {
+      const { prefix, name, path, below } = object(value, ["op", "prefix", "name", "path", "below"]);
+      return { op, ...parseTemplateAt({ prefix, name, path, below }) };
+    }
     case "measure":
     case "free":
     case "working":

@@ -75,6 +75,7 @@ const READS = new Set<OrderType>([
   "cloudnet.ports",
   "cloudnet.files.list",
   "cloudnet.files.read",
+  "cloudnet.files.links",
   "cloudnet.backups.list",
 ]);
 

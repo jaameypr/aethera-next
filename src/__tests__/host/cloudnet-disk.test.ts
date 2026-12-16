@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { gunzipSync } from "node:zlib";
 import { HostError } from "@/host/errors";
@@ -95,6 +95,18 @@ describe("the orders for a service's files", () => {
     expect(ORDER_RESULTS["cloudnet.files.list"](listed)).toMatchObject({ entries: [{ name: "b.yml", kind: "file", size: 9 }], truncated: false });
     await h["cloudnet.files.remove"]({ service: S, path: "plugins" });
     expect(await h["cloudnet.files.list"]({ service: S, path: "" })).toMatchObject({ entries: [] });
+  });
+
+  it("say which links a template holds, each with the answer the panel reads", async () => {
+    const template = path.join(stand.root, "local", "templates", "Lobby", "default");
+    await mkdir(template, { recursive: true });
+    await symlink(stand.outside, path.join(template, "world"), "dir");
+    const asked = { prefix: "Lobby", name: "default", path: "", below: true };
+    expect(ORDER_RESULTS["cloudnet.files.links"](await files()["cloudnet.files.links"](asked))).toEqual({
+      links: ["local/templates/Lobby/default/world"],
+      whole: true,
+    });
+    await expect(files()["cloudnet.files.links"]({ ...asked, prefix: "../services" })).rejects.toMatchObject({ code: "REFUSED" });
   });
 
   it("open nothing as text that is none, so that saving it changes no byte of it", async () => {

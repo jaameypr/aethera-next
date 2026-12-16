@@ -52,6 +52,7 @@ import {
   parseBackupMade,
   parseBackupRestored,
   parseFolderList,
+  parseLinksFound,
   parseTextRead,
   parseTextWritten,
 } from "./cloudnet-files";
@@ -243,7 +244,8 @@ export const SHARED_ORDERS = ["node.version", "node.capacity", "node.uptime", "n
  *   cloudnet.closePort    a PortSpec → PortList
  *   cloudnet.update       a release's version and SHA-256s (release.ts,
  *                         parseReleasePin) → { state: "updating" }
- *   cloudnet.files.*      the files of a static service, and
+ *   cloudnet.files.*      the files of a static service (and the links of a
+ *                         template), and
  *   cloudnet.backups.*    its backups on the node (protocol/cloudnet-files.ts);
  *                         a runner from before them answers UNKNOWN_ORDER
  *   cloudnet.updateCloudnet  a CloudnetUpdateOrder (cloudnet-releases.ts) →
@@ -582,6 +584,7 @@ export function orderTimeoutMs(type: OrderType, args: unknown): number {
     case "cloudnet.files.write":
     case "cloudnet.files.mkdir":
     case "cloudnet.files.rename":
+    case "cloudnet.files.links":
       return 90_000;
     case "cloudnet.files.remove":
       return 11 * MINUTE;
@@ -1167,6 +1170,7 @@ export const ORDER_RESULTS: Record<OrderType, (result: unknown) => unknown> = {
   "cloudnet.files.remove": nothing,
   "cloudnet.files.upload": nothing,
   "cloudnet.files.download": nothing,
+  "cloudnet.files.links": parseLinksFound,
   "cloudnet.backups.create": parseBackupMade,
   "cloudnet.backups.list": parseBackupList,
   "cloudnet.backups.restore": parseBackupRestored,

@@ -184,6 +184,105 @@ describe("a link a plugin put there", () => {
   });
 });
 
+describe("the links of a template", () => {
+  const T = { prefix: "Lobby", name: "default" };
+  const SHOWN = "local/templates/Lobby/default";
+  let template: string;
+  const inside = (...parts: string[]) => path.join(template, ...parts);
+  const links = (parts: string[] = [], below = true) => client.links({ ...T, path: parts, below });
+
+  beforeEach(async () => {
+    template = path.join(stand.root, "local", "templates", "Lobby", "default");
+    await mkdir(inside("plugins", "a"), { recursive: true });
+    await writeFile(inside("plugins", "a", "config.yml"), "a");
+    await writeFile(path.join(stand.outside, "keep.txt"), "keep");
+  });
+
+  it("are none where there is none, and none where there is no such template or folder", async () => {
+    expect(await links()).toEqual({ links: [], whole: true });
+    expect(await links(["plugins"])).toEqual({ links: [], whole: true });
+    expect(await links(["nothing", "here"])).toEqual({ links: [], whole: true });
+    expect(await links(["plugins", "a", "config.yml", "x"])).toEqual({ links: [], whole: true });
+    expect(await client.links({ prefix: "None", name: "default", path: [], below: true })).toEqual({ links: [], whole: true });
+  });
+
+  it("are found however deep, to a folder, a file or nowhere, and none is gone through", async () => {
+    // One that leads to its own folder would never end.
+    await symlink(inside("plugins"), inside("plugins", "a", "up"), "dir");
+    await symlink(path.join(stand.outside, "keep.txt"), inside("file-link"), "file");
+    await symlink(path.join(stand.outside, "nowhere"), inside("dangling"), "file");
+    const found = await links();
+    expect(found.whole).toBe(true);
+    expect([...found.links].sort()).toEqual([`${SHOWN}/dangling`, `${SHOWN}/file-link`, `${SHOWN}/plugins/a/up`]);
+    expect((await links(["plugins"])).links).toEqual([`${SHOWN}/plugins/a/up`]);
+  });
+
+  it("are looked for on the way to a file only, where that is asked: one beside it is no matter", async () => {
+    await symlink(stand.outside, inside("linked"), "dir");
+    expect(await links(["plugins", "a", "config.yml"], false)).toEqual({ links: [], whole: true });
+    // The file itself may be one: CloudNet then removes the link alone.
+    expect(await links(["linked"], false)).toEqual({ links: [], whole: true });
+    expect((await links(["linked", "keep.txt"], false)).links).toEqual([`${SHOWN}/linked`]);
+    expect((await links(["linked"])).links).toEqual([`${SHOWN}/linked`]);
+  });
+
+  it("are found above the template too: its own folder, its prefix, or all templates", async () => {
+    const templates = path.join(stand.root, "local", "templates");
+    for (const [from, shown] of [
+      [template, SHOWN],
+      [path.join(templates, "Lobby"), "local/templates/Lobby"],
+      [templates, "local/templates"],
+    ] as const) {
+      await rename(from, `${from}-moved`);
+      await symlink(`${from}-moved`, from, "dir");
+      expect((await links()).links, shown).toEqual([shown]);
+      expect((await links(["plugins", "x"], false)).links, shown).toEqual([shown]);
+      await rm(from);
+      await rename(`${from}-moved`, from);
+    }
+  });
+
+  it("are named up to a few, and it says that there is more", async () => {
+    for (let i = 0; i < 12; i++) await symlink(stand.outside, inside(`l${i}`), "dir");
+    const found = await links();
+    expect(found.links).toHaveLength(10);
+    expect(found.whole).toBe(false);
+  });
+
+  it("are not said to be none where it could not look: too deep, or named too long to show", async () => {
+    const deep = Array.from({ length: 70 }, () => "d");
+    await mkdir(inside(...deep), { recursive: true });
+    expect(await links()).toEqual({ links: [], whole: false });
+    expect((await links(deep)).whole).toBe(false);
+    expect((await links([...deep, "x"], false)).whole).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("are said on one plain line, whatever their names hold", async () => {
+    await symlink(stand.outside, inside("a\nb\u001b[31m"), "dir");
+    await mkdir(inside("f".repeat(250), "g".repeat(250)), { recursive: true });
+    await symlink(stand.outside, inside("f".repeat(250), "g".repeat(250), "h"), "dir");
+    const [first, second] = [...(await links()).links].sort();
+    expect(first).toBe(`${SHOWN}/a?b?[31m`);
+    expect(second).toHaveLength(512);
+    expect(second.startsWith(`${SHOWN}/fff`)).toBe(true);
+    expect(second.endsWith("…")).toBe(true);
+  });
+
+  it.skipIf(process.platform !== "linux")("are not said to be none where a folder's name is no text, and cannot be asked for", async () => {
+    await mkdir(Buffer.concat([Buffer.from(`${template}/`), Buffer.from([0xff, 0x61])]));
+    expect(await links()).toEqual({ links: [], whole: false });
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("are not said to be none where a folder is closed to CloudNet's user", async () => {
+    await chmod(inside("plugins"), 0);
+    try {
+      expect(await links()).toEqual({ links: [], whole: false });
+    } finally {
+      await chmod(inside("plugins"), 0o755);
+    }
+  });
+});
+
 describe("a request the runner would never write", () => {
   it.each([
     ["another service's files by a path", { op: "read", service: S, path: "../Other-1/ops.json", text: true }],
