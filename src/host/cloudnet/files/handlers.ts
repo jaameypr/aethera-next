@@ -12,6 +12,7 @@ import {
   parseFileUpload,
   parseFileWrite,
   parseFolderAt,
+  parseTemplateAt,
   type CloudnetFilesOrderType,
 } from "../../protocol/cloudnet-files";
 import { TRANSFER_MAX_BYTES } from "../../protocol/messages";
@@ -153,6 +154,7 @@ export function createFilesHandlers(d: {
       const { service, path, transfer } = checked(parseFileDownload, a);
       await transfers.sendOpened(transfer, () => opened(files, service, path), { maxBytes: TRANSFER_MAX_BYTES });
     },
+    "cloudnet.files.links": async (a) => files.links(checked(parseTemplateAt, a)),
   };
 }
 

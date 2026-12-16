@@ -9,8 +9,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useLocale } from "@/context/locale-context";
-import { templateErrorText } from "./template-error-text";
-import { codeOf, templateUrl, type TemplateAt } from "./template-file-source";
+import { templateErrorText, templateRefusalText } from "./template-error-text";
+import { codeOf, refusalOf, templateUrl, type TemplateAt } from "./template-file-source";
 import { shortName } from "./template-files";
 
 /** One part of a template's name, as the panel takes it. */
@@ -131,7 +131,10 @@ export function CreateTemplateDialog({
   );
 }
 
-/** Asks before a template is deleted, and says what CloudNet does with links in it: it empties what they lead to. */
+/**
+ * Asks before a template is deleted, and says that one with a link in it is
+ * not: CloudNet would delete what the link leads to (lib/networks/template-links.ts).
+ */
 export function DeleteTemplateDialog({
   at,
   onlyOn,
@@ -157,7 +160,7 @@ export function DeleteTemplateDialog({
       onDeleted();
       return;
     }
-    setProblem(templateErrorText(res && (await codeOf(res)), t));
+    setProblem(templateRefusalText(await refusalOf(res), t));
     setBusy(false);
   }
 
@@ -169,12 +172,9 @@ export function DeleteTemplateDialog({
           <DialogDescription>{t("networkTemplates.deleteDesc")}</DialogDescription>
         </DialogHeader>
         {onlyOn !== null && <p className="break-words text-sm">{t("networkTemplates.copy.deleteOnlyHere", { node: onlyOn })}</p>}
-        <div className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning-muted px-3 py-2 text-sm">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden />
-          <span>{t("networkTemplates.deleteLinks")}</span>
-        </div>
+        {at.storage === "local" && <p className="text-sm text-muted-foreground">{t("networkTemplates.deleteLinks")}</p>}
         {problem && (
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="break-words text-sm text-destructive">
             {problem}
           </p>
         )}
@@ -226,7 +226,7 @@ export function CopyTemplateDialog({
       onCopied(to);
       return;
     }
-    setProblem(templateErrorText(res && (await codeOf(res)), t));
+    setProblem(templateRefusalText(await refusalOf(res), t));
     setBusy(false);
   }
 
@@ -250,7 +250,7 @@ export function CopyTemplateDialog({
         </div>
         <p className="text-sm text-muted-foreground">{t("networkTemplates.copy.awayNote")}</p>
         {problem && (
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="break-words text-sm text-destructive">
             {problem}
           </p>
         )}

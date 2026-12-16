@@ -78,6 +78,7 @@ describe("the roles of a node", () => {
       "cloudnet.files.remove",
       "cloudnet.files.upload",
       "cloudnet.files.download",
+      "cloudnet.files.links",
       "cloudnet.backups.create",
       "cloudnet.backups.list",
       "cloudnet.backups.restore",

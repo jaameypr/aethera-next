@@ -34,7 +34,7 @@ const world = vi.hoisted(() => ({
   disk: null as unknown as import("./fake-disk").FakeDisk,
   /** What the node was asked that changes something. */
   changes: [] as string[],
-  reads: new Set(["hostMetrics", "ports", "files.list", "files.read", "backups.list", "cluster"].map((name) => `cloudnet.${name}`)),
+  reads: new Set(["hostMetrics", "ports", "files.list", "files.read", "files.links", "backups.list", "cluster"].map((name) => `cloudnet.${name}`)),
 }));
 
 vi.mock("@/lib/nodes/outbox", async (importOriginal) => ({
@@ -49,6 +49,7 @@ vi.mock("@/lib/nodes/outbox", async (importOriginal) => ({
       const { path: to, query, transfer, size } = args as { path: string; query: Record<string, string>; transfer: string; size: number };
       return world.templates.upload(nodeId, { path: to, query }, world.disk.moved.get(transfer)!.bytes, size);
     }
+    if (type === "cloudnet.files.links") return world.templates.disk(nodeId, type, args);
     if (/^cloudnet\.(files|backups)\./.test(type)) return world.disk.order(nodeId, type, args);
     if (type === "cloudnet.hostMetrics") return world.services.metrics(nodeId);
     if (/Port$|\.ports$/.test(type)) return { opened: [], fixed: [] };

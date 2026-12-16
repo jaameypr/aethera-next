@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { HostError } from "@/host/errors";
+import { HttpError } from "@/lib/api/errors";
 import { TEXT_FILE_MAX_BYTES } from "@/host/limits";
 import { activeCloudnetNode, networkFixture, setUpNetworkDb, type NetworkFixture } from "./fixture";
 import { FakeTemplates } from "./fake-templates";
@@ -13,6 +14,7 @@ vi.mock("@/lib/nodes/cloudnet.service", () => ({
   cloudnetRest: (...a: Parameters<FakeTemplates["rest"]>) => fake.now.rest(...a),
   cloudnetUpload: (...a: Parameters<FakeTemplates["upload"]>) => fake.now.upload(...a),
   cloudnetDownload: (...a: Parameters<FakeTemplates["download"]>) => fake.now.download(...a),
+  cloudnetDiskOrder: (...a: Parameters<FakeTemplates["disk"]>) => fake.now.disk(...a),
   assertCloudnetTransfer: async () => {},
 }));
 vi.mock("@/lib/nodes/presence", async (original) => ({
@@ -237,6 +239,72 @@ describe("folders and deleting", () => {
     for (let i = 0; i <= service.FOLDER_DELETE_MAX; i++) files.set(`many/${i}`, Buffer.from("x"));
     await expect(service.emptyFolder(await place(), user, "many")).rejects.toMatchObject({ statusCode: 409, code: "FOLDER_TOO_LARGE" });
     expect(changes()).toEqual([]);
+  });
+});
+
+// CloudNet 4.0.0-RC17 deletes the files in a folder a link leads to, wherever it is.
+describe("a template with a link in it", () => {
+  const LINK = "local/templates/Lobby/default/plugins/b/out";
+  const kept = () => {
+    expect(changes()).toEqual([]);
+    expect(fake.now.templates.get(NAME)!.files.size).toBe(4);
+  };
+
+  it("is not deleted, nor is a folder around the link: nothing is sent or logged, and the link is named", async () => {
+    fake.now.links.set(nodeId, [LINK]);
+    const refusal = { statusCode: 409, code: "TEMPLATE_HAS_LINKS", node: "cn-1", links: [LINK], more: false };
+    const at = await place();
+    await expect(service.removeTemplate(at, user)).rejects.toMatchObject(refusal);
+    await expect(service.emptyFolder(at, user, "plugins")).rejects.toMatchObject(refusal);
+    kept();
+    expect(await log()).toEqual([]);
+  });
+
+  it("gives up no file behind it, and any other", async () => {
+    fake.now.links.set(nodeId, [LINK]);
+    const at = await place();
+    await expect(service.removeFile(at, user, "plugins/b/out/server.jar")).rejects.toMatchObject({ code: "TEMPLATE_HAS_LINKS" });
+    kept();
+    await service.removeFile(at, user, "plugins/b/c.yml");
+    expect(await service.emptyFolder(at, user, "pluginsX")).toEqual({ files: 1 });
+  });
+
+  it("may lie behind one itself: then nothing in it is deleted", async () => {
+    fake.now.links.set(nodeId, ["local/templates/Lobby"]);
+    const at = await place();
+    for (const change of [service.removeTemplate(at, user), service.removeFile(at, user, "server.properties"), service.emptyFolder(at, user, "pluginsX")]) {
+      await expect(change).rejects.toMatchObject({ code: "TEMPLATE_HAS_LINKS", links: ["local/templates/Lobby"] });
+    }
+    kept();
+  });
+
+  it("is named without what is no text, and says where there may be more", async () => {
+    fake.now.links.set(nodeId, ["local/templates/Lobby/default/\u001b[31mred\u202e"]);
+    fake.now.looksInPart.add(nodeId);
+    await expect(service.removeTemplate(await place(), user)).rejects.toMatchObject({ links: ["local/templates/Lobby/default/red"], more: true });
+  });
+
+  it("cannot be ruled out where the node does not say or did not see all: then nothing is deleted either", async () => {
+    const unknown = { statusCode: 409, code: "TEMPLATE_LINKS_UNKNOWN", node: "cn-1" };
+    const at = await place();
+    fake.now.looksInPart.add(nodeId);
+    await expect(service.removeTemplate(at, user)).rejects.toMatchObject(unknown);
+    fake.now.looksInPart.clear();
+    for (const code of ["RUNNER_TOO_OLD", "HOST_UNREACHABLE", "FILES_HELPER_MISSING"]) {
+      fake.now.saysNothing.set(nodeId, new HttpError(409, "x", code));
+      await expect(service.removeTemplate(at, user), code).rejects.toMatchObject(unknown);
+      await expect(service.removeFile(at, user, "server.properties"), code).rejects.toMatchObject(unknown);
+      await expect(service.emptyFolder(at, user, "plugins"), code).rejects.toMatchObject(unknown);
+    }
+    kept();
+    expect(await log()).toEqual([]);
+  });
+
+  it("is asked for only where the node has the files itself: no other storage of CloudNet's goes through a link", async () => {
+    fake.now.add("s3/Lobby/default", { a: "a" });
+    fake.now.links.set(nodeId, ["local/templates/Lobby"]);
+    await service.removeTemplate(await place({ ...REF, storage: "s3" }), user);
+    expect(fake.now.asked).toEqual(["DELETE /api/v3/template/s3/Lobby/default"]);
   });
 });
 

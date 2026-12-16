@@ -3413,7 +3413,7 @@ export const en = {
     deleteDesc:
       "All its files are deleted and cannot be brought back. Services that use it start without them from then on. Download it as a zip first if you may need it again.",
     deleteLinks:
-      "If the template holds a link to a folder, CloudNet follows it and empties that folder as well, wherever it is on the node. If somebody put links into it, remove them on the node first.",
+      "If the template held a link to a folder, CloudNet would delete the files in that folder too, wherever it is on the node. So the panel looks for links first. If it finds one, it deletes nothing and names the link.",
     deleteButton: "Delete template",
     deleted: "Template {name} deleted",
     back: "All templates",
@@ -3455,7 +3455,7 @@ export const en = {
     },
     leftOut: "Files whose names the panel cannot open: {count}. They are not listed here.",
     folderDeleteAsk:
-      "All files in {path} are deleted one by one. The empty folders stay: CloudNet cannot remove or rename one. Files behind a link to another folder go as well.",
+      "All files in {path} are deleted one by one. The empty folders stay: CloudNet cannot remove or rename one. If there is a link in it, nothing is deleted.",
     folderDeleted: "The files in the folder were deleted",
     folderDropHint: "Or put everything into one zip and use Unpack a zip.",
     /** The one large transfer of a node, while it runs. */
@@ -3497,6 +3497,10 @@ export const en = {
       strangeNode:
         "Nothing was copied: CloudNet on this node may be connected to a node that is not one of this network's active nodes, and the copy would go there too. Type cluster nodes in this node's console to see which nodes it knows, and take that one out with cluster remove and its name.",
       peersUnknown: "Nothing was copied: CloudNet did not say which nodes it is connected to. Try again.",
+      hasLinks:
+        "Nothing was changed. On {node} the template holds links: {links}. When CloudNet deletes or replaces files, it also deletes what links lead to. Remove the links on the node first; their paths start in CloudNet's folder.",
+      linksUnknown:
+        "Nothing was changed. {node} could not say whether the template holds links, and CloudNet would also delete what they lead to. Try again. If it stays like this, an admin can see under Admin → Nodes whether the node is online and its runner up to date.",
       busy: "The node is busy. Try again in a moment.",
       packFailed: "CloudNet did not pack the template in time: it has 30 seconds. Download its large files one by one.",
       noDiskRoom: "The node's disk does not have enough free space.",

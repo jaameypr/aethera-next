@@ -1,5 +1,6 @@
 import { TEXT_FILE_MAX_BYTES } from "../limits";
 import { amount, bool, fail, list, object, text, whole } from "./check";
+import { isTemplatePart, templateFileProblem } from "./cloudnet";
 
 /**
  * The files and the backups of static services (#60, #61), as the panel and
@@ -20,6 +21,9 @@ import { amount, bool, fail, list, object, text, whole } from "./check";
  *   cloudnet.files.upload    { service, path, transfer, size? } → nothing
  *   cloudnet.files.download  { service, path, transfer } → nothing: a file as
  *                            it is, a folder ("" is the whole) as .tar.gz
+ *   cloudnet.files.links     { prefix, name, path, below } → LinksFound: of a
+ *                            template, not a service. It changes nothing; a
+ *                            runner from before it answers UNKNOWN_ORDER
  *
  *   cloudnet.backups.create    { service, backup } → BackupMade
  *   cloudnet.backups.list      {} → BackupList
@@ -46,6 +50,7 @@ export const CLOUDNET_FILES_ORDERS = [
   "cloudnet.files.remove",
   "cloudnet.files.upload",
   "cloudnet.files.download",
+  "cloudnet.files.links",
   "cloudnet.backups.create",
   "cloudnet.backups.list",
   "cloudnet.backups.restore",
@@ -258,6 +263,47 @@ export function parseFileUpload(value: unknown): FileAt & { transfer: string; si
 export function parseFileDownload(value: unknown): FileAt & { transfer: string } {
   const o = object(value, ["service", "path", "transfer"]);
   return { ...parseFolderAt({ service: o.service, path: o.path }), transfer: transferId(o.transfer) };
+}
+
+// ---------------------------------------------------------------------------
+// The links of a template
+// ---------------------------------------------------------------------------
+
+/** A path in a template of the storage `local`, <CloudNet's folder>/local/templates/<prefix>/<name>. */
+export interface TemplateAt {
+  prefix: string;
+  name: string;
+  path: string[];
+  /** True: the folder the path names ([] for the whole template) with all below it, and the way there. False: only the way to what it names. */
+  below: boolean;
+}
+
+export function parseTemplateAt(value: unknown): TemplateAt {
+  const o = object(value, ["prefix", "name", "path", "below"]);
+  if (!isTemplatePart(o.prefix) || !isTemplatePart(o.name)) fail("Not a template");
+  const below = bool(o.below, "whether what is below it counts");
+  if (o.path === "" && below) return { prefix: o.prefix, name: o.name, path: [], below };
+  const problem = templateFileProblem(o.path);
+  if (problem) fail(problem);
+  return { prefix: o.prefix, name: o.name, path: (o.path as string).split("/"), below };
+}
+
+/** Links an answer names, at most, and the characters of one of them. */
+export const LINKS_NAMED_MAX = 10;
+export const LINK_PATH_MAX = 512;
+
+export interface LinksFound {
+  /** Their paths from CloudNet's folder on, to be shown: what is no visible character is a "?", and a long one is cut. */
+  links: string[];
+  /** False: there may be more. It named as many as it may, or could not look into every folder. */
+  whole: boolean;
+}
+
+export function parseLinksFound(value: unknown): LinksFound {
+  const o = object(value, ["links", "whole"]);
+  const links = list(o.links, LINKS_NAMED_MAX, "links").map((one) => text(one, LINK_PATH_MAX, "a link's path"));
+  if (links.includes("")) fail("A link has a path");
+  return { links, whole: bool(o.whole, "whether these are all") };
 }
 
 // ---------------------------------------------------------------------------

@@ -56,6 +56,18 @@ export function templateErrorText(code: unknown, t: TFunction, fallback = t("net
   return typeof code === "string" && Object.hasOwn(TEXTS, code) ? t(`networkTemplates.${TEXTS[code]}`) : fallback;
 }
 
+/** The same for a refusal's whole body, which for a template with links says on which node, and where they are. */
+export function templateRefusalText(body: unknown, t: TFunction): string {
+  const { code, node, links, more } = (body ?? {}) as { code?: unknown; node?: unknown; links?: unknown; more?: unknown };
+  if (typeof node === "string") {
+    if (code === "TEMPLATE_LINKS_UNKNOWN") return t("networkTemplates.errors.linksUnknown", { node });
+    if (code === "TEMPLATE_HAS_LINKS" && Array.isArray(links)) {
+      return t("networkTemplates.errors.hasLinks", { node, links: [...links, ...(more === true ? ["…"] : [])].join(", ") });
+    }
+  }
+  return templateErrorText(code, t);
+}
+
 /** What ended an upload for a template, in the user's language: a text only the panel has in English is not shown. */
 export function templateUploadText(err: unknown, t: TFunction, fallback: string): string {
   if (!(err instanceof UploadError)) return fallback;

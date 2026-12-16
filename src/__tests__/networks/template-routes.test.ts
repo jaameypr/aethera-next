@@ -18,6 +18,7 @@ vi.mock("@/lib/nodes/cloudnet.service", () => ({
   cloudnetRest: (...a: Parameters<FakeTemplates["rest"]>) => fake.now.rest(...a),
   cloudnetUpload: (...a: Parameters<FakeTemplates["upload"]>) => fake.now.upload(...a),
   cloudnetDownload: (...a: Parameters<FakeTemplates["download"]>) => fake.now.download(...a),
+  cloudnetDiskOrder: (...a: Parameters<FakeTemplates["disk"]>) => fake.now.disk(...a),
   assertCloudnetTransfer: async () => {},
 }));
 vi.mock("@/lib/nodes/presence", async (original) => ({
@@ -157,6 +158,22 @@ describe("a name or path out of the template", () => {
       for (const res of answers) expect([res.status, (await res.json()).code], JSON.stringify(file)).toEqual([400, "PATH_INVALID"]);
     }
     expect(fake.now.asked).toEqual([]);
+  });
+});
+
+describe("a template with a link in it", () => {
+  it("stays, and the answer names the node and the link for the page", async () => {
+    const link = "local/templates/Lobby/default/world";
+    fake.now.links.set(node, [link]);
+    const res = await call("template", "DELETE");
+    expect(res.status).toBe(409);
+    expect(await res.json()).toMatchObject({ code: "TEMPLATE_HAS_LINKS", node: "cn-1", links: [link], more: false });
+    fake.now.links.clear();
+    fake.now.saysNothing.set(node, new HostError("HELPER_UNREACHABLE", "/opt/cloudnet/secret"));
+    const unknown = await (await call("template", "DELETE")).text();
+    expect(JSON.parse(unknown)).toMatchObject({ code: "TEMPLATE_LINKS_UNKNOWN", node: "cn-1" });
+    expect(unknown).not.toContain("secret");
+    expect(fake.now.templates.has(NAME)).toBe(true);
   });
 });
 

@@ -13,6 +13,8 @@ import {
   parseFileWrite,
   parseFolderAt,
   parseFolderList,
+  parseLinksFound,
+  parseTemplateAt,
 } from "@/host/protocol/cloudnet-files";
 import { CLOUDNET_ORDERS, ORDER_RESULTS, answerMaxBytes, orderTimeoutMs, ordersFor } from "@/host/protocol/messages";
 import { FILES_ASK_MAX_MS, FILES_REMOVE_MAX_MS } from "@/host/cloudnet/files/client";
@@ -86,6 +88,21 @@ describe("the arguments of the orders", () => {
     expect(() => parseFileDownload({ service: SERVICE, path: "a", transfer: 1 })).toThrow();
   });
 
+  it("name a template and a path in it, where links are looked for", () => {
+    const at = { prefix: "Lobby", name: "default", path: "", below: true };
+    expect(parseTemplateAt(at)).toEqual({ ...at, path: [] });
+    // A service's own folders are none of a template's: it may hold files of that name.
+    expect(parseTemplateAt({ ...at, path: ".wrapper/a b.yml", below: false })).toEqual({ ...at, path: [".wrapper", "a b.yml"], below: false });
+    for (const bad of [
+      { ...at, prefix: ".." }, { ...at, name: "a/b" }, { ...at, name: "" }, { ...at, path: "../x" }, { ...at, path: "/etc" }, { ...at, path: "a//b" },
+      { ...at, path: 5 }, { ...at, below: "yes" }, { ...at, storage: "local" }, { prefix: "Lobby", name: "default", path: "" },
+      // Without what is below it, a path that names nothing asks for nothing.
+      { ...at, below: false },
+    ]) {
+      expect(() => parseTemplateAt(bad), JSON.stringify(bad)).toThrow();
+    }
+  });
+
   it("never move a folder into itself", () => {
     expect(() => parseFileRename({ service: SERVICE, from: "a", to: "a/b" })).toThrow();
     expect(() => parseFileRename({ service: SERVICE, from: "a", to: "a" })).toThrow();
@@ -109,10 +126,15 @@ describe("the files helper's request", () => {
       { op: "exec", service: SERVICE, path: "a" },
       { op: "list", service: SERVICE, path: "", root: "/" },
       { op: "clear", service: SERVICE },
+      { op: "links", prefix: "..", name: "services", path: "", below: true },
+      { op: "links", prefix: "Lobby", name: "default", path: "../../../../etc", below: true },
+      { op: "links", prefix: "Lobby", name: "default", path: "", below: true, service: SERVICE },
       { op: "unpack", service: SERVICE, backup: ID, limits: { entries: -1, bytes: 1 } },
     ]) {
       expect(() => parseFilesRequest(JSON.stringify(bad)), JSON.stringify(bad)).toThrow();
     }
+    const links = { op: "links", prefix: "Lobby", name: "default", path: ["a", "b"], below: false } as const;
+    expect(parseFilesRequest(filesRequestLine({ ...links, path: [...links.path] }).trim())).toEqual(links);
     expect(() => parseFilesRequest("nonsense")).toThrow();
   });
 });
@@ -125,6 +147,17 @@ describe("what a node answers", () => {
       expect(() => parseFolderList({ entries: [bad], truncated: false })).toThrow();
     }
     expect(() => parseFolderList({ entries: Array(5001).fill(entry), truncated: true })).toThrow();
+  });
+
+  it("names the links of a template, few and short, and whether it looked everywhere", () => {
+    const found = { links: ["local/templates/Lobby/default/world"], whole: true };
+    expect(parseLinksFound(found)).toEqual(found);
+    for (const bad of [
+      { links: [], whole: "yes" }, { links: [5], whole: true }, { links: [""], whole: true }, { links: ["x".repeat(600)], whole: true },
+      { links: Array(11).fill("x"), whole: false }, { links: "x", whole: true }, { links: [] }, { ...found, more: 1 },
+    ]) {
+      expect(() => parseLinksFound(bad), JSON.stringify(bad).slice(0, 80)).toThrow();
+    }
   });
 
   it("names backups by their id and their service", () => {
@@ -157,7 +190,7 @@ describe("the orders", () => {
   });
 
   it("take less time on the node than the panel waits for them", () => {
-    for (const type of ["list", "read", "write", "mkdir", "rename"] as const) {
+    for (const type of ["list", "read", "write", "mkdir", "rename", "links"] as const) {
       expect(orderTimeoutMs(`cloudnet.files.${type}`, {})).toBeGreaterThanOrEqual(FILES_ASK_MAX_MS + 10_000);
     }
     expect(orderTimeoutMs("cloudnet.files.remove", {})).toBeGreaterThanOrEqual(FILES_REMOVE_MAX_MS + 10_000);

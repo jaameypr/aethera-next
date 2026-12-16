@@ -89,7 +89,8 @@ function ended(output: Writable): Promise<void> {
 
 /** For the node's journal: the path as one plain line. */
 function describe(r: FilesRequest): string {
-  const of = "path" in r ? `${r.service}/${r.path.join("/")}` : "service" in r ? r.service : "";
+  const place = r.op === "links" ? `${r.prefix}/${r.name}` : "service" in r ? r.service : "";
+  const of = "path" in r ? `${place}/${r.path.join("/")}` : place;
   return `${r.op} ${of.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, "?")}`;
 }
 
@@ -168,5 +169,7 @@ async function carryOut(
     case "clear":
       await files.clear();
       return answer();
+    case "links":
+      return answer(await files.links(r));
   }
 }

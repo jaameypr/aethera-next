@@ -7,6 +7,7 @@ import { clusterLiveAt, maybeConnectedTo } from "./cluster-cloudnet";
 import { clusterNodesOf, type ClusterNode } from "./cluster-nodes";
 import { stillLetIn } from "./cluster-shut-out";
 import { assertStillHolding } from "./network-access";
+import { assertNoLinks, LOCAL_STORAGE } from "./template-links";
 import { asTransfer, assertNoTransfer } from "./template-transfers";
 import { assertTemplate, loggedChange, templateName, type TemplatePlace } from "./templates.service";
 
@@ -23,9 +24,6 @@ import { assertTemplate, loggedChange, templateName, type TemplatePlace } from "
  * nodes the panel has in mind. Templates hold secrets (the forwarding key,
  * passwords of databases), so it is not sent while anybody else could get it.
  */
-
-/** The storage each node has its own of. Any other is one place for all nodes. */
-export const LOCAL_STORAGE = "local";
 
 /** The one command this sends. Its names have the checked form: nothing in them could be read as more of it. */
 export function pushCommand({ storage, prefix, name }: TemplateRef): string {
@@ -81,13 +79,17 @@ async function assertOnlyOurs({ access, node }: TemplatePlace): Promise<void> {
 }
 
 /** The other nodes as the CloudNet that sends sees them: it reaches those it hears from. */
-async function othersOf({ access, node }: TemplatePlace): Promise<TemplateCopy> {
+async function othersOf({ access, node }: TemplatePlace): Promise<{ to: TemplateCopy; reached: ClusterNode[] }> {
   const heard = new Set((await said(clusterLiveAt(node.id))).filter((seen) => seen.ready).map((seen) => seen.cloudnetId));
   const to: TemplateCopy = { nodes: [], away: [] };
+  const reached: ClusterNode[] = [];
   for (const { node: other, cloudnetId } of await activeNodes(access.id)) {
-    if (other.id !== node.id) to[cloudnetId !== null && heard.has(cloudnetId) ? "nodes" : "away"].push(other.name);
+    if (other.id === node.id) continue;
+    const there = cloudnetId !== null && heard.has(cloudnetId);
+    to[there ? "nodes" : "away"].push(other.name);
+    if (there) reached.push(other);
   }
-  return to;
+  return { to, reached };
 }
 
 /**
@@ -104,8 +106,11 @@ export async function copyTemplate(place: TemplatePlace, actorId: string): Promi
     await assertTemplate(place);
     // Again right before it is sent; here, so that a refusal is no entry in the log.
     await assertOnlyOurs(place);
-    const to = await othersOf(place);
+    const { to, reached } = await othersOf(place);
     if (to.nodes.length === 0) throw new HttpError(409, "No other node of the network is connected to this one", "NO_OTHER_NODE");
+    // Each of the others deletes its own before it takes this one. And here, CloudNet packs none
+    // that holds a link to a folder, and says so to nobody.
+    await Promise.all([node, ...reached].map((one) => assertNoLinks(one, ref)));
     // What is written to the same template there would be gone, or half of it.
     for (const other of await clusterNodesOf(access.id)) {
       if (other.id === node.id) continue;
