@@ -39,7 +39,8 @@ import type { BackupJob, BackupJobResult, ServerRef } from "../types";
  *
  * Standard input, one JSON document:
  *
- *   { "dirs": { "data": "/abs/run", "backup": "/abs/backup" },
+ *   { "dirs": { "data": "/abs/run", "backup": "/abs/backup",
+ *               "upload": "/abs/world_upload"   (optional: whose uploads count in a check of room) },
  *     "progressEveryMs": 30000   (optional: at most one line per this while reading)
  *     "folder": "<the server's folder in the data directory, when it is not
  *                <project>-<identifier> but the older <identifier>>",
@@ -115,6 +116,8 @@ type Line =
 interface Dirs {
   data: string;
   backup: string;
+  /** Where users' files are: only what their uploads promise is read there. */
+  upload?: string;
 }
 
 function say(line: Line): void {
@@ -155,13 +158,14 @@ function sawBytes(count: number): void {
 // ---------------------------------------------------------------------------
 
 function assertDirs(dirs: unknown): asserts dirs is Dirs {
-  const d = dirs as { data?: unknown; backup?: unknown } | null;
+  const d = dirs as { data?: unknown; backup?: unknown; upload?: unknown } | null;
   if (
     !d ||
     typeof d.data !== "string" ||
     typeof d.backup !== "string" ||
     !path.isAbsolute(d.data) ||
-    !path.isAbsolute(d.backup)
+    !path.isAbsolute(d.backup) ||
+    (d.upload !== undefined && (typeof d.upload !== "string" || !path.isAbsolute(d.upload)))
   ) {
     throw new Error("The data and backup directories are missing");
   }
@@ -552,14 +556,16 @@ async function runWorldConvert(dirs: Dirs, job: Extract<BackupJob, { type: "worl
 
 /**
  * Counts, in every check of room this worker makes, what the panel's uploads
- * in pieces still have to bring (their records, in the data and backup
- * directories) and what is claimed on the host's disks (room-claims): the
+ * in pieces still have to bring (their records, in the data, backup and
+ * upload directories) and what is claimed on the host's disks (room-claims): the
  * same promises the panel's checks count.
  */
 function watchPromises(dirs: Dirs): void {
   claimRoom(uploadRests(() => path.join(dirs.data, PIECE_UPLOAD_FOLDER)));
   claimRoom(uploadRests(() => path.join(dirs.backup, IMPORT_FOLDER)));
   claimRoom(uploadRests(() => path.join(dirs.data, PACK_UPLOAD_FOLDER)));
+  const { upload } = dirs;
+  if (upload !== undefined) claimRoom(uploadRests(() => path.join(upload, PIECE_UPLOAD_FOLDER)));
   watchClaims(claimsFolder(dirs.data));
 }
 
@@ -576,7 +582,12 @@ export async function run(input: string): Promise<BackupJobResult> {
   const job = parsed.job as BackupJob | undefined;
   if (!job || typeof job !== "object") throw new Error("No job given");
   assertDirs(parsed.dirs);
-  const dirs = { data: path.resolve(parsed.dirs.data), backup: path.resolve(parsed.dirs.backup) };
+  const { data, backup, upload } = parsed.dirs;
+  const dirs: Dirs = {
+    data: path.resolve(data),
+    backup: path.resolve(backup),
+    ...(upload !== undefined ? { upload: path.resolve(upload) } : {}),
+  };
   watchPromises(dirs);
 
   if (job.type === "world:convert") return runWorldConvert(dirs, job);

@@ -1,5 +1,5 @@
 import path from "node:path";
-import { mkdir, open, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { lstat, open, readdir, rename, rm, stat } from "node:fs/promises";
 import yauzl from "yauzl";
 import { HostError } from "../errors";
 import { assertPlainName, IMPORT_FOLDER, PACK_UPLOAD_FOLDER } from "../paths";
@@ -24,6 +24,8 @@ import { createPieceUploads, PIECE_UPLOAD_FOLDER } from "./upload-staging";
  */
 
 const UPLOAD_ID = /^[a-f0-9-]{36}$/;
+/** The name the panel gives a user's file. Files of before 1.3.0 have others. */
+const USER_FILE = /^upload-[a-f0-9-]{36}$/;
 const PACK_FILE = /^(upload-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.tmp|pack-([a-z0-9]{1,64}-)?[a-f0-9-]{36}\.mrpack)$/i;
 /** A kept file of a user's: "pack-<owner>-<id>.mrpack". */
 const KEPT_FILE = /^pack-[a-z0-9]{1,64}-[a-f0-9-]{36}\.mrpack$/;
@@ -131,13 +133,29 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
 
   const pieceFolder = () => path.join(path.resolve(deps.storage.getDataDir()), PIECE_UPLOAD_FOLDER);
   const pieceUploads = createPieceUploads(pieceFolder);
+  const userPieces = () => path.join(uploadDir(), PIECE_UPLOAD_FOLDER);
+  const userUploads = createPieceUploads(userPieces);
 
   return {
     uploads: {
-      async save(name, data) {
+      async take(owner, uploadId, name) {
         const file = uploadFile(name);
-        await mkdir(uploadDir(), { recursive: true });
-        await writeFile(file, data);
+        try {
+          await rename(path.join(userPieces(), userUploads.fileName(owner, uploadId)), file);
+          return true;
+        } catch (err) {
+          if (isMissing(err)) return false;
+          throw err;
+        }
+      },
+
+      async has(name) {
+        try {
+          return (await stat(uploadFile(name))).isFile();
+        } catch (err) {
+          if (isMissing(err)) return false;
+          throw err;
+        }
       },
 
       async open(name) {
@@ -157,7 +175,27 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
       async remove(name) {
         await rm(uploadFile(name), { force: true });
       },
+
+      async olderThan(maxAgeMs) {
+        let names: string[];
+        try {
+          names = await readdir(uploadDir());
+        } catch (err) {
+          if (isMissing(err)) return [];
+          throw err;
+        }
+        const before = Date.now() - maxAgeMs;
+        const old: string[] = [];
+        for (const name of names) {
+          if (!USER_FILE.test(name)) continue;
+          const seen = await lstat(path.join(uploadDir(), name)).catch(() => null);
+          if (seen?.isFile() && seen.mtimeMs < before) old.push(name);
+        }
+        return old;
+      },
     },
+
+    userUploads,
 
     pieceUploads,
 

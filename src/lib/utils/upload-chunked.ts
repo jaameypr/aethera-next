@@ -303,6 +303,8 @@ const CODE_TEXTS: ReadonlyMap<string, string> = new Map([
   ["PLUGINS_UNSUPPORTED", "uploads.pluginsUnsupported"],
   ["ADDON_NAME", "uploads.addonName"],
   ["IMPORT_LIMIT", "uploads.importLimit"],
+  ["USER_FILES_LIMIT", "uploads.userFilesLimit"],
+  ["IDENTIFIER_TAKEN", "uploads.identifierTaken"],
   ["HAND_OVER_UNKNOWN", "uploads.handOverUnknown"],
   ["UPLOAD_CANCELLED", "uploads.cancelled"],
   ["UPLOAD_DROPPED", "uploads.dropped"],
@@ -414,8 +416,15 @@ export function discardChunks(chunkUrl: string): void {
  * finalize fail, and when the tab goes away before it is finished.
  *
  * One that stopped at the panel's full disk (UploadError.kept) is kept as far
- * as it arrived: sent again, the same file goes on from there. Another file
+ * as it arrived: sent again, the same file goes on from there. So is a whole
+ * one whose finalize is refused with a code of `keepOn`: what another
+ * finalizeBody can mend, and nothing of the file is sent again. Another file
  * sent to the same endpoint, discardChunks and leaving the page let go of it.
+ *
+ * With `signal`, the pieces stop when it aborts, as a cancelled error; a
+ * finalize that is on its way is not taken back. With `finalizeAgain`, for a
+ * panel that answers the same finalize asked for again with the same result,
+ * one that got no answer or a 5xx is tried again after a wait, as a piece is.
  *
  * @param file          The File (or Blob) to upload
  * @param chunkUrl      POST endpoint that receives each piece
@@ -429,9 +438,15 @@ export async function uploadChunked(
   finalizeUrl: string,
   finalizeBody: Record<string, unknown>,
   onProgress: (p: UploadProgress) => void,
-  options: { cancelUrl?: string } = {},
+  options: {
+    cancelUrl?: string;
+    signal?: AbortSignal;
+    finalizeAgain?: boolean;
+    keepOn?: readonly string[];
+    waitMs?: (attempt: number) => number;
+  } = {},
 ): Promise<{ status: number; body: string }> {
-  const { cancelUrl } = options;
+  const { cancelUrl, signal, finalizeAgain = false, keepOn = [], waitMs = defaultWaitMs } = options;
   const before = takeKept(chunkUrl);
   const goOn = before?.file === fileKey(file) ? before : undefined;
   // Let go of before this one starts: what it took counts against the user until then.
@@ -443,44 +458,58 @@ export async function uploadChunked(
       await fetch(cancelUrl, { method: "DELETE", headers: { "X-Upload-Id": uploadId }, keepalive: true }).catch(() => {});
     }
   };
+  const keep = (bytes: number) => {
+    const onLeave = () => discardChunks(chunkUrl);
+    kept.set(chunkUrl, { uploadId, file: fileKey(file), bytes, size: file.size, letGo: cancel, onLeave });
+    window.addEventListener("pagehide", onLeave);
+  };
   if (cancelUrl) window.addEventListener("pagehide", cancel);
 
   try {
     try {
-      await sendInPieces(file, { url: chunkUrl, method: "POST", uploadId }, { onProgress, from: goOn?.bytes });
+      const whole = goOn !== undefined && goOn.bytes > 0 && goOn.bytes === file.size;
+      if (!whole) await sendInPieces(file, { url: chunkUrl, method: "POST", uploadId }, {
+        onProgress,
+        from: goOn?.bytes,
+        signal,
+        waitMs,
+      });
     } catch (err) {
-      if (err instanceof UploadError && err.kept) {
-        const onLeave = () => discardChunks(chunkUrl);
-        kept.set(chunkUrl, {
-          uploadId,
-          file: fileKey(file),
-          bytes: err.keptBytes ?? 0,
-          size: file.size,
-          letGo: cancel,
-          onLeave,
-        });
-        window.addEventListener("pagehide", onLeave);
-      } else {
-        void cancel();
-      }
+      if (err instanceof UploadError && err.kept) keep(err.keptBytes ?? 0);
+      else void cancel();
       throw err;
     }
     onProgress({ loaded: file.size, total: file.size, percent: 100 });
 
-    let res: Response;
-    try {
-      res = await fetch(finalizeUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ uploadId, filename: file.name, ...finalizeBody }),
-      });
-    } catch (err) {
-      // The import may have started: then the panel refuses the DELETE.
-      void cancel();
-      throw err;
+    for (let failures = 1; ; failures++) {
+      let res: Response | null = null;
+      try {
+        res = await fetch(finalizeUrl, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ uploadId, filename: file.name, ...finalizeBody }),
+        });
+        if (!finalizeAgain || res.status < 500) {
+          const answer = { status: res.status, body: await res.text() };
+          if (!res.ok) {
+            if (keepOn.includes(finishRefusal(answer.status, answer.body).code ?? "")) keep(file.size);
+            else void cancel();
+          }
+          return answer;
+        }
+      } catch (err) {
+        if (!finalizeAgain) {
+          // The import may have started: then the panel refuses the DELETE.
+          void cancel();
+          throw err;
+        }
+      }
+      if (failures >= TRIES_WITHOUT_PROGRESS) {
+        void cancel();
+        throw new UploadError("gaveUp", GAVE_UP_TEXT, res?.status);
+      }
+      await wait(waitMs(failures - 1));
     }
-    if (!res.ok) void cancel();
-    return { status: res.status, body: await res.text() };
   } finally {
     if (cancelUrl) window.removeEventListener("pagehide", cancel);
   }

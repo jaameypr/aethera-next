@@ -11,18 +11,13 @@ import {
   FileVideo,
   type LucideIcon,
 } from "lucide-react";
+import { sizeText } from "@/host/rules/sizes";
 import { requireSession } from "@/lib/auth/guards";
 import { listUserFiles } from "@/lib/services/user-file.service";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { FileDeleteButton } from "./FileDeleteButton";
 import { getServerT } from "@/lib/i18n/server";
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 function formatDate(date: Date | string): string {
   return new Date(date).toLocaleString("de-DE", {
@@ -158,7 +153,7 @@ export default async function DateienPage() {
                       {file.identifier}
                     </td>
                     <td className="px-4 py-2.5 text-right text-muted-foreground">
-                      {formatBytes(file.sizeBytes)}
+                      {sizeText(file.sizeBytes)}
                     </td>
                     <td
                       className="px-4 py-2.5 text-muted-foreground"

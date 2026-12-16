@@ -382,6 +382,79 @@ describe("uploadChunked", () => {
     expect(ids()[4]).not.toBe(ids()[3]);
   });
 
+  it("asks for the finish again when its answer is lost or a 5xx, where the panel answers it the same", async () => {
+    const answers: Array<number | "lost"> = ["lost", 502, 201];
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        requests.push({ url, method: init.method ?? "GET", headers: {} });
+        asked.push(String(init.body));
+        const answer = answers.shift()!;
+        if (answer === "lost") throw new TypeError("Failed to fetch");
+        return new Response("{}", { status: answer });
+      }),
+    );
+    const options = { cancelUrl: "/up", finalizeAgain: true, waitMs: () => 0 };
+
+    expect(await uploadChunked(named(10), "/up", "/finish", {}, () => {}, options)).toMatchObject({ status: 201 });
+
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual(["POST /finish", "POST /finish", "POST /finish"]);
+    expect(new Set(asked).size).toBe(1);
+  });
+
+  it("gives a finish up after 10 tries, and lets go of the upload", async () => {
+    finishStatus = 503;
+    const options = { cancelUrl: "/up", finalizeAgain: true, waitMs: () => 0 };
+    await expect(uploadChunked(named(10), "/up", "/finish", {}, () => {}, options)).rejects.toMatchObject({
+      kind: "gaveUp",
+      status: 503,
+    });
+    expect(requests.map((r) => r.method)).toEqual([...Array(10).fill("POST"), "DELETE"]);
+  });
+
+  it("keeps a whole upload whose finish is refused for what another finish can mend: nothing is sent again", async () => {
+    let refuse: string | null = "IDENTIFIER_TAKEN";
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        requests.push({ url, method: init.method ?? "GET", headers: {} });
+        if (init.body) bodies.push(JSON.parse(String(init.body)));
+        return refuse ? Response.json({ error: "x", code: refuse }, { status: 409 }) : new Response("{}", { status: 201 });
+      }),
+    );
+    const start = (identifier: string) =>
+      uploadChunked(dated(12 * MiB), "/up", "/finish", { identifier }, () => {}, { cancelUrl: "/up", keepOn: ["IDENTIFIER_TAKEN"] });
+
+    expect(await start("taken")).toMatchObject({ status: 409 });
+    expect(keptChunks("/up")).toBe(12 * MiB);
+    refuse = null;
+    expect(await start("free")).toMatchObject({ status: 201 });
+
+    expect(sent).toHaveLength(3);
+    expect(requests.map((r) => r.method)).toEqual(["POST", "POST"]);
+    expect(bodies[1]).toMatchObject({ identifier: "free", uploadId: bodies[0].uploadId });
+    expect(keptChunks("/up")).toBe(0);
+
+    // Any other refusal lets go of it.
+    refuse = "NOT_FOUND";
+    await start("x");
+    expect(requests.at(-1)).toMatchObject({ method: "DELETE" });
+    expect(keptChunks("/up")).toBe(0);
+  });
+
+  it("stops when it is cancelled, lets go of what arrived and asks for no finish", async () => {
+    const work = new AbortController();
+    const sending = uploadChunked(named(12 * MiB), "/up", "/finish", {}, () => work.abort(), {
+      cancelUrl: "/up",
+      signal: work.signal,
+    });
+    await expect(sending).rejects.toMatchObject({ kind: "cancelled" });
+    expect(sent.length).toBe(1);
+    expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual(["DELETE /up"]);
+  });
+
   it("sends no cancel without a place for it", async () => {
     script = [{ status: 413, body: { error: "x" } }];
     await expect(uploadChunked(named(10), "/up", "/finish", {}, () => {})).rejects.toBeInstanceOf(UploadError);

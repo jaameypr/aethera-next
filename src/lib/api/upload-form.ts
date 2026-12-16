@@ -1,8 +1,10 @@
 import type { NextRequest } from "next/server";
 import { HttpError } from "@/lib/api/errors";
-import { BODY_PASSED_ON_BYTES } from "@/lib/utils/user-file-limit";
 
-/** 413: the form came in one request, and Next passes on only its first 10 MB (user-file-limit). */
+/** What Next passes on of a request body: more is cut off, whatever its headers say. */
+export const BODY_PASSED_ON_BYTES = 10 * 1024 * 1024;
+
+/** 413: the form came in one request, and Next passes on only its first 10 MB (BODY_PASSED_ON_BYTES). */
 export const REQUEST_TOO_LARGE = "REQUEST_TOO_LARGE";
 
 /**

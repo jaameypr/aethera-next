@@ -73,17 +73,43 @@ describe("a backup archive uploaded in pieces to be imported", () => {
 
 const HOSTILE_NAMES = ["../escaped.txt", "a/b.txt", "a\\b.txt", "..", ".", "", "/etc/escaped.txt"];
 
-describe("a file a user uploaded", () => {
-  it("is stored in the upload directory under the name it is given, and read back", async () => {
-    await store.uploads.save("my-world-world.zip", new Uint8Array([1, 2, 3]));
+/** A piece of a file for the directory of `owner`, of `size` bytes in all. */
+function piece(id: string, offset: number, data: Uint8Array, size: number) {
+  return store.userUploads.append(
+    OWNER,
+    id,
+    offset,
+    data,
+    { target: { kind: "user-file", id: "directory" }, purpose: "user-file", size },
+    { max: uploadMaxBytes(), maxOpen: 3, idleMs: 60_000, alsoOpen: () => [] },
+  );
+}
 
-    expect([...(await readFile(path.join(uploadDir, "my-world-world.zip")))]).toEqual([1, 2, 3]);
-    const stream = await store.uploads.open("my-world-world.zip");
+describe("a file a user uploaded", () => {
+  const ID = "cccccccc-0000-0000-0000-000000000001";
+  const NAME = "upload-cccccccc-1111-0000-0000-000000000001";
+
+  it("arrives in pieces in the upload directory itself, is put in place under the name it is given, and read back", async () => {
+    await piece(ID, 0, new Uint8Array([1, 2]), 3);
+    await piece(ID, 2, new Uint8Array([3]), 3);
+    expect((await readdir(path.join(uploadDir, ".uploads-in-pieces"))).sort()).toEqual([
+      `upload-${OWNER}-${ID}.json`,
+      `upload-${OWNER}-${ID}.tmp`,
+    ]);
+
+    expect(await store.uploads.take(OWNER, ID, NAME)).toBe(true);
+    await store.userUploads.remove(OWNER, ID);
+
+    expect([...(await readFile(path.join(uploadDir, NAME)))]).toEqual([1, 2, 3]);
+    const stream = await store.uploads.open(NAME);
     expect([...new Uint8Array(await new Response(stream).arrayBuffer())]).toEqual([1, 2, 3]);
+    expect(await readdir(path.join(uploadDir, ".uploads-in-pieces"))).toEqual([]);
+    // Nothing of it is there any more.
+    expect(await store.uploads.take(OWNER, ID, NAME)).toBe(false);
   });
 
   it("is removed", async () => {
-    await store.uploads.save("gone.txt", new Uint8Array([1]));
+    await writeFile(path.join(uploadDir, "gone.txt"), "x");
 
     await store.uploads.remove("gone.txt");
 
@@ -92,12 +118,42 @@ describe("a file a user uploaded", () => {
 
   it.each(HOSTILE_NAMES)("cannot be named %j", async (name) => {
     await writeFile(path.join(root, "escaped.txt"), "keep");
+    await piece(ID, 0, new Uint8Array([9]), 1);
 
-    expect(await codeOf(store.uploads.save(name, new Uint8Array([9])))).toBe("INVALID_NAME");
+    expect(await codeOf(store.uploads.take(OWNER, ID, name))).toBe("INVALID_NAME");
     expect(await codeOf(store.uploads.open(name))).toBe("INVALID_NAME");
     expect(await codeOf(store.uploads.remove(name))).toBe("INVALID_NAME");
 
     expect(await readFile(path.join(root, "escaped.txt"), "utf-8")).toBe("keep");
+  });
+
+  it("is named as old by its name and age alone: nothing the panel did not name itself is", async () => {
+    const old = new Date(Date.now() - 2 * 60 * 60_000);
+    const uuid = "dddddddd-0000-0000-0000-00000000000";
+    const put = async (name: string, at: Date | null) => {
+      await writeFile(path.join(uploadDir, name), "x");
+      if (at) await utimes(path.join(uploadDir, name), at, at);
+    };
+    await put(`upload-${uuid}1`, old);
+    await put(`upload-${uuid}2`, null);
+    await put("my-world-world.zip", old);
+    await put(`upload-${uuid}3.zip`, old);
+    await mkdir(path.join(uploadDir, `upload-${uuid}4`));
+
+    expect(await store.uploads.olderThan(60 * 60_000)).toEqual([`upload-${uuid}1`]);
+  });
+
+  it("is refused before it is sent when the disk has no room for it, and none is promised by asking", async () => {
+    await store.userUploads.assertFits(OWNER, 1);
+    await expect(store.userUploads.assertFits(OWNER, uploadMaxBytes() + 1)).rejects.toMatchObject({ reason: "UPLOADS_PROMISED" });
+    const before = process.env.AETHERA_MAX_UPLOAD_BYTES;
+    process.env.AETHERA_MAX_UPLOAD_BYTES = String(Number.MAX_SAFE_INTEGER);
+    try {
+      await expect(store.userUploads.assertFits(OWNER, 2 ** 52)).rejects.toMatchObject({ reason: "NO_DISK_ROOM" });
+    } finally {
+      if (before === undefined) delete process.env.AETHERA_MAX_UPLOAD_BYTES;
+      else process.env.AETHERA_MAX_UPLOAD_BYTES = before;
+    }
   });
 });
 

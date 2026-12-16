@@ -32,6 +32,8 @@ describe("uploadErrorText for add-ons", () => {
 
   it("says a refusal because of the import limit in the user's words", () => {
     expect(uploadErrorText(new UploadError("refused", "x", 413, "IMPORT_LIMIT"), t, "f")).toBe("t:uploads.importLimit");
+    expect(uploadErrorText(new UploadError("refused", "x", 413, "USER_FILES_LIMIT"), t, "f")).toBe("t:uploads.userFilesLimit");
+    expect(uploadErrorText(new UploadError("refused", "x", 409, "IDENTIFIER_TAKEN"), t, "f")).toBe("t:uploads.identifierTaken");
   });
 
   it("keeps the panel's text for other refusals", () => {

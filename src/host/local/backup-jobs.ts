@@ -65,7 +65,7 @@ function limitOf(value: unknown): number | undefined {
 }
 
 export function runBackupJob(
-  dirs: { data: string; backup: string },
+  dirs: { data: string; backup: string; upload?: string },
   job: BackupJob,
   sink?: { onProgress(progress: BackupProgress): void },
   /** The server's folder in the data directory, as the host resolved it. */

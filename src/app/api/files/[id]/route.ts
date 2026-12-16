@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
 import { errorResponse, forbidden, notFound } from "@/lib/api/errors";
+import { fileResponse } from "@/lib/api/file-response";
 import { getUserFile, deleteUserFile, openUserFile } from "@/lib/services/user-file.service";
 
 export const GET = withAuth(async (_req: NextRequest, { session, params }) => {
@@ -9,15 +10,7 @@ export const GET = withAuth(async (_req: NextRequest, { session, params }) => {
     if (!doc) throw notFound("File not found");
     if (doc.userId.toString() !== session.userId) throw forbidden();
 
-    const webStream = await openUserFile(doc);
-
-    return new Response(webStream, {
-      headers: {
-        "Content-Type": doc.mimeType,
-        "Content-Disposition": `attachment; filename="${encodeURIComponent(doc.originalFilename)}"`,
-        "Content-Length": String(doc.sizeBytes),
-      },
-    });
+    return fileResponse({ stream: await openUserFile(doc), size: doc.sizeBytes, filename: doc.originalFilename });
   } catch (error) {
     return errorResponse(error);
   }

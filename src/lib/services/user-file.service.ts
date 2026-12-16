@@ -1,54 +1,10 @@
 import "server-only";
 
-import { randomUUID } from "node:crypto";
 import { connectDB } from "@/lib/db/connection";
 import { UserFileModel, type IUserFile } from "@/lib/db/models/user-file";
-import { conflict, notFound } from "@/lib/api/errors";
-import { localUploadPath, panelStore, uploadName } from "@/lib/hosts";
+import { notFound } from "@/lib/api/errors";
+import { panelStore, uploadName } from "@/lib/hosts";
 import { isHostError } from "@/host/errors";
-import { assertPlainName } from "@/host/paths";
-
-const EXPIRY_MS = 48 * 60 * 60 * 1000; // 48 hours
-
-export async function uploadUserFile(
-  file: File,
-  identifier: string,
-  userId: string,
-): Promise<IUserFile> {
-  await connectDB();
-
-  // The file is stored under a name the server makes: two users who send a
-  // file of the same name never get the same file. The sender's name is kept
-  // in the record only (it is what a download is called).
-  assertPlainName(file.name);
-  const name = `upload-${randomUUID()}`;
-  await panelStore().uploads.save(name, new Uint8Array(await file.arrayBuffer()));
-  const storagePath = localUploadPath(name);
-
-  const expiresAt = new Date(Date.now() + EXPIRY_MS);
-
-  let doc;
-  try {
-    doc = await UserFileModel.create({
-      identifier,
-      originalFilename: file.name,
-      storagePath,
-      mimeType: file.type || "application/octet-stream",
-      sizeBytes: file.size,
-      userId,
-      expiresAt,
-    });
-  } catch (err) {
-    // No record, no file.
-    await panelStore().uploads.remove(name).catch(() => {});
-    if ((err as { code?: number }).code === 11000) {
-      throw conflict(`The identifier "${identifier}" is already used by another upload`);
-    }
-    throw err;
-  }
-
-  return doc.toObject() as IUserFile;
-}
 
 export async function listUserFiles(userId: string): Promise<IUserFile[]> {
   await connectDB();

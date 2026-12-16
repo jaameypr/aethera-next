@@ -90,7 +90,7 @@ function runWorker(input: unknown, raw = false, nodeArgs: string[] = []): Promis
   });
 }
 
-const dirs = () => ({ data: dataDir, backup: backupDir });
+const dirs = () => ({ data: dataDir, backup: backupDir, upload: path.join(root, "world_upload") });
 
 async function seedServer(files: Record<string, string>, folder?: (identifier: string) => string) {
   const identifier = `mc-${++counter}`;
@@ -565,11 +565,14 @@ describe("the worker restoring a backup", () => {
     expect(await readFile(outside, "utf-8")).toBe("z".repeat(2 * MiB));
   });
 
-  it("counts the rest of an upload in pieces under way on the disk: a restore does not take it", async () => {
+  it.each([
+    ["for a server", () => dataDir],
+    ["for a user's directory", () => dirs().upload],
+  ])("counts the rest of an upload in pieces %s under way on the disk: a restore does not take it", async (_for, folder) => {
     const s = await seedServer({ "world/level.dat": "mine" });
     await writeTarGz(path.join(backupDir, s.server.id, "beside.tar.gz"), { "world/region/r.0.0.mca": "x".repeat(2 * MiB) });
     // A user's upload of 2 MiB has just begun: all of it is still to come.
-    const uploads = path.join(dataDir, ".uploads-in-pieces");
+    const uploads = path.join(folder(), ".uploads-in-pieces");
     await mkdir(uploads, { recursive: true });
     const base = path.join(uploads, `upload-65f0000000000000000000aa-${randomUUID()}`);
     await writeFile(`${base}.json`, JSON.stringify({ target: { kind: "server", id: "s" }, purpose: "world", size: 2 * MiB }));
