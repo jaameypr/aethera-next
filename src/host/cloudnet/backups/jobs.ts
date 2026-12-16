@@ -20,7 +20,7 @@ import type { BackupJournal, RestoreNoted } from "./journal";
 import type { Maintenance } from "./maintenance";
 import { pause } from "./pause";
 import type { Saving } from "./saving";
-import { PER_ENTRY_BYTES, type BackupStore } from "./store";
+import { archiveChanged, PER_ENTRY_BYTES, type BackupStore } from "./store";
 
 /**
  * Making and restoring the backups of static services: one job per service
@@ -229,6 +229,9 @@ export class ServiceBackups {
           const archive = this.unpacked(kept);
           try {
             await files.unpack(service, backup, { entries: kept.entries, bytes: kept.bytes }, archive);
+          } catch (err) {
+            // gzip may find the damage before the checksum does.
+            throw String(errorCode(err)).startsWith("Z_") ? archiveChanged() : err;
           } finally {
             // Also where nobody read it: the archive would stay open.
             archive.destroy();

@@ -76,6 +76,8 @@ export type HostErrorCode =
   | "NO_DISK_ROOM"
   /** Another backup or restore of the service is under way, the backup is being used, or the service still runs. */
   | "BACKUP_BUSY"
+  /** The archive on the node is not the one that was made: it is damaged, or somebody changed it. */
+  | "BACKUP_CHANGED"
   /** A file of the service is being changed, so no backup of it is restored now. */
   | "FILES_CHANGING"
   /** CloudNet or the runner of the node is being updated: no backup is made or restored meanwhile. */

@@ -94,6 +94,7 @@ const HOST_CODES = new Set<HostErrorCode>([
   "FILE_CHANGED",
   "NOT_TEXT",
   "BACKUP_BUSY",
+  "BACKUP_CHANGED",
   "FILES_CHANGING",
   "NOT_ALL_REMOVED",
   "NODE_UPDATING",

@@ -548,13 +548,15 @@ describe("a restore", () => {
     expect(cloudnet.tasks.get("Survival")).toMatchObject({ maintenance: false });
   });
 
-  it("does not stop the server for an archive that is damaged", async () => {
+  it.each<[string, (bytes: Buffer) => Buffer]>([
+    ["its last byte is another one", (bytes) => bytes.fill(bytes[bytes.byteLength - 1] ^ 1, bytes.byteLength - 1)],
+    ["it is no gzip any more", (bytes) => bytes.fill(1, 0, 10)],
+    ["its end is missing", (bytes) => bytes.subarray(0, bytes.byteLength - 20)],
+  ])("does not stop the server for an archive that is damaged, and says that it is: %s", async (_, damage) => {
     const { s, backups } = await backedUp();
     const file = path.join(dir, `${ID}.tar.gz`);
-    const bytes = await readFile(file);
-    bytes[bytes.byteLength - 1] ^= 1;
-    await writeFile(file, bytes);
-    await expect(backups.restore(S, ID)).rejects.toThrow();
+    await writeFile(file, damage(await readFile(file)));
+    await expect(backups.restore(S, ID)).rejects.toMatchObject({ code: "BACKUP_CHANGED" });
     expect(await level()).toBe("day 2, burnt down");
     expect(changes()).toEqual([]);
     expect(s.running).toBe(true);
@@ -955,7 +957,7 @@ describe("the backups on the node", () => {
     const kept = await store.meta(ID);
     expect((await gathered(store.read(kept))).byteLength).toBe(kept.size);
     await writeFile(path.join(dir, `${ID}.tar.gz`), Buffer.alloc(kept.size, 1));
-    await expect(gathered(store.read(kept))).rejects.toThrow(/damaged/);
+    await expect(gathered(store.read(kept))).rejects.toMatchObject({ code: "BACKUP_CHANGED" });
   });
 
   it("are not begun where their folder cannot be written: the server is told nothing", async () => {
