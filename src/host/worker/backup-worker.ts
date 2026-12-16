@@ -582,7 +582,12 @@ export async function run(input: string): Promise<BackupJobResult> {
   const job = parsed.job as BackupJob | undefined;
   if (!job || typeof job !== "object") throw new Error("No job given");
   assertDirs(parsed.dirs);
-  const dirs = { data: path.resolve(parsed.dirs.data), backup: path.resolve(parsed.dirs.backup) };
+  const { data, backup, upload } = parsed.dirs;
+  const dirs: Dirs = {
+    data: path.resolve(data),
+    backup: path.resolve(backup),
+    ...(upload !== undefined ? { upload: path.resolve(upload) } : {}),
+  };
   watchPromises(dirs);
 
   if (job.type === "world:convert") return runWorldConvert(dirs, job);
