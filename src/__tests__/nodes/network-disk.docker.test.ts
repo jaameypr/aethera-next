@@ -7,7 +7,8 @@ import type { ServicePlace } from "@/lib/networks/service-disk";
 import { exec, execAsync } from "./harness/harness";
 
 // The files and backups of a static service (#60, #61) against a real
-// CloudNet: the files helper and what the `cloudnet` user tries on it, a
+// CloudNet: the files helper and what the `cloudnet` user tries on it, what
+// CloudNet does with a link in a template when it deletes (F5), a
 // backup of a running world, a runner killed in the middle of one, the old
 // world brought back, and a whole download.
 //
@@ -205,6 +206,69 @@ describe.skipIf(!ENABLED)("the files and backups of a static service, against a 
   });
 
   let first = "";
+
+  it("F5: CloudNet deletes what a link in a template leads to, so the panel deletes nothing where one is", async () => {
+    const t = await import("@/lib/networks/templates.service");
+    const { deleteTemplate } = await import("@/lib/networks/templates-client");
+    const TEMPLATES = "/opt/cloudnet/local/templates/Links";
+    const OUT = "/opt/cloudnet/aethera-outside";
+    const at = (name: string) => t.templatePlace(access, node, { storage: "local", prefix: "Links", name });
+    const user = (script: string) => expect(asCloudnet(script).status, script).toBe(0);
+    const below = (folder: string) => root(`cd ${folder} && find . | sort | tr "\\n" " "`).trim();
+    const outside = () => `${below(OUT)} ${root(`cat ${OUT}.txt`)}`;
+    const WHOLE = ". ./a.txt ./sub ./sub/b.txt one";
+    const makeOutside = () =>
+      user(`rm -rf ${OUT} && mkdir -p ${OUT}/sub && echo a > ${OUT}/a.txt && echo b > ${OUT}/sub/b.txt && echo one > ${OUT}.txt`);
+    const makeLinked = () => user(`rm -rf ${TEMPLATES}/linked && mkdir -p ${TEMPLATES}/linked/plugins && echo x > ${TEMPLATES}/linked/x.txt &&
+      ln -s ${OUT} ${TEMPLATES}/linked/plugins/out && ln -s ${OUT}.txt ${TEMPLATES}/linked/file`);
+    makeOutside();
+
+    // A service's links do not come into a template with its folder: CloudNet copies what is behind them.
+    user(`ln -sfn ${OUT} ${FOLDER}/aethera-out && ln -sfn ${OUT}.txt ${FOLDER}/aethera-file`);
+    await client.cloudnetCommand(node, `service ${NAME} copy --template local:Links/copied`);
+    const copied = `${TEMPLATES}/copied`;
+    await until("the copy", async () => asCloudnet(`test -f ${copied}/aethera-out/sub/b.txt && test -f ${copied}/aethera-file && test -f ${copied}/server.properties`).status === 0, 2 * MINUTE);
+    expect(root(`find ${copied} -type l`)).toBe("");
+    user(`rm ${FOLDER}/aethera-out ${FOLDER}/aethera-file`);
+    await t.removeTemplate(await at("copied"), owner);
+    expect(root(`test -e ${copied} && echo there || echo gone`)).toBe("gone");
+    expect(outside()).toBe(WHOLE);
+
+    // What CloudNet does by itself. Should a later one no longer do it, the panel need not look for links.
+    makeLinked();
+    expect(await deleteTemplate(node, (await at("linked")).ref)).toBe(true);
+    expect(root(`test -e ${TEMPLATES}/linked && echo there || echo gone`)).toBe("gone");
+    expect(outside()).toBe(". one");
+    // It passes over a link to nowhere: the template is still there, and said to be gone.
+    user(`mkdir -p ${TEMPLATES}/nowhere && ln -s /nowhere ${TEMPLATES}/nowhere/link && echo x > ${TEMPLATES}/nowhere/x.txt`);
+    expect(await deleteTemplate(node, (await at("nowhere")).ref)).toBe(true);
+    expect(below(`${TEMPLATES}/nowhere`)).toBe(". ./link");
+    expect(await refusal(t.removeTemplate(await at("nowhere"), owner))).toBe("TEMPLATE_HAS_LINKS");
+
+    // The panel.
+    makeOutside();
+    makeLinked();
+    const linked = await at("linked");
+    const links = ["file", "plugins/out"].map((name) => `local/templates/Links/linked/${name}`);
+    const err = await t.removeTemplate(linked, owner).catch((e: { links?: string[] }) => e);
+    expect(err).toMatchObject({ code: "TEMPLATE_HAS_LINKS", more: false });
+    expect([...(err as { links: string[] }).links].sort()).toEqual(links);
+    expect(await refusal(t.emptyFolder(linked, owner, "plugins"))).toBe("TEMPLATE_HAS_LINKS");
+    expect(await refusal(t.emptyFolder(linked, owner, "plugins/out/sub"))).toBe("TEMPLATE_HAS_LINKS");
+    expect(await refusal(t.removeFile(linked, owner, "plugins/out/a.txt"))).toBe("TEMPLATE_HAS_LINKS");
+    expect(outside()).toBe(WHOLE);
+    // And CloudNet packs none with a link to a folder: a copy to another node would not be sent, and nobody told.
+    expect(await refusal(t.downloadTemplate(linked, owner, null))).not.toBe("not refused");
+    // A link to a file, named itself, goes alone.
+    await t.removeFile(linked, owner, "file");
+    await t.removeFile(linked, owner, "x.txt");
+    expect(outside()).toBe(WHOLE);
+    user(`rm ${TEMPLATES}/linked/plugins/out`);
+    await t.removeTemplate(linked, owner);
+    expect(root(`test -e ${TEMPLATES}/linked && echo there || echo gone`)).toBe("gone");
+    expect(outside()).toBe(WHOLE);
+    root(`rm -rf ${OUT} ${OUT}.txt ${TEMPLATES}`);
+  }, 5 * MINUTE);
 
   it("B1: a backup of the running server: it runs on, saving is on again, and the world in it is whole", async () => {
     // A world these rows ran on before has the block already.

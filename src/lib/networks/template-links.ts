@@ -12,9 +12,10 @@ import { sanitizeConsoleLine } from "./console-text";
  * link to a folder, every file in that folder goes too, wherever it is on the
  * node, then the link. A file named by a path through a link goes as well,
  * and `cluster push templates` deletes so on every node it replaces the
- * template on. So the node's files helper, which goes through no link, looks
- * for them first; where there is one, or the node cannot say, nothing is
- * deleted.
+ * template on. A link to nowhere stays, and the template with it, though
+ * CloudNet answers that it is gone. So the node's files helper, which goes
+ * through no link, looks for them first; where there is one, or the node
+ * cannot say, nothing is deleted.
  *
  * Neither an upload nor a service's copy brings a link into a template:
  * CloudNet copies what is behind one as plain files. Somebody on the node
