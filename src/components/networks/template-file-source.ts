@@ -2,7 +2,7 @@ import type { TFunction } from "@/lib/i18n/index";
 import type { UploadPlace } from "@/lib/utils/server-upload";
 import { FileChangedError, FileNotOpenedError, type FileEntry, type FileSource } from "@/components/files/file-source";
 import { uploadFile } from "@/components/files/upload-file";
-import { templateErrorText, templateUploadText } from "./template-error-text";
+import { templateErrorText, templateRefusalText, templateUploadText } from "./template-error-text";
 
 export interface TemplateAt {
   networkKey: string;
@@ -22,9 +22,14 @@ export function templateUploadPlace(at: TemplateAt): (uploadId: string) => Uploa
   return (uploadId) => ({ url: templateUrl(at, `uploads/${uploadId}`), finishUrl: templateUrl(at, `uploads/${uploadId}/finish`) });
 }
 
+/** What an answer that is not ok says; null where there is none, or it is no JSON. */
+export async function refusalOf(res: Response | null): Promise<{ code?: unknown } | null> {
+  return res && ((await res.json().catch(() => null)) as { code?: unknown } | null);
+}
+
 /** The code of an answer that is not ok. */
 export async function codeOf(res: Response): Promise<unknown> {
-  return ((await res.json().catch(() => null)) as { code?: unknown } | null)?.code;
+  return (await refusalOf(res))?.code;
 }
 
 /** Asks whether a download may start, and says its address; fails with a text for the user. */
@@ -57,9 +62,10 @@ export function templateFileSource(
   async function ask(url: string, init?: RequestInit): Promise<Response> {
     const res = await fetch(url, { cache: "no-store", ...init }).catch(() => null);
     if (res?.ok) return res;
-    const code = res && (await codeOf(res));
+    const refusal = await refusalOf(res);
+    const code = refusal?.code;
     if (code === "FILE_CHANGED") throw new FileChangedError();
-    throw Object.assign(new Error(templateErrorText(code, t)), { code });
+    throw Object.assign(new Error(templateRefusalText(refusal, t)), { code });
   }
   const send = (method: "PUT" | "POST", body: Record<string, unknown>) =>
     ask(files(), { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });

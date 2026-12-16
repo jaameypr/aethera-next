@@ -15,6 +15,7 @@ import { assertCloudnetTransfer } from "@/lib/nodes/cloudnet.service";
 import { assertStillHolding, type NetworkAccess } from "./network-access";
 import { logNetworkAction } from "./network-log";
 import { nodeOfNetwork, type NetworkNodeRow } from "./network-nodes";
+import { assertNoLinks } from "./template-links";
 import { asTransfer, assertNoTransfer, transferOf, type RunningTransfer } from "./template-transfers";
 import {
   bytesOf,
@@ -183,7 +184,9 @@ export async function makeTemplate(place: TemplatePlace, actorId: string): Promi
   if (!made) throw new HttpError(409, "There is a template of that name already", "TEMPLATE_EXISTS");
 }
 
+/** Refused while a link is in it (template-links.ts), as every delete here: nothing is sent, and nothing in the log. */
 export async function removeTemplate(place: TemplatePlace, actorId: string): Promise<void> {
+  await assertNoLinks(place.node, place.ref);
   const gone = await loggedChange(place, "NETWORK_TEMPLATE_DELETED", actorId, {}, () => deleteTemplate(place.node.id, place.ref));
   if (!gone) throw new HttpError(404, "Template not found", "TEMPLATE_NOT_FOUND");
 }
@@ -298,6 +301,7 @@ export async function makeFolder(place: TemplatePlace, actorId: string, path: st
 }
 
 export async function removeFile(place: TemplatePlace, actorId: string, path: string): Promise<void> {
+  await assertNoLinks(place.node, place.ref, path, false);
   const gone = await loggedChange(place, "NETWORK_TEMPLATE_FILE_DELETED", actorId, { path }, () =>
     deleteTemplateFile(place.node.id, place.ref, path),
   );
@@ -325,6 +329,8 @@ function filesBelow(entries: TemplateEntry[], folder: string): string[] {
  */
 export async function emptyFolder(place: TemplatePlace, actorId: string, path: string): Promise<{ files: number }> {
   const { node, ref } = place;
+  // CloudNet's list goes through links, too: it would name the files behind one as the folder's own.
+  await assertNoLinks(node, ref, path);
   const { entries } = await listTemplateFiles(place);
   const files = filesBelow(entries, path);
   if (files.length > FOLDER_DELETE_MAX) {

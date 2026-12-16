@@ -3446,7 +3446,7 @@ export const de = {
     deleteDesc:
       "Alle seine Dateien werden gelöscht und lassen sich nicht zurückholen. Services, die es benutzen, starten dann ohne sie. Lade es vorher als Zip herunter, falls du es noch einmal brauchst.",
     deleteLinks:
-      "Enthält das Template einen Link auf einen Ordner, folgt CloudNet ihm und leert auch diesen Ordner, egal wo er auf dem Node liegt. Hat jemand Links hineingelegt, entferne sie zuerst auf dem Node.",
+      "Läge im Template ein Link auf einen Ordner, würde CloudNet auch die Dateien in diesem Ordner löschen, egal wo er auf dem Node liegt. Deshalb sucht das Panel zuerst nach Links. Findet es einen, löscht es nichts und nennt dir den Link.",
     deleteButton: "Template löschen",
     deleted: "Template {name} gelöscht",
     back: "Alle Templates",
@@ -3488,7 +3488,7 @@ export const de = {
     },
     leftOut: "Dateien, deren Namen das Panel nicht öffnen kann: {count}. Sie stehen hier nicht.",
     folderDeleteAsk:
-      "Alle Dateien in {path} werden einzeln gelöscht. Die leeren Ordner bleiben: CloudNet kann keinen entfernen oder umbenennen. Dateien hinter einem Link auf einen anderen Ordner gehen mit.",
+      "Alle Dateien in {path} werden einzeln gelöscht. Die leeren Ordner bleiben: CloudNet kann keinen entfernen oder umbenennen. Liegt ein Link darin, wird nichts gelöscht.",
     folderDeleted: "Die Dateien im Ordner wurden gelöscht",
     folderDropHint: "Oder packe alles in eine Zip und nimm „Zip entpacken“.",
     /** The one large transfer of a node, while it runs. */
@@ -3530,6 +3530,10 @@ export const de = {
       strangeNode:
         "Es wurde nichts kopiert: CloudNet auf diesem Node ist vielleicht mit einem Node verbunden, der kein aktiver Node dieses Netzwerks ist, und die Kopie ginge auch dorthin. Gib in der Konsole dieses Nodes cluster nodes ein, um zu sehen, welche Nodes er kennt, und nimm diesen mit cluster remove und seinem Namen heraus.",
       peersUnknown: "Es wurde nichts kopiert: CloudNet hat nicht gesagt, mit welchen Nodes es verbunden ist. Versuch es noch einmal.",
+      hasLinks:
+        "Es wurde nichts geändert. Auf {node} liegen Links im Template: {links}. Wenn CloudNet Dateien löscht oder ersetzt, löscht es auch, wohin Links führen. Entferne die Links zuerst auf dem Node; ihre Pfade beginnen in CloudNets Ordner.",
+      linksUnknown:
+        "Es wurde nichts geändert. {node} konnte nicht sagen, ob Links im Template liegen, und CloudNet würde auch löschen, wohin sie führen. Versuch es noch einmal. Bleibt es so, kann ein Admin unter Admin → Nodes nachsehen, ob der Node online und sein Runner aktuell ist.",
       busy: "Der Node ist beschäftigt. Versuch es gleich noch einmal.",
       packFailed: "CloudNet hat das Template nicht rechtzeitig gepackt: Es hat dafür 30 Sekunden. Lade die großen Dateien einzeln herunter.",
       noDiskRoom: "Auf der Festplatte des Nodes ist nicht genug Platz frei.",

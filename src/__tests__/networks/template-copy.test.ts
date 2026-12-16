@@ -12,6 +12,7 @@ import { FakeTemplates } from "./fake-templates";
 const fake = vi.hoisted(() => ({ now: null as unknown as FakeTemplates, online: new Set<string>() }));
 vi.mock("@/lib/nodes/cloudnet.service", () => ({
   cloudnetRest: (...a: Parameters<FakeTemplates["rest"]>) => fake.now.rest(...a),
+  cloudnetDiskOrder: (...a: Parameters<FakeTemplates["disk"]>) => fake.now.disk(...a),
 }));
 vi.mock("@/lib/nodes/presence", async (original) => ({
   ...(await original<typeof import("@/lib/nodes/presence")>()),
@@ -118,6 +119,28 @@ describe("a copy to the other nodes", () => {
     await expect(copyTemplate(await place({ ...REF, name: "none" }), user)).rejects.toMatchObject({ code: "TEMPLATE_NOT_FOUND" });
     expect(fake.now.commands).toEqual([]);
     expect(await log()).toEqual([]);
+  });
+
+  it("is not sent where a link is in the template, here or on a node it would replace it on", async () => {
+    // Here CloudNet could not pack it, and say so to nobody; there it would delete what the link leads to.
+    for (const [node, name] of [[first, "cn-1"], [second, "cn-2"]] as const) {
+      fake.now.links = new Map([[node, ["local/templates/Lobby/default/world"]]]);
+      await expect(copyTemplate(await place(), user)).rejects.toMatchObject({ statusCode: 409, code: "TEMPLATE_HAS_LINKS", node: name });
+      fake.now.links.clear();
+      fake.now.saysNothing = new Map([[node, new HostError("HELPER_UNREACHABLE", "away")]]);
+      await expect(copyTemplate(await place(), user)).rejects.toMatchObject({ statusCode: 409, code: "TEMPLATE_LINKS_UNKNOWN", node: name });
+      fake.now.saysNothing.clear();
+    }
+    expect(fake.now.commands).toEqual([]);
+    expect(await log()).toEqual([]);
+  });
+
+  it("asks no node it does not reach for links", async () => {
+    const gone = await activeCloudnetNode(net.id, "cn-gone");
+    await inCluster(gone, "Node-3");
+    fake.now.cluster = { "Node-2": true, "Node-3": false };
+    fake.now.saysNothing.set(gone, new HostError("HOST_UNREACHABLE", "away"));
+    expect(await copyTemplate(await place(), user)).toEqual({ nodes: ["cn-2"], away: ["cn-gone"] });
   });
 
   it("waits for no transfer here or there: half a template would be sent, or written over", async () => {

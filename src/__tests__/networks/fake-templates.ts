@@ -1,5 +1,6 @@
 import { HostError } from "@/host/errors";
 import { parseBulkDownload, parseBulkUpload, parseRestCall, type RestAnswer, type RestCall } from "@/host/protocol/cloudnet";
+import { parseLinksFound, parseTemplateAt } from "@/host/protocol/cloudnet-files";
 
 /**
  * A node's CloudNet as far as its templates go, in memory, in place of
@@ -24,6 +25,11 @@ export class FakeTemplates {
   commands: string[] = [];
   /** Each node's own name, where it is asked for that. */
   names = new Map<string, string>();
+  /** The links on each node's disk, by its id: paths from CloudNet's folder on. */
+  links = new Map<string, string[]>();
+  /** Nodes that could not look into every folder, and those that do not answer about links at all. */
+  looksInPart = new Set<string>();
+  saysNothing = new Map<string, Error>();
   /** Fails the next matching call: by the end of its path. */
   fail: { on: string; error: Error; after?: number } | null = null;
 
@@ -104,6 +110,20 @@ export class FakeTemplates {
       return done;
     }
     throw new Error(`Not asked of CloudNet: ${c.method} ${c.path}`);
+  };
+
+  /** The files helper of a node, asked for the links of a template. */
+  disk = async (nodeId: string, type: string, args: unknown): Promise<unknown> => {
+    if (type !== "cloudnet.files.links") throw new Error(`Not asked of a node: ${type}`);
+    const { prefix, name, path, below } = parseTemplateAt(JSON.parse(JSON.stringify(args)));
+    const way = ["local", "templates", prefix, name, ...path].join("/");
+    await this.note(`LINKS ${way}`);
+    const silent = this.saysNothing.get(nodeId);
+    if (silent) throw silent;
+    const links = (this.links.get(nodeId) ?? []).filter(
+      (link) => way.startsWith(`${link}/`) || (below && (link === way || link.startsWith(`${way}/`))),
+    );
+    return parseLinksFound({ links, whole: !this.looksInPart.has(nodeId) });
   };
 
   upload = async (

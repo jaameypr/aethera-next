@@ -129,12 +129,33 @@ describe("creating and deleting", () => {
     await screen.findByRole("button", { name: "All templates" });
   });
 
-  it("says before a delete that CloudNet empties what a link leads to", async () => {
+  it("says before a delete that one with a link stays, and then which link it is", async () => {
+    const links = ["local/templates/Lobby/default/<b>world</b>", "local/templates/Lobby/default/x"];
+    let body: Record<string, unknown> = { code: "TEMPLATE_HAS_LINKS", error: "API English", node: "cn-1", links, more: true };
+    routes[`DELETE ${OF}?${Q}`] = () => ({ status: 409, body });
+    show();
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Lobby/default" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.textContent).toContain("it deletes nothing and names the link");
+    const remove = () => act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Delete template" })));
+    await remove();
+    const said = within(dialog).getByRole("alert").textContent;
+    expect(said).toContain(`On cn-1 the template holds links: ${links[0]}, ${links[1]}, …`);
+    expect(said).not.toContain("API English");
+    body = { code: "TEMPLATE_LINKS_UNKNOWN", node: "cn-1" };
+    await remove();
+    expect(within(dialog).getByRole("alert").textContent).toContain("cn-1 could not say whether the template holds links");
+    // Nothing a proxy or an older panel answers puts a gap in the text's place.
+    body = { code: "TEMPLATE_HAS_LINKS", links: "x" };
+    await remove();
+    expect(within(dialog).getByRole("alert").textContent).not.toMatch(/[{}]|undefined/);
+  });
+
+  it("does not say after a delete was cut off that nothing happened", async () => {
     routes[`DELETE ${OF}?${Q}`] = () => ({ status: 504, body: { code: "CLOUDNET_UNREACHABLE", error: "API English" } });
     show();
     fireEvent.click(await screen.findByRole("button", { name: "Delete Lobby/default" }));
     const dialog = await screen.findByRole("dialog");
-    expect(dialog.textContent).toContain("follows it and empties that folder as well");
     await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Delete template" })));
     // Cut off after 30 s: not said as "nothing happened".
     expect(within(dialog).getByRole("alert").textContent).toContain("may still go through");
