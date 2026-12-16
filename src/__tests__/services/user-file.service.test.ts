@@ -228,6 +228,58 @@ describe("an upload to the directory", () => {
     expect(await piecesLeft()).toEqual([]);
   });
 
+  it("that is finished takes no more pieces: its file is not replaced by a larger one that counts as the first", async () => {
+    const id = randomUUID();
+    const doc = await upload(new File(["small"], "a.txt"), "a", USER, id);
+
+    await expect(up.acceptUserFilePiece(USER, id, 0, 50, new Uint8Array(50))).rejects.toMatchObject({
+      statusCode: 409,
+      code: "UPLOAD_FINISHED",
+    });
+    expect(await piecesLeft()).toEqual([]);
+    expect(await readFile(doc.storagePath, "utf-8")).toBe("small");
+
+    // Whatever lies under its id all the same is not put in its place.
+    const staged = path.join(uploadDir, PIECES, `upload-${USER}-${id}`);
+    await writeFile(`${staged}.tmp`, "much larger");
+    await writeFile(`${staged}.json`, JSON.stringify({ target: { kind: "user-file", id: "directory" }, purpose: "user-file", size: 11 }));
+    await up.finishUserFile(USER, { uploadId: id, filename: "a.txt", identifier: "a" });
+    expect(await readFile(doc.storagePath, "utf-8")).toBe("small");
+    expect(await piecesLeft()).toEqual([]);
+  });
+
+  it.each([
+    ["is gone", null],
+    ["is another one", "not the file of the record"],
+  ])("is not said to be there when the panel ended between its record and its file and what had arrived %s", async (_what, left) => {
+    const id = randomUUID();
+    const doc = await upload(new File(["whole"], "a.txt"), "a", USER, id);
+    await rm(doc.storagePath);
+    if (left !== null) {
+      const staged = path.join(uploadDir, PIECES, `upload-${USER}-${id}`);
+      await writeFile(`${staged}.tmp`, left);
+      await writeFile(`${staged}.json`, JSON.stringify({ target: { kind: "user-file", id: "directory" }, purpose: "user-file", size: left.length }));
+    }
+
+    await expect(up.finishUserFile(USER, { uploadId: id, filename: "a.txt", identifier: "a" })).rejects.toMatchObject({ statusCode: 404 });
+
+    expect(await UserFileModel.countDocuments()).toBe(0);
+    expect(await piecesLeft()).toEqual([]);
+  });
+
+  it("that is cancelled takes a record without a file with it, and never a file that is in place", async () => {
+    const broken = randomUUID();
+    await rm((await upload(new File(["x"], "a.txt"), "a", USER, broken)).storagePath);
+    const whole = randomUUID();
+    const doc = await upload(new File(["y"], "b.txt"), "b", USER, whole);
+
+    await up.cancelUserFileUpload(USER, broken);
+    await up.cancelUserFileUpload(USER, whole);
+
+    expect((await svc.listUserFiles(USER)).map((f) => f.identifier)).toEqual(["b"]);
+    expect(await readFile(doc.storagePath, "utf-8")).toBe("y");
+  });
+
   it("is its user's: another one neither finishes nor cancels it", async () => {
     const id = randomUUID();
     await up.acceptUserFilePiece(USER, id, 0, 2, new Uint8Array(2));

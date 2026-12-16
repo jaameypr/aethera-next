@@ -149,6 +149,15 @@ export function createPanelStore(deps: PanelStoreDeps): PanelStore {
         }
       },
 
+      async has(name) {
+        try {
+          return (await stat(uploadFile(name))).isFile();
+        } catch (err) {
+          if (isMissing(err)) return false;
+          throw err;
+        }
+      },
+
       async open(name) {
         const file = uploadFile(name);
         // Opened here, so that a file that is gone fails the call and not the

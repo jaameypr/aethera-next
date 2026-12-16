@@ -413,6 +413,37 @@ describe("uploadChunked", () => {
     expect(requests.map((r) => r.method)).toEqual([...Array(10).fill("POST"), "DELETE"]);
   });
 
+  it("keeps a whole upload whose finish is refused for what another finish can mend: nothing is sent again", async () => {
+    let refuse: string | null = "IDENTIFIER_TAKEN";
+    const bodies: Array<Record<string, unknown>> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit = {}) => {
+        requests.push({ url, method: init.method ?? "GET", headers: {} });
+        if (init.body) bodies.push(JSON.parse(String(init.body)));
+        return refuse ? Response.json({ error: "x", code: refuse }, { status: 409 }) : new Response("{}", { status: 201 });
+      }),
+    );
+    const start = (identifier: string) =>
+      uploadChunked(dated(12 * MiB), "/up", "/finish", { identifier }, () => {}, { cancelUrl: "/up", keepOn: ["IDENTIFIER_TAKEN"] });
+
+    expect(await start("taken")).toMatchObject({ status: 409 });
+    expect(keptChunks("/up")).toBe(12 * MiB);
+    refuse = null;
+    expect(await start("free")).toMatchObject({ status: 201 });
+
+    expect(sent).toHaveLength(3);
+    expect(requests.map((r) => r.method)).toEqual(["POST", "POST"]);
+    expect(bodies[1]).toMatchObject({ identifier: "free", uploadId: bodies[0].uploadId });
+    expect(keptChunks("/up")).toBe(0);
+
+    // Any other refusal lets go of it.
+    refuse = "NOT_FOUND";
+    await start("x");
+    expect(requests.at(-1)).toMatchObject({ method: "DELETE" });
+    expect(keptChunks("/up")).toBe(0);
+  });
+
   it("stops when it is cancelled, lets go of what arrived and asks for no finish", async () => {
     const work = new AbortController();
     const sending = uploadChunked(named(12 * MiB), "/up", "/finish", {}, () => work.abort(), {

@@ -416,7 +416,9 @@ export function discardChunks(chunkUrl: string): void {
  * finalize fail, and when the tab goes away before it is finished.
  *
  * One that stopped at the panel's full disk (UploadError.kept) is kept as far
- * as it arrived: sent again, the same file goes on from there. Another file
+ * as it arrived: sent again, the same file goes on from there. So is a whole
+ * one whose finalize is refused with a code of `keepOn`: what another
+ * finalizeBody can mend, and nothing of the file is sent again. Another file
  * sent to the same endpoint, discardChunks and leaving the page let go of it.
  *
  * With `signal`, the pieces stop when it aborts, as a cancelled error; a
@@ -440,10 +442,11 @@ export async function uploadChunked(
     cancelUrl?: string;
     signal?: AbortSignal;
     finalizeAgain?: boolean;
+    keepOn?: readonly string[];
     waitMs?: (attempt: number) => number;
   } = {},
 ): Promise<{ status: number; body: string }> {
-  const { cancelUrl, signal, finalizeAgain = false, waitMs = defaultWaitMs } = options;
+  const { cancelUrl, signal, finalizeAgain = false, keepOn = [], waitMs = defaultWaitMs } = options;
   const before = takeKept(chunkUrl);
   const goOn = before?.file === fileKey(file) ? before : undefined;
   // Let go of before this one starts: what it took counts against the user until then.
@@ -455,31 +458,25 @@ export async function uploadChunked(
       await fetch(cancelUrl, { method: "DELETE", headers: { "X-Upload-Id": uploadId }, keepalive: true }).catch(() => {});
     }
   };
+  const keep = (bytes: number) => {
+    const onLeave = () => discardChunks(chunkUrl);
+    kept.set(chunkUrl, { uploadId, file: fileKey(file), bytes, size: file.size, letGo: cancel, onLeave });
+    window.addEventListener("pagehide", onLeave);
+  };
   if (cancelUrl) window.addEventListener("pagehide", cancel);
 
   try {
     try {
-      await sendInPieces(file, { url: chunkUrl, method: "POST", uploadId }, {
+      const whole = goOn !== undefined && goOn.bytes > 0 && goOn.bytes === file.size;
+      if (!whole) await sendInPieces(file, { url: chunkUrl, method: "POST", uploadId }, {
         onProgress,
         from: goOn?.bytes,
         signal,
         waitMs,
       });
     } catch (err) {
-      if (err instanceof UploadError && err.kept) {
-        const onLeave = () => discardChunks(chunkUrl);
-        kept.set(chunkUrl, {
-          uploadId,
-          file: fileKey(file),
-          bytes: err.keptBytes ?? 0,
-          size: file.size,
-          letGo: cancel,
-          onLeave,
-        });
-        window.addEventListener("pagehide", onLeave);
-      } else {
-        void cancel();
-      }
+      if (err instanceof UploadError && err.kept) keep(err.keptBytes ?? 0);
+      else void cancel();
       throw err;
     }
     onProgress({ loaded: file.size, total: file.size, percent: 100 });
@@ -493,8 +490,12 @@ export async function uploadChunked(
           body: JSON.stringify({ uploadId, filename: file.name, ...finalizeBody }),
         });
         if (!finalizeAgain || res.status < 500) {
-          if (!res.ok) void cancel();
-          return { status: res.status, body: await res.text() };
+          const answer = { status: res.status, body: await res.text() };
+          if (!res.ok) {
+            if (keepOn.includes(finishRefusal(answer.status, answer.body).code ?? "")) keep(file.size);
+            else void cancel();
+          }
+          return answer;
         }
       } catch (err) {
         if (!finalizeAgain) {

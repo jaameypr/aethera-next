@@ -104,7 +104,13 @@ export function UploadForm({ used, limit, fileMax }: UploadFormProps) {
         "/api/files/finish",
         { identifier, type: file.type },
         setProgress,
-        { cancelUrl: CHUNKS, signal: controller.signal, finalizeAgain: true },
+        {
+          cancelUrl: CHUNKS,
+          signal: controller.signal,
+          finalizeAgain: true,
+          // Taken while the file was sent: another one finishes it.
+          keepOn: ["IDENTIFIER_TAKEN"],
+        },
       );
       if (status < 200 || status >= 300) throw finishRefusal(status, body);
       toast.success(t("verzeichnis.upload.uploadSuccess"));

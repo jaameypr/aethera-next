@@ -929,6 +929,8 @@ export interface PanelStore {
      * file `name`, without a copy. False if nothing of it is there (any more).
      */
     take(owner: string, uploadId: string, name: string): Promise<boolean>;
+    /** Whether there is such a file. */
+    has(name: string): Promise<boolean>;
     /** Fails with NOT_FOUND if there is no such file. */
     open(name: string): Promise<ReadableStream<Uint8Array>>;
     /** Removing what is gone is fine. */

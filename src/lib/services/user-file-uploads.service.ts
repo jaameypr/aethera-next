@@ -120,6 +120,12 @@ function identifierTaken(identifier: string): HttpError {
   return new HttpError(409, `The identifier "${identifier}" is already used by another upload`, "IDENTIFIER_TAKEN");
 }
 
+/** The record of the file an upload became, once it is finished. */
+async function finishedAs(owner: string, uploadId: string): Promise<IUserFile | null> {
+  await connectDB();
+  return UserFileModel.findOne({ userId: owner, uploadId }).lean<IUserFile>();
+}
+
 // ---------------------------------------------------------------------------
 // Before, pieces, cancel
 // ---------------------------------------------------------------------------
@@ -173,6 +179,9 @@ export async function acceptUserFilePiece(
         { max: uploadMaxBytes(), ...openLimits },
       );
     if (offset > 0) return append();
+    // One that is a file already is none any more: what came under its id
+    // would not be counted, the file's record says its size.
+    if (await finishedAs(owner, uploadId)) throw new HttpError(409, "This upload is finished", "UPLOAD_FINISHED");
     return inTurn(ownerTurn(owner), async () => {
       await assertWithinLimit(owner, size, uploadId);
       return append();
@@ -180,12 +189,18 @@ export async function acceptUserFilePiece(
   });
 }
 
-/** Lets go of an upload that is not finished, also of one nothing has arrived of yet. */
+/**
+ * Lets go of an upload that is not finished, also of one nothing has arrived
+ * of yet; and of a record whose file never got in place (a panel that ended
+ * in its finish). A file that is in place stays: it is deleted as a file.
+ */
 export async function cancelUserFileUpload(owner: string, uploadId: string): Promise<void> {
   checkId(uploadId);
   await inTurn(keyOf(owner, uploadId), async () => {
     await rememberCancel("user-file", owner, uploadId);
     await panelStore().userUploads.remove(owner, uploadId);
+    const file = await finishedAs(owner, uploadId);
+    if (file && !(await panelStore().uploads.has(uploadName(file)))) await UserFileModel.deleteOne({ _id: file._id });
   });
 }
 
@@ -210,17 +225,23 @@ export async function finishUserFile(
 
   return inTurn(keyOf(owner, uploadId), () =>
     inTurn(ownerTurn(owner), async () => {
-      await connectDB();
       const { uploads, userUploads } = panelStore();
-      const before = await UserFileModel.findOne({ userId: owner, uploadId }).lean<IUserFile>();
+      const before = await finishedAs(owner, uploadId);
+      const upload = await userUploads.get(owner, uploadId);
       if (before) {
-        // A panel that ended between the record and the file: it is put in place now.
-        await uploads.take(owner, uploadId, uploadName(before));
+        const name = uploadName(before);
+        let there = await uploads.has(name);
+        // A panel that ended between the record and the file: the file is put
+        // in place now, if what arrived is the one of the record.
+        if (!there && upload && upload.arrived === upload.size && upload.size === before.sizeBytes) {
+          there = await uploads.take(owner, uploadId, name);
+        }
         await userUploads.remove(owner, uploadId);
-        return before;
+        if (there) return before;
+        await UserFileModel.deleteOne({ _id: before._id });
+        throw notFound("No such upload");
       }
 
-      const upload = await userUploads.get(owner, uploadId);
       if (!upload) throw notFound("No such upload");
       if (upload.arrived !== upload.size) throw new HttpError(409, "Not all of the upload has arrived");
 
