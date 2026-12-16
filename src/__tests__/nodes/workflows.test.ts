@@ -19,13 +19,16 @@ function steps(workflow: string): string[] {
 
 const DIGEST_ARG =
   "AETHERA_RUNNER_IMAGE=ghcr.io/jaameypr/aethera-runner:${{ steps.runner-meta.outputs.version }}@${{ steps.runner.outputs.digest }}";
+// A release builds the panel in jobs of their own: the digest comes from the runner's job.
+const DIGEST_ARG_OF_JOB =
+  "AETHERA_RUNNER_IMAGE=ghcr.io/jaameypr/aethera-runner:${{ needs.runner-image.outputs.version }}@${{ needs.runner-image.outputs.digest }}";
 
 describe.each([
-  ["the release", ".github/workflows/release.yml", "linux/amd64,linux/arm64"],
-  ["the edge image", ".github/workflows/ci.yml", "linux/amd64"],
-])("%s workflow", (_name, file, platforms) => {
+  ["the release", ".github/workflows/release.yml", "linux/amd64,linux/arm64", "linux/${{ matrix.arch }}", DIGEST_ARG_OF_JOB],
+  ["the edge image", ".github/workflows/ci.yml", "linux/amd64", "linux/amd64", DIGEST_ARG],
+])("%s workflow", (_name, file, platforms, panelPlatforms, digestArg) => {
   const all = steps(read(file));
-  const pushes = (s: string) => s.includes("uses: docker/build-push-action") && s.includes("push: true");
+  const pushes = (s: string) => s.includes("uses: docker/build-push-action") && /push: true|push=true/.test(s);
   const runner = all.findIndex((s) => pushes(s) && s.includes("file: Dockerfile.runner"));
   const panel = all.findIndex((s) => pushes(s) && !s.includes("file: "));
 
@@ -37,8 +40,8 @@ describe.each([
 
   it("builds the panel after it, with the runner image pinned by that digest", () => {
     expect(panel).toBeGreaterThan(runner);
-    expect(all[panel]).toContain(`platforms: ${platforms}\n`);
-    expect(all[panel]).toContain(DIGEST_ARG);
+    expect(all[panel]).toContain(`platforms: ${panelPlatforms}\n`);
+    expect(all[panel]).toContain(digestArg);
   });
 
   it("tags the runner like the panel", () => {
@@ -186,7 +189,7 @@ function jobs(workflow: string): Record<string, string> {
 
 describe.each([
   [".github/workflows/ci.yml", ["image"]],
-  [".github/workflows/release.yml", ["release"]],
+  [".github/workflows/release.yml", ["runner-image", "panel-image", "release"]],
 ])("the token of %s", (file, writers) => {
   const workflow = read(file);
 
@@ -196,7 +199,7 @@ describe.each([
     expect(top).not.toMatch(/: write/);
   });
 
-  it("may write packages only in the job that pushes images", () => {
+  it("may write packages only in the jobs that push images", () => {
     const all = jobs(workflow);
     expect(Object.keys(all).length).toBeGreaterThan(0);
     const writing = Object.entries(all)
@@ -269,6 +272,63 @@ describe("a release", () => {
     for (const build of all.filter((s) => isRunnerBuild(s) || isPanelBuild(s))) {
       expect(build).not.toContain("AETHERA_RUNTIME_VERSION");
     }
+  });
+});
+
+// The panel is built (npm ci, next build) on a machine of each architecture:
+// Node 26 does not run in QEMU ("Illegal instruction"), and 1.4.0's first
+// release run ended there. Its tags come last, on one index of both.
+describe("the images of a release", () => {
+  const release = read(".github/workflows/release.yml");
+  const all = jobs(release);
+  const runner = all["runner-image"] ?? "";
+  const panel = all["panel-image"] ?? "";
+  const last = all.release ?? "";
+
+  it("are built without emulation: nothing sets QEMU up", () => {
+    expect(release).not.toMatch(/uses: docker\/setup-qemu-action/);
+  });
+
+  it("the panel on a machine of each architecture, as the pull requests build it", () => {
+    const ci = jobs(read(".github/workflows/ci.yml")).images ?? "";
+    const legs = [...panel.matchAll(/- arch: (\S+)\n\s+machine: (\S+)\n/g)].map((m) => [`linux/${m[1]}`, m[2]]);
+    expect(legs.length).toBe(2);
+    expect(legs).toEqual([...ci.matchAll(/- platform: (\S+)\n\s+machine: (\S+)\n/g)].map((m) => [m[1], m[2]]));
+    expect(panel).toContain("runs-on: ${{ matrix.machine }}\n");
+  });
+
+  it("the runner on one machine for both: its image runs nothing while it is built for another", () => {
+    expect(runner).toContain("platforms: linux/amd64,linux/arm64\n");
+    const [, build, final] = read("Dockerfile.runner").split(/^FROM /m);
+    expect(build).toMatch(/^--platform=\$BUILDPLATFORM /);
+    expect(final).not.toMatch(/^RUN /m);
+  });
+
+  it("each begin with the check of the tag, after the signature", () => {
+    expect(runner).toMatch(/(^|\n) {4}needs: \[cloudnet-sign\]\n/);
+    expect(panel).toMatch(/(^|\n) {4}needs: \[cloudnet-sign, runner-image\]\n/);
+    for (const job of [runner, panel, last]) {
+      const ordered = steps(job).filter((s) => s.trim() !== "");
+      expect(ordered[0]).toMatch(/uses: actions\/checkout@[0-9a-f]{40} /);
+      expect(ordered[1]).toMatch(CHECK_TAG_STEP);
+    }
+  });
+
+  it("the panel gets its tags once both architectures are pushed, right before the release", () => {
+    const push = steps(panel).find(isPanelBuild) ?? "";
+    expect(push).toContain("outputs: type=image,name=ghcr.io/jaameypr/aethera-next,push-by-digest=true,name-canonical=true,push=true\n");
+    expect(push).not.toMatch(/^\s+tags:/m);
+    expect(panel).toContain("name: aethera-next-digest-${{ matrix.arch }}\n");
+
+    const ordered = steps(last);
+    const fetched = ordered.findIndex((s) => s.includes("pattern: aethera-next-digest-*\n") && s.includes("merge-multiple: true\n"));
+    const tagged = ordered.findIndex((s) => s.includes("docker buildx imagetools create"));
+    const publish = ordered.findIndex((s) => s.includes("uses: softprops/action-gh-release@"));
+    expect(fetched).toBeGreaterThan(0);
+    expect(tagged).toBeGreaterThan(fetched);
+    expect(publish).toBeGreaterThan(tagged);
+    for (const arch of ["amd64", "arm64"]) expect(ordered[tagged]).toContain(`"$IMAGE@$(cat dist/digests/${arch})"`);
+    expect(last).not.toContain("uses: docker/build-push-action");
   });
 });
 
@@ -427,19 +487,19 @@ describe("a release of the CloudNet runner", () => {
 
   it("publishes the panel only after the signature, with the image pinned to that runner, and both executables, the manifest and its signature as assets", () => {
     const job = all.release ?? "";
-    expect(job).toMatch(/(^|\n) {4}needs: \[cloudnet-sign\]\n/);
+    expect(job).toMatch(/(^|\n) {4}needs: \[runner-image, panel-image\]\n/);
     const ordered = steps(job);
-    const panel = ordered.find((s) => isPanelBuild(s) && s.includes("push: true"));
+    const panel = steps(all["panel-image"] ?? "").find(isPanelBuild);
     expect(panel).toContain("AETHERA_CLOUDNET_RUNNER=${{ needs.cloudnet-sign.outputs.pin }}");
     const download = ordered.findIndex((s) => /uses: actions\/download-artifact@[0-9a-f]{40} /.test(s));
     const publish = ordered.findIndex((s) => s.includes("uses: softprops/action-gh-release@"));
     expect(download).toBeGreaterThan(1);
     expect(publish).toBeGreaterThan(download);
-    // Fetched before any image is pushed: a missing asset fails the release
-    // before a panel pinned to it is in the registry.
-    const firstPush = ordered.findIndex((s) => s.includes("uses: docker/build-push-action") && s.includes("push: true"));
-    expect(firstPush).toBeGreaterThan(0);
-    expect(download).toBeLessThan(firstPush);
+    // Fetched before the panel has a tag: a missing asset fails the release
+    // before anyone can pull a panel pinned to it.
+    const tagged = ordered.findIndex((s) => s.includes("docker buildx imagetools create"));
+    expect(tagged).toBeGreaterThan(0);
+    expect(download).toBeLessThan(tagged);
     // A release that misses one of them is not published at all.
     expect(ordered[publish]).toContain("fail_on_unmatched_files: true\n");
     const files = ordered[publish].split("\n").map((l) => l.trim());

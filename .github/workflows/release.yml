@@ -133,13 +133,20 @@ jobs:
           path: dist/release/
           if-no-files-found: error
 
-  release:
+  # First the runner, of the same version: the panel is built with its digest,
+  # and its install script starts exactly that image on a node. Both
+  # architectures on one machine: the bundle is built once, and the image only
+  # takes it in, nothing of the other architecture runs.
+  runner-image:
     needs: [cloudnet-sign]
+    timeout-minutes: 20
     runs-on: ubuntu-latest
-    # Pushes the images and creates the GitHub release.
     permissions:
-      contents: write
+      contents: read
       packages: write
+    outputs:
+      version: ${{ steps.runner-meta.outputs.version }}
+      digest: ${{ steps.runner.outputs.digest }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -150,17 +157,136 @@ jobs:
       - name: The tag is the version in package.json
         run: node .github/scripts/version.mjs check-tag
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract runner metadata
+        id: runner-meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/jaameypr/aethera-runner
+          flavor: |
+            latest=auto
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+
+      - name: Build and push multi-arch runner image
+        id: runner
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: Dockerfile.runner
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.runner-meta.outputs.tags }}
+          labels: ${{ steps.runner-meta.outputs.labels }}
+
+  # The panel, on a machine of each architecture, as a pull request builds it:
+  # Node does not run emulated ("Illegal instruction" in QEMU). Pushed without
+  # a tag, by its digest; the release job puts both under the release's tags.
+  panel-image:
+    needs: [cloudnet-sign, runner-image]
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            machine: ubuntu-latest
+          - arch: arm64
+            machine: ubuntu-24.04-arm
+    name: panel-image (linux/${{ matrix.arch }})
+    timeout-minutes: 30
+    runs-on: ${{ matrix.machine }}
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: The tag is the version in package.json
+        run: node .github/scripts/version.mjs check-tag
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Its labels; the tags are the release job's.
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ghcr.io/jaameypr/aethera-next
+
+      - name: Build the panel image and push it by its digest
+        id: panel
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=ghcr.io/jaameypr/aethera-next,push-by-digest=true,name-canonical=true,push=true
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            AETHERA_RUNNER_IMAGE=ghcr.io/jaameypr/aethera-runner:${{ needs.runner-image.outputs.version }}@${{ needs.runner-image.outputs.digest }}
+            AETHERA_CLOUDNET_RUNNER=${{ needs.cloudnet-sign.outputs.pin }}
+
+      - name: Write down its digest
+        env:
+          DIGEST: ${{ steps.panel.outputs.digest }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          mkdir -p dist/digests
+          echo "$DIGEST" | grep -E '^sha256:[0-9a-f]{64}$' > "dist/digests/$ARCH"
+
+      - name: Keep the digest
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: aethera-next-digest-${{ matrix.arch }}
+          path: dist/digests/${{ matrix.arch }}
+          if-no-files-found: error
+
+  release:
+    needs: [runner-image, panel-image]
+    runs-on: ubuntu-latest
+    # Tags the panel image and creates the GitHub release.
+    permissions:
+      contents: write
+      packages: write
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: The tag is the version in package.json
+        run: node .github/scripts/version.mjs check-tag
+
       # The executables, the manifest and its signature that cloudnet-sign
       # checked: the very bytes the panel image is pinned to. Fetched before
-      # any image is pushed, so a missing one fails the release first.
+      # the panel has a tag, so a missing one fails the release first.
       - name: Fetch the CloudNet runner and its signed manifest
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: aethera-runner-cloudnet-release
           path: dist/release
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Fetch the digests of the panel image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: aethera-next-digest-*
+          merge-multiple: true
+          path: dist/digests
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -186,41 +312,21 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
 
-      - name: Extract runner metadata
-        id: runner-meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/jaameypr/aethera-runner
-          flavor: |
-            latest=auto
-          tags: |
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-
-      # First the runner, of the same version: the panel is built with its
-      # digest, and its install script starts exactly that image on a node.
-      - name: Build and push multi-arch runner image
-        id: runner
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: Dockerfile.runner
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.runner-meta.outputs.tags }}
-          labels: ${{ steps.runner-meta.outputs.labels }}
-
-      - name: Build and push multi-arch image
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          platforms: linux/amd64,linux/arm64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            AETHERA_RUNNER_IMAGE=ghcr.io/jaameypr/aethera-runner:${{ steps.runner-meta.outputs.version }}@${{ steps.runner.outputs.digest }}
-            AETHERA_CLOUDNET_RUNNER=${{ needs.cloudnet-sign.outputs.pin }}
+      - name: Put both architectures of the panel image under the release's tags
+        env:
+          IMAGE: ghcr.io/jaameypr/aethera-next
+          TAGS: ${{ steps.meta.outputs.tags }}
+        run: |
+          set -eu
+          set --
+          for tag in $TAGS; do set -- "$@" -t "$tag"; done
+          test $# -gt 0
+          docker buildx imagetools create "$@" "$IMAGE@$(cat dist/digests/amd64)" "$IMAGE@$(cat dist/digests/arm64)"
+          for tag in $TAGS; do
+            docker buildx imagetools inspect "$tag" > seen.txt
+            grep -q 'Platform: *linux/amd64' seen.txt
+            grep -q 'Platform: *linux/arm64' seen.txt
+          done
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
