@@ -305,6 +305,14 @@ Stop the proxy's service afterwards: the next one CloudNet starts listens there.
 
 **After the panel moves to another machine** the node stays where it is and becomes a node on another machine; its hostname on the router is gone. For players to reach its proxy directly, set `public` in `ipAliases` of `/opt/cloudnet/config.json` to `0.0.0.0`, have CloudNet read it again (`POST /api/v3/node/reload?type=config` of its REST API, or a restart), stop the proxy's service, and open the proxy's port in the machine's firewall.
 
+### Upgrading to 1.4.1
+
+1.4.1 fixes errors of 1.4.0 and changes no settings. Update the panel first, then the runners, with **Update all runners** (Admin → Nodes).
+
+- **NeoForge servers reached by name.** With 1.4.0 nobody could join them, and they were missing from the players' server list: the settings of the mod that reads the router's PROXY header were written where the mod does not look. After the update (on a node, its runner's), restart such a server once from the panel, which writes them right. Nothing has to be changed by hand; a `config/haproxycompat-common.toml` corrected by hand is written anew.
+- **Moving the panel.** A bundle with 2 GiB or more in one piece, usually the backups, was refused by the restore as damaged. A bundle written by 1.4.0 stays refused: go back on the old machine with `aethera-migrate.sh resume`, update the panel there, and export again. `aethera-migrate.sh` of 1.4.0 also left its temporary folders behind, on the new machine with a copy of the `.env` in them: delete `.aethera-migrate.*` in `/tmp` and next to the bundle, on both machines, once no move is running.
+- **Backups of deleted servers** can now be deleted in the list of all backups.
+
 ### Upgrading to 1.4.0
 
 1.4.0 brings CloudNet networks; they are optional. An installation without them keeps working as before, with the changes below. Update the panel first (the self-update, or by hand with `AETHERA_TAG=1.4.0` in `.env`, as described for 1.3.0), then the runners, with **Update all runners** (Admin → Nodes).
