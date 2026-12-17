@@ -173,7 +173,15 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM HUP
-new_tmp() { local d; d="$(mktemp -d "${1:-${TMPDIR:-/tmp}}/.aethera-migrate.XXXXXX")"; TMP_DIRS+=("$d"); printf '%s' "$d"; }
+# new_tmp VARIABLE [FOLDER]: a folder of its own, removed when the script ends.
+# Its name goes into VARIABLE, never to stdout: called in $(...) it would be
+# remembered in that subshell only, and stay behind (with the panel's .env in it).
+new_tmp() {
+  local made
+  made="$(mktemp -d "${2:-${TMPDIR:-/tmp}}/.aethera-migrate.XXXXXX")" || die "Could not make a temporary folder in ${2:-${TMPDIR:-/tmp}}"
+  TMP_DIRS+=("$made")
+  printf -v "$1" '%s' "$made"
+}
 
 # ── Encryption: gpg, symmetric AES-256 with integrity protection ──
 # The passphrase goes to gpg through a pipe (descriptor 3): never an
@@ -181,7 +189,7 @@ new_tmp() { local d; d="$(mktemp -d "${1:-${TMPDIR:-/tmp}}/.aethera-migrate.XXXX
 
 gpg_setup() {
   command -v gpg >/dev/null 2>&1 || die "gpg is required (install the package gnupg)"
-  GPG_HOME="$(new_tmp)"
+  new_tmp GPG_HOME
   chmod 700 "$GPG_HOME"
 }
 gpg_base() {
@@ -413,13 +421,14 @@ nl='
 '
 xargs -d '\n' -a /work/select sh -c 'find "$@" \( -name "*$0*" -o -type b -o -type c -o -type p -o \( -type f -perm /6000 \) \) -print0' "$nl" |
   tr '\0\n' '\n?' | head -n 20 | sed 's/^/BAD /'
-printf 'BYTES %s\n' "$(xargs -d '\n' -a /work/select du -scb --apparent-size | awk -F '\t' '$2 == "total" { s += $1 } END { printf "%d", s }')"
+printf 'BYTES %s\n' "$(xargs -d '\n' -a /work/select du -scb --apparent-size | awk -F '\t' '$2 == "total" { s += $1 } END { printf "%.0f", s }')"
 EOF
 )
 
 # In the helper, after everything stopped: the list of what travels
 # (/src/meta/.list), the checksum of every file (SHA256SUMS: the names as
-# they are, unescaped) and the files and bytes of each piece (PIECES). The
+# they are, unescaped) and the files and bytes of each piece (PIECES; whole
+# numbers by %.0f: a plain print gives 2 GiB and more as 2.71489e+10). The
 # install folder travels with its own files, not its folders, and not the
 # scripts, which are fetched anew.
 LIST_SCRIPT=$(cat <<'EOF'
@@ -436,7 +445,7 @@ xargs -d '\n' -a /src/meta/.list sh -c 'find "$@" -type f -printf "%s %p\n"' sh 
     if (piece == "vol") piece = "volume:" a[2]
     else if (piece == "image") { sub(/\.tar$/, "", a[2]); piece = "image:" a[2] }
     files[piece]++; bytes[piece] += $1
-  } END { for (p in files) print p, files[p], bytes[p] }' | sort > /src/meta/PIECES
+  } END { for (p in files) printf "%s %.0f %.0f\n", p, files[p], bytes[p] }' | sort > /src/meta/PIECES
 EOF
 )
 
@@ -703,7 +712,7 @@ cmd_export() {
 
   # Everything that travels is checked now, before anything stops.
   local plan_dir select
-  plan_dir="$(new_tmp)"; select="$plan_dir/select"
+  new_tmp plan_dir; select="$plan_dir/select"
   plan "$select" "$include_local" "$mongo_volume"
   local check line bytes=0
   check="$(helper "${MOUNTS[@]}" -v "$select:/work/select:ro" -- "$CHECK_SCRIPT")" || die "Could not look through what travels. Nothing was stopped."
@@ -736,7 +745,7 @@ cmd_export() {
   confirm "Go on?" || die "Nothing was changed"
   read_passphrase 1
 
-  local work; work="$(new_tmp "$out_dir")"
+  local work; new_tmp work "$out_dir"
   local stopped_list="$INSTALL_DIR/$WORK_NAME/stopped"
   mkdir -p "$INSTALL_DIR/$WORK_NAME" "$work/meta" "$work/images"
   touch "$stopped_list"
@@ -805,8 +814,8 @@ cmd_export() {
   step "Listing what the bundle holds..."
   helper "${MOUNTS[@]}" -v "$work/meta:/src/meta" -v "$select:/work/select:ro" -- "$LIST_SCRIPT" || die "Could not list the files to take along"
   local total files
-  total="$(awk '{ s += $3 } END { printf "%d", s }' "$work/meta/PIECES")"
-  files="$(awk '{ s += $2 } END { printf "%d", s }' "$work/meta/PIECES")"
+  total="$(awk '{ s += $3 } END { printf "%.0f", s }' "$work/meta/PIECES")"
+  files="$(awk '{ s += $2 } END { printf "%.0f", s }' "$work/meta/PIECES")"
   need=$(( total + files * 1024 + SPARE_BYTES ))
   free="$(free_bytes "$out_dir")"
   [ "$free" -ge "$need" ] ||
@@ -851,7 +860,7 @@ tar --numeric-owner --format=posix --hard-dereference --no-unquote --verbatim-fi
   PARTIAL="$out"
 
   step "Reading the bundle back to check it..."
-  local readback; readback="$(new_tmp)"
+  local readback; new_tmp readback
   verify_stream "$out" "$readback" >/dev/null || die "The bundle does not read back as written"
   PARTIAL=""
   ON_FAIL=""
@@ -1020,7 +1029,7 @@ cmd_restore() {
   read_passphrase 0
 
   step "Reading the bundle and checking every file in it..."
-  local staged; staged="$(new_tmp)"
+  local staged; new_tmp staged
   local verified
   verified="$(verify_stream "$bundle" "$staged")" ||
     die "The bundle is refused: the passphrase is wrong, or the bundle was changed or is damaged. Nothing was changed."
@@ -1165,7 +1174,7 @@ cmd_restore() {
   step "Unpacking the bundle..."
   local scratch images
   # The module images next to the bundle: they can be large.
-  scratch="$(new_tmp)"; images="$(new_tmp "$(dirname "$bundle")")"
+  new_tmp scratch; new_tmp images "$(dirname "$bundle")"
   local mounts=(-v "$scratch:/dst/meta-tmp" -v "$images:/dst/image" -v "$data_dir:/dst/data" -v "$backup_dir:/dst/backup" -v "$upload_dir:/dst/upload")
   for a in $volumes; do mounts+=(-v "$a:/dst/vol/$a"); done
   local result
