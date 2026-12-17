@@ -177,6 +177,7 @@ export function ServerDetailTabs({
     });
   }, [tab]);
 
+  const tabValues = tabs.map((tab) => tab.value).join("|");
   const groups = useMemo(
     () =>
       GROUP_ORDER.map((id) => ({
@@ -185,7 +186,7 @@ export function ServerDetailTabs({
         tabs: tabs.filter((tab) => tab.group === id),
       })).filter((g) => g.tabs.length > 0),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [t, tabs.map((tab) => tab.value).join("|")],
+    [t, tabValues],
   );
 
   return (

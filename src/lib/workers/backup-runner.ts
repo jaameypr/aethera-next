@@ -3,7 +3,7 @@ import "server-only";
 import mongoose from "mongoose";
 import { connectDB } from "@/lib/db/connection";
 import { AsyncJobModel, type AsyncJobType } from "@/lib/db/models/async-job";
-import { BackupModel, type BackupComponent } from "@/lib/db/models/backup";
+import { BackupModel, type BackupComponent, type BackupStatus } from "@/lib/db/models/backup";
 import { logAction } from "@/lib/services/project.service";
 import { ServerModel } from "@/lib/db/models/server";
 import { sendServerEventToDiscordModule } from "@/lib/services/discord-module.service";
@@ -529,7 +529,7 @@ async function repairBackupsLeftUnfinished(): Promise<void> {
     $or: [{ status: "in_progress" }, { status: "failed", errorMessage: RESTARTED }],
   })
     .select("_id status path jobId")
-    .lean<{ _id: mongoose.Types.ObjectId; status: string; path: string; jobId: string }[]>();
+    .lean<{ _id: mongoose.Types.ObjectId; status: BackupStatus; path: string; jobId: string }[]>();
   let repaired = 0;
   for (const backup of records) {
     try {
@@ -545,7 +545,7 @@ async function repairBackupsLeftUnfinished(): Promise<void> {
 
 async function repairBackupLeftUnfinished(backup: {
   _id: mongoose.Types.ObjectId;
-  status: string;
+  status: BackupStatus;
   path: string;
   jobId: string;
 }): Promise<boolean> {
@@ -601,8 +601,8 @@ async function stagedGone(payload: unknown): Promise<boolean> {
  */
 async function resetHandOvers(): Promise<void> {
   const stuck = {
-    type: "upload:finish",
-    $or: [{ status: "running" }, { status: "pending", createdAt: { $lt: processStart() } }],
+    type: "upload:finish" as const,
+    $or: [{ status: "running" as const }, { status: "pending" as const, createdAt: { $lt: processStart() } }],
   };
   const jobs = await AsyncJobModel.find(stuck).select("_id payload").lean();
   for (const job of jobs) {

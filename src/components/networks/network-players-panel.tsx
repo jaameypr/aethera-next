@@ -51,7 +51,9 @@ export function NetworkPlayersPanel({ networkKey }: { networkKey: string }) {
   const { t, locale } = useLocale();
   const router = useRouter();
   const routerRef = useRef(router);
-  routerRef.current = router;
+  useEffect(() => {
+    routerRef.current = router;
+  });
   const mounted = useRef(true);
   const [data, setData] = useState<PlayersAnswer | null>(null);
   const [loading, setLoading] = useState(true);

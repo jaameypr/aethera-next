@@ -73,7 +73,9 @@ export function CloudnetResidue({
 
   // Kept in a ref so that a parent's new function each render does not restart the effect.
   const told = useRef(onClosingChange);
-  told.current = onClosingChange;
+  useEffect(() => {
+    told.current = onClosingChange;
+  });
   useEffect(() => {
     told.current?.(closing);
   }, [closing]);

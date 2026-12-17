@@ -154,11 +154,11 @@ beforeEach(async () => {
   const base = {
     name: "S",
     projectKey: "proj",
-    runtime: "minecraft",
+    runtime: "minecraft" as const,
     image: "itzg/minecraft-server",
     tag: "stable",
     memory: 1024,
-    status: "stopped",
+    status: "stopped" as const,
     access: [
       { userId: new mongoose.Types.ObjectId(BOB), permissions: ["server.files"] },
       { userId: new mongoose.Types.ObjectId(CAROL), permissions: ["server.console"] },
@@ -693,8 +693,8 @@ describe("a server upload in pieces", () => {
     await send(ALICE, serverA, there, randomBytes(10));
     const [placed, underWay] = await AsyncJobModel.create(
       [gone, there].map((uploadId) => ({
-        type: "upload:finish",
-        status: "running",
+        type: "upload:finish" as const,
+        status: "running" as const,
         payload: { actorId: ALICE, serverId: serverA, uploadId, purpose: "file" },
       })),
     );

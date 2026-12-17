@@ -71,7 +71,7 @@ export function MoveServerCard({
   // A server reached by name has no port of its own to keep: one is asked for where it needs one.
   const [port, setPort] = useState(routeName ? "" : String(serverPort));
   const [name, setName] = useState(routeName ?? "");
-  const nameStatus = useRef<NameStatus>("idle");
+  const [nameStatus, setNameStatus] = useState<NameStatus>("idle");
   /** What the move would give on the target, with the query it answers. */
   const [preview, setPreview] = useState<{
     query: string;
@@ -166,7 +166,7 @@ export function MoveServerCard({
     !busy &&
     routedKnown &&
     (!portAsked || portValid) &&
-    (!byName || (!nameTaken && !nameInvalid && !nameRefused(nameStatus.current)));
+    (!byName || (!nameTaken && !nameInvalid && !nameRefused(nameStatus)));
 
   const start = async () => {
     if (!chosen) return;
@@ -299,7 +299,7 @@ export function MoveServerCard({
               onNameChange={setName}
               address={null}
               disabled={disabled || blocked}
-              statusRef={nameStatus}
+              onStatusChange={setNameStatus}
             />
           </div>
         )}

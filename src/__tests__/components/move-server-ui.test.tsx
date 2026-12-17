@@ -496,6 +496,37 @@ describe("a routed server's move", () => {
     );
   });
 
+  it("does not move under a name that the name field's own check finds taken after the preview", async () => {
+    const preview = (after: string, nameTaken: boolean) => () => ({
+      status: 200,
+      body: {
+        move: null,
+        preview: { address: { before: "survival.local.test", after }, target: { routing: "on", nameTaken } },
+      },
+    });
+    routes[previewKey(BERLIN)] = preview("survival.berlin.test", true);
+    routes[previewKey(BERLIN, { name: "survival2" })] = preview("survival2.berlin.test", false);
+    let answer: (free: boolean) => void = () => {};
+    actions.checkRouteNameAction.mockImplementation(() => new Promise<boolean>((resolve) => (answer = resolve)));
+    try {
+      renderCard("local", false, "survival");
+      await waitFor(() => expect(screen.getAllByTestId("target-host")).toHaveLength(2));
+      fireEvent.click(screen.getAllByTestId("target-host")[0]);
+      const field = await screen.findByLabelText("Name in the address");
+      const button = () => screen.getByRole("button", { name: "Move to berlin…" }) as HTMLButtonElement;
+      actions.checkRouteNameAction.mockClear();
+      fireEvent.change(field, { target: { value: "survival2" } });
+      // The preview found the name free; the field's check is still out.
+      await waitFor(() => expect(button().disabled).toBe(false));
+      await waitFor(() => expect(actions.checkRouteNameAction).toHaveBeenCalledTimes(1));
+      answer(false);
+      // Nothing else changes on the page: the answer alone must close the button.
+      await waitFor(() => expect(button().disabled).toBe(true));
+    } finally {
+      actions.checkRouteNameAction.mockImplementation(async () => true);
+    }
+  });
+
   it("asks for another name when the panel refuses the name as taken meanwhile", async () => {
     let asked = 0;
     routes[previewKey(BERLIN)] = () => ({

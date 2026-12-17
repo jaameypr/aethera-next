@@ -96,7 +96,9 @@ export function NetworkNodesPanel({ networkKey, canUseTemplates = false }: { net
   const router = useRouter();
   // The loader must not change with the router object, or it would load again at every render.
   const routerRef = useRef(router);
-  routerRef.current = router;
+  useEffect(() => {
+    routerRef.current = router;
+  });
   const [data, setData] = useState<NodesAnswer | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);

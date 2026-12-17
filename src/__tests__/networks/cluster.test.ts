@@ -5,6 +5,7 @@ import type { NetworkState } from "@/lib/networks/state-types";
 import { CLOUDNET_FUNCTIONS } from "@/lib/nodes/install-cloudnet";
 import { FakeVms, type Vm } from "./fake-vms";
 import { activeCloudnetNode, networkFixture, setUpNetworkDb, type NetworkFixture } from "./fixture";
+import type { NodeClusterState } from "@/lib/db/models/node";
 
 // A network's nodes as one cluster (#63): how one joins, is connected again
 // and leaves, how a revoked one is shut out, and how one that came apart is
@@ -773,7 +774,7 @@ describe("removing a node", () => {
     // What the panel knows of the services is fresh now, and not read again for a moment.
     await states.getNetworkState(f.id);
   };
-  const nodeDocByState = (state: string) => NodeModel.findOne({ network: new mongoose.Types.ObjectId(f.id), "cluster.state": state }).lean();
+  const nodeDocByState = (state: NodeClusterState) => NodeModel.findOne({ network: new mongoose.Types.ObjectId(f.id), "cluster.state": state }).lean();
 
   it("waits for its services, and leaves the others a network that works", async () => {
     const [a, b] = await cluster("vm-a", "vm-b");

@@ -94,7 +94,7 @@ export const MOVES_PER_NODE = 2;
  */
 export const MOVES_IN_FLIGHT = {
   $or: [
-    { state: { $in: ["moving", "reverting", "confirming"] }, waitingFor: null, error: null },
+    { state: { $in: ["moving", "reverting", "confirming"] as const }, waitingFor: null, error: null },
     { targetBackupsMoving: { $exists: true } },
   ],
 };

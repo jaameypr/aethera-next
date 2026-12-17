@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import mongoose from "mongoose";
 import { HttpError } from "@/lib/api/errors";
 import { networkFixture, setUpNetworkDb, type NetworkFixture } from "./fixture";
+import type { ProjectLogAction } from "@/lib/db/models/project-log";
 
 // A network's members are added, given another role and removed, each with
 // one entry in the network's log. The owner is not a member and cannot be
@@ -45,7 +46,7 @@ async function setUp(): Promise<{ f: NetworkFixture; a: import("@/lib/networks/n
 }
 
 const username = async (id: string) => (await UserModel.findById(id).lean())!.username;
-const entries = (f: NetworkFixture, action: string) =>
+const entries = (f: NetworkFixture, action: ProjectLogAction) =>
   ProjectLogModel.find({ projectKey: `_network:${f.id}`, action }).lean();
 
 describe("the member list", () => {

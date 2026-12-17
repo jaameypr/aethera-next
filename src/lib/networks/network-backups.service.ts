@@ -474,7 +474,7 @@ export async function restoreNetworkBackup(access: NetworkAccess, backupId: stri
 }
 
 async function restore({ access, node, service }: ServicePlace, id: string, at: Date): Promise<void> {
-  const same = { _id: id, "restore.state": "running", "restore.at": at };
+  const same = { _id: id, "restore.state": "running" as const, "restore.at": at };
   try {
     const { started } = await cloudnetDiskOrder<BackupRestored>(node.id, "cloudnet.backups.restore", { service: service.name, backup: id });
     await NetworkBackupModel.updateOne(same, { $set: { "restore.state": "done", "restore.started": started } });

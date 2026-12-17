@@ -92,7 +92,7 @@ async function moveHoldsName(
   exceptServerId?: string,
 ): Promise<boolean> {
   const id = host || LOCAL_HOST_ID;
-  const underWay = { state: { $in: ["moving", "reverting"] } };
+  const underWay = { state: { $in: ["moving", "reverting"] as const } };
   const held = await ServerMoveModel.exists({
     ...(exceptServerId ? { serverId: { $ne: new mongoose.Types.ObjectId(exceptServerId) } } : {}),
     $or: [
