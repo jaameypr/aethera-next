@@ -257,17 +257,18 @@ export async function listBackups(serverId: string): Promise<IBackup[]> {
     .lean<IBackup[]>();
 }
 
+/** Where the file of a deleted backup was left: outside the backup folder, or on a node that was removed. */
+export type FileLeft = { fileLeftInPlace: false } | { fileLeftInPlace: true; where: "outside" | "removed-node" };
+
 /**
  * Removes a backup's record and its file, in every place it is kept. A file
  * that lies outside the backup folder (the folder was moved), or on a node
  * that was removed from the panel, is left where it is, and said so. While a
  * node it is on is away, nothing is removed (HOST_UNREACHABLE): the record
- * stays, to be deleted when the node is back.
+ * stays, to be deleted when the node is back. `actorId`: who deletes it, for
+ * the project's log.
  */
-/** Where the file of a deleted backup was left: outside the backup folder, or on a node that was removed. */
-export type FileLeft = { fileLeftInPlace: false } | { fileLeftInPlace: true; where: "outside" | "removed-node" };
-
-export async function deleteBackup(backupId: string): Promise<FileLeft> {
+export async function deleteBackup(backupId: string, actorId: string): Promise<FileLeft> {
   await connectDB();
 
   const backup = await BackupModel.findById(backupId);
@@ -312,7 +313,7 @@ export async function deleteBackup(backupId: string): Promise<FileLeft> {
   await BackupModel.findByIdAndDelete(backupId);
 
   if (server) {
-    await logAction(server.projectKey, "BACKUP_DELETED", backup.createdBy.toString(), {
+    await logAction(server.projectKey, "BACKUP_DELETED", actorId, {
       backupId,
       filename: backup.filename,
     });

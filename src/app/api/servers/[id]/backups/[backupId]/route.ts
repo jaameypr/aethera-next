@@ -1,5 +1,6 @@
 import type { NextRequest } from "next/server";
 import { withAuth } from "@/lib/auth/guards";
+import { backupDeletedResponse } from "@/lib/api/backup-deleted";
 import { errorResponse, notFound } from "@/lib/api/errors";
 import { getServer } from "@/lib/services/server.service";
 import {
@@ -32,18 +33,7 @@ export const DELETE = withAuth(
       await assertServerPermission(server, session.userId, "server.backups");
       await assertBackupBelongsToServer(params.backupId, params.id);
 
-      const deleted = await deleteBackup(params.backupId);
-      if (deleted?.fileLeftInPlace) {
-        return Response.json({
-          fileLeftInPlace: true,
-          where: deleted.where,
-          message:
-            deleted.where === "removed-node"
-              ? "The backup was removed. Its file is on a node that was removed from the panel and was left there."
-              : "The backup was removed. Its file lies outside the backup folder and was left in place.",
-        });
-      }
-      return new Response(null, { status: 204 });
+      return backupDeletedResponse(await deleteBackup(params.backupId, session.userId));
     } catch (error) {
       return errorResponse(error);
     }

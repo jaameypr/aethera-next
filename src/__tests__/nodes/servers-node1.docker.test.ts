@@ -581,7 +581,7 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
     expect(panel.cutsLeft).toBe(0);
     expect(got.digest("hex")).toBe(sumOnNode1(archive));
 
-    await backupService.deleteBackup(backup._id.toString());
+    await backupService.deleteBackup(backup._id.toString(), OWNER);
     expect(inNode1(`ls ${archive} 2>&1 || true`)).toContain("No such file");
     expect(await BackupModel.countDocuments({ _id: backup._id })).toBe(0);
   }, 15 * 60_000);
@@ -645,7 +645,7 @@ describe.skipIf(!ENABLED)("servers on a node: the stand-in VM, against the panel
       for (const call of [
         () => backupService.openBackupDownload(backup._id.toString(), OWNER),
         () => backupService.describeBackupComponents(backup._id.toString()),
-        () => backupService.deleteBackup(backup._id.toString()),
+        () => backupService.deleteBackup(backup._id.toString(), OWNER),
         () => strategy.restoreBackupViaWorker(backup._id.toString(), serverId, ["world"], OWNER),
         () => strategy.createBackupWithStrategy(serverId, ["world"], OWNER),
       ]) {

@@ -14,6 +14,8 @@ vi.mock("@/context/locale-context", async () => {
 });
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() }));
 vi.mock("sonner", () => ({ toast }));
+const refresh = vi.hoisted(() => vi.fn());
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh }) }));
 vi.mock("@/components/ui/dropdown-menu", () => ({
   DropdownMenu: ({ children }: { children: ReactNode }) => <>{children}</>,
   DropdownMenuTrigger: ({ children }: { children: ReactNode }) => <>{children}</>,
@@ -73,6 +75,7 @@ beforeEach(() => {
   clicked = [];
   fetchMock.mockClear();
   for (const fn of Object.values(toast)) fn.mockReset();
+  refresh.mockReset();
   vi.stubGlobal("fetch", fetchMock);
   vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
     clicked.push(this.getAttribute("href") ?? "");
@@ -198,6 +201,57 @@ describe("the backup library", () => {
     render(<AllBackupsList backups={[backup("b2", BERLIN)] as never} currentUserId={USER} />);
     fireEvent.click(button(screen.getByTestId("backup-row"), "Download"));
     await waitFor(() => expect(clicked).toEqual([downloadOf("b2")]));
+  });
+
+  const deletes = () => fetchMock.mock.calls.filter(([, init]) => init?.method === "DELETE").map(([url]) => String(url));
+
+  it("deletes a backup of a deleted server, after asking, and says it can be the last copy", async () => {
+    render(
+      <AllBackupsList
+        backups={[backup("b1", null, { serverName: "Deleted server", serverDeleted: true }), backup("b2", null)] as never}
+        currentUserId={USER}
+      />,
+    );
+    fireEvent.click(button(screen.getAllByTestId("backup-row")[0], "Delete"));
+
+    const question = screen.getByRole("dialog");
+    expect(within(question).getByText(/b1\.tar\.gz is deleted and cannot be brought back/)).toBeTruthy();
+    expect(within(question).getByText(/last copy of its world/)).toBeTruthy();
+    expect(deletes()).toEqual([]);
+
+    fireEvent.click(button(question, "Delete"));
+    await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Backup deleted"));
+    expect(deletes()).toEqual(["/api/backups/b1"]);
+    expect(screen.getAllByTestId("backup-row")).toHaveLength(1);
+    expect(screen.queryByText("b1.tar.gz")).toBeNull();
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("deletes nothing when the question is cancelled", () => {
+    render(<AllBackupsList backups={[backup("b1", null)] as never} currentUserId={USER} />);
+    fireEvent.click(button(screen.getByTestId("backup-row"), "Delete"));
+    expect(screen.queryByText(/last copy of its world/)).toBeNull();
+    fireEvent.click(button(screen.getByRole("dialog"), "Cancel"));
+    expect(deletes()).toEqual([]);
+    expect(screen.getAllByTestId("backup-row")).toHaveLength(1);
+  });
+
+  it("keeps a backup that could not be deleted, and says why", async () => {
+    deleteAnswer = Response.json({ error: "Permission denied" }, { status: 403 });
+    render(<AllBackupsList backups={[backup("b1", null)] as never} currentUserId={USER} />);
+    fireEvent.click(button(screen.getByTestId("backup-row"), "Delete"));
+    fireEvent.click(button(screen.getByRole("dialog"), "Delete"));
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Permission denied"));
+    expect(screen.getAllByTestId("backup-row")).toHaveLength(1);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("holds the delete back while the node is away, and lets only the entry go once it was removed", () => {
+    render(<AllBackupsList backups={[backup("b1", AWAY), backup("b2", GONE)] as never} currentUserId={USER} />);
+    const [away, gone] = screen.getAllByTestId("backup-row");
+    expect(button(away, "Delete").disabled).toBe(true);
+    fireEvent.click(button(gone, "Delete"));
+    expect(within(screen.getByRole("dialog")).getByText(/Only the entry here is removed/)).toBeTruthy();
   });
 
   it("looks as before without nodes", () => {

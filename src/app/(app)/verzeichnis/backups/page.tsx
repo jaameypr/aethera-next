@@ -32,7 +32,8 @@ export default async function BackupsPage() {
   const serialized = (await withNodes(backups)).map((b) => ({
     _id: b._id.toString(),
     serverId: b.serverId.toString(),
-    serverName: serverMap[b.serverId.toString()] ?? (b.strategy === "import" ? t("verzeichnis.backups.importFallback") : t("common.unknown")),
+    serverName: serverMap[b.serverId.toString()] ?? (b.strategy === "import" ? t("verzeichnis.backups.importFallback") : t("verzeichnis.backups.deletedServer")),
+    serverDeleted: b.strategy !== "import" && !(b.serverId.toString() in serverMap),
     name: b.name,
     filename: b.filename,
     size: b.size,

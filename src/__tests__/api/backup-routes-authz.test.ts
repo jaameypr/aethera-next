@@ -74,6 +74,7 @@ beforeEach(async () => {
   mocks.assertServerPermission.mockResolvedValue(undefined);
   mocks.assertBackupAccess.mockResolvedValue(BACKUP);
   mocks.assertBackupBelongsToServer.mockResolvedValue(BACKUP);
+  mocks.deleteBackup.mockResolvedValue({ fileLeftInPlace: false });
   shareRoute = await import("@/app/api/backups/[backupId]/share/route");
   detailRoute = await import("@/app/api/backups/[backupId]/route");
   analyzeRoute = await import("@/app/api/backups/[backupId]/analyze/route");
@@ -123,6 +124,32 @@ describe("GET /api/backups/[backupId]", () => {
     expect(json).toMatchObject({ _id: "b1", filename: "f.tar.gz", status: "completed" });
     expect(json).not.toHaveProperty("path");
     expect(mocks.assertBackupAccess).toHaveBeenCalledWith("b1", "u1");
+  });
+});
+
+describe("DELETE /api/backups/[backupId]", () => {
+  const req = () => new NextRequest("http://localhost/api/backups/b1", { method: "DELETE" });
+
+  it("leaves a backup alone the caller may not use", async () => {
+    mocks.assertBackupAccess.mockRejectedValue(denied());
+    const res = await detailRoute.DELETE(req(), ctx({ backupId: "b1" }));
+    expect(res.status).toBe(403);
+    expect(mocks.assertBackupAccess).toHaveBeenCalledWith("b1", "u1");
+    expect(mocks.deleteBackup).not.toHaveBeenCalled();
+  });
+
+  it("deletes one the caller may use, without asking for its server (it can be gone)", async () => {
+    mocks.getServer.mockResolvedValue(null);
+    const res = await detailRoute.DELETE(req(), ctx({ backupId: "b1" }));
+    expect(res.status).toBe(204);
+    expect(mocks.deleteBackup).toHaveBeenCalledWith("b1", "u1");
+  });
+
+  it("says where the file was left", async () => {
+    mocks.deleteBackup.mockResolvedValue({ fileLeftInPlace: true, where: "removed-node" });
+    const res = await detailRoute.DELETE(req(), ctx({ backupId: "b1" }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ fileLeftInPlace: true, where: "removed-node" });
   });
 });
 
@@ -241,6 +268,6 @@ describe("/api/servers/[id]/backups/[backupId]", () => {
     mocks.assertBackupBelongsToServer.mockResolvedValue(BACKUP);
     const res = await serverBackupRoute.DELETE(req("DELETE"), ctx({ id: "s1", backupId: "b1" }));
     expect(res.status).toBe(204);
-    expect(mocks.deleteBackup).toHaveBeenCalledWith("b1");
+    expect(mocks.deleteBackup).toHaveBeenCalledWith("b1", "u1");
   });
 });

@@ -2422,6 +2422,11 @@ export const en = {
       noBackupsDesc: "Navigate to a server and switch to the Backups tab to create backups.",
       toProjects: "To Projects",
       importFallback: "Import",
+      deletedServer: "Deleted server",
+      deleteQuestion: "Delete this backup?",
+      deleteText: "{file} is deleted and cannot be brought back.",
+      deleteLastCopy: "Its server was deleted: this can be the last copy of its world.",
+      deleteRecord: "Its node was removed from the panel. Only the entry here is removed, not the file on that machine.",
     },
     files: {
       title: "Files",
