@@ -153,7 +153,7 @@ describe("a server that is being moved", () => {
     const { serverId, backupId } = await seed({ moving: true });
     await expect(strategy.createBackupWithStrategy(serverId, ["world"], ACTOR)).rejects.toMatchObject(moving);
     await expect(restores.claimRestore(serverId)).rejects.toMatchObject(moving);
-    await expect(backups.deleteBackup(backupId)).rejects.toMatchObject(moving);
+    await expect(backups.deleteBackup(backupId, ACTOR)).rejects.toMatchObject(moving);
     expect(await BackupModel.exists({ _id: backupId })).toBeTruthy();
   });
 
@@ -205,7 +205,7 @@ describe("a server that is being moved", () => {
       state: "running",
       items: [{ kind: "backup", refId: backupId, name: "b.tar.gz", state: "moving" }],
     });
-    await expect(backups.deleteBackup(backupId)).rejects.toMatchObject(moving);
+    await expect(backups.deleteBackup(backupId, ACTOR)).rejects.toMatchObject(moving);
   });
 });
 

@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useEffect } from "react";
+import { useRouter } from "next/navigation";
 import { toast } from "sonner";
 import {
   Share2,
@@ -15,6 +16,7 @@ import {
   Server,
   Upload,
   Download,
+  Trash2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { copyToClipboard } from "@/lib/utils";
@@ -24,9 +26,18 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ImportBackupDialog } from "@/components/backups/import-backup-dialog";
 import { backupReason } from "@/components/backups/backup-reason";
+import { deleteBackupAt } from "@/components/backups/delete-backup";
 import { useLocale } from "@/context/locale-context";
 import {
   BackupHostLabel,
@@ -40,6 +51,8 @@ interface Backup {
   _id: string;
   serverId: string;
   serverName: string;
+  /** Its server was deleted: this can be the last copy of its world. */
+  serverDeleted?: boolean;
   name: string;
   filename: string;
   size: number;
@@ -97,7 +110,12 @@ function StatusBadge({ status }: { status: string }) {
 
 export function AllBackupsList({ backups: initial, currentUserId }: { backups: Backup[]; currentUserId: string }) {
   const { t } = useLocale();
+  const router = useRouter();
   const [backups, setBackups] = useState(initial);
+  const [deleteTarget, setDeleteTarget] = useState<Backup | null>(null);
+  // Apart from the target: the question keeps its text while it fades out.
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   const [capabilities, setCapabilities] = useState<BackupCapabilities | null>(null);
   const [sharingId, setSharingId] = useState<string | null>(null);
   const [importDialogOpen, setImportDialogOpen] = useState(false);
@@ -135,6 +153,17 @@ export function AllBackupsList({ backups: initial, currentUserId }: { backups: B
     } finally {
       setSharingId(null);
     }
+  }
+
+  async function handleDelete(backup: Backup) {
+    setDeleting(true);
+    const gone = await deleteBackupAt(`/api/backups/${backup._id}`, t);
+    setDeleting(false);
+    setDeleteOpen(false);
+    if (!gone) return;
+    setBackups((prev) => prev.filter((b) => b._id !== backup._id));
+    // The page counts the backups above the list.
+    router.refresh();
   }
 
   function copyShareUrl(url: string) {
@@ -290,6 +319,19 @@ export function AllBackupsList({ backups: initial, currentUserId }: { backups: B
                       )}
                     </Button>
                   )}
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  // A removed node's backup: only its entry can go.
+                  disabled={deleting || (held && !backup.node?.removed)}
+                  onClick={() => {
+                    setDeleteTarget(backup);
+                    setDeleteOpen(true);
+                  }}
+                  title={t("servers.backups.deleteTitle")}
+                >
+                  <Trash2 className="h-4 w-4 text-muted-foreground transition-colors hover:text-destructive" />
+                </Button>
               </div>
             </CardHeader>
           </Card>
@@ -297,6 +339,34 @@ export function AllBackupsList({ backups: initial, currentUserId }: { backups: B
         })}
       </div>
       )}
+
+      <Dialog open={deleteOpen} onOpenChange={(open) => !open && !deleting && setDeleteOpen(false)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t("verzeichnis.backups.deleteQuestion")}</DialogTitle>
+            <DialogDescription className="break-words">
+              {deleteTarget?.node?.removed
+                ? t("verzeichnis.backups.deleteRecord")
+                : t("verzeichnis.backups.deleteText", { file: deleteTarget?.filename ?? "" })}
+            </DialogDescription>
+          </DialogHeader>
+          {deleteTarget?.serverDeleted && !deleteTarget.node?.removed && (
+            <p className="text-sm text-warning">{t("verzeichnis.backups.deleteLastCopy")}</p>
+          )}
+          <DialogFooter>
+            <Button variant="outline" disabled={deleting} onClick={() => setDeleteOpen(false)}>
+              {t("servers.backups.cancel")}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleting}
+              onClick={() => deleteTarget && handleDelete(deleteTarget)}
+            >
+              {t("servers.backups.deleteTitle")}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <ImportBackupDialog
         open={importDialogOpen}

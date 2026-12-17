@@ -305,7 +305,7 @@ describe("listing and deleting backups", () => {
     const server = await seedServer({ "world/level.dat": "x" });
     const backup = await svc.createBackup(server.id, ["world"], ACTOR);
 
-    await svc.deleteBackup(String(backup._id));
+    await svc.deleteBackup(String(backup._id), ACTOR);
 
     expect(await exists(backup.path)).toBe(false);
     expect(await BackupModel.countDocuments()).toBe(0);
@@ -316,13 +316,40 @@ describe("listing and deleting backups", () => {
     const backup = await svc.createBackup(server.id, ["world"], ACTOR);
     await rm(backup.path);
 
-    await svc.deleteBackup(String(backup._id));
+    await svc.deleteBackup(String(backup._id), ACTOR);
 
     expect(await BackupModel.countDocuments()).toBe(0);
   });
 
+  it("deletes a backup whose server was deleted, its archive included", async () => {
+    const server = await seedServer({ "world/level.dat": "x" });
+    const backup = await svc.createBackup(server.id, ["world"], ACTOR);
+    await ServerModel.deleteOne({ _id: server.id });
+
+    expect(await svc.deleteBackup(String(backup._id), ACTOR)).toEqual({ fileLeftInPlace: false });
+
+    expect(await exists(backup.path)).toBe(false);
+    expect(await BackupModel.countDocuments()).toBe(0);
+  });
+
+  it("logs who deleted it, not who made it", async () => {
+    const { logAction } = await import("@/lib/services/project.service");
+    const server = await seedServer({ "world/level.dat": "x" });
+    const backup = await svc.createBackup(server.id, ["world"], ACTOR);
+    const other = new mongoose.Types.ObjectId().toString();
+
+    await svc.deleteBackup(String(backup._id), other);
+
+    expect(logAction).toHaveBeenLastCalledWith(
+      PROJECT_KEY,
+      "BACKUP_DELETED",
+      other,
+      expect.objectContaining({ backupId: String(backup._id) }),
+    );
+  });
+
   it("refuses a backup that does not exist", async () => {
-    await expect(svc.deleteBackup(new mongoose.Types.ObjectId().toString())).rejects.toThrow(
+    await expect(svc.deleteBackup(new mongoose.Types.ObjectId().toString(), ACTOR)).rejects.toThrow(
       "Backup not found",
     );
   });

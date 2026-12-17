@@ -56,6 +56,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { ImportBackupDialog } from "@/components/backups/import-backup-dialog";
 import { RestoreBackupDialog } from "@/components/backups/restore-backup-dialog";
 import { backupReason } from "@/components/backups/backup-reason";
+import { deleteBackupAt } from "@/components/backups/delete-backup";
 import {
   BackupHostLabel,
   BackupNodeNote,
@@ -279,30 +280,7 @@ export function ServerBackupsTab({
 
   function handleDelete(backupId: string) {
     startTransition(async () => {
-      try {
-        const res = await fetch(
-          `/api/servers/${serverId}/backups/${backupId}`,
-          { method: "DELETE" },
-        );
-        const body = (await res.json().catch(() => null)) as {
-          error?: string;
-          fileLeftInPlace?: boolean;
-          where?: string;
-        } | null;
-        if (!res.ok) throw new Error(body?.error || t("servers.backups.deleteFailed"));
-        if (body?.fileLeftInPlace) {
-          toast.warning(
-            body.where === "removed-node"
-              ? t("servers.backups.deletedFileOnRemovedNode")
-              : t("servers.backups.deletedFileOutside"),
-          );
-        } else {
-          toast.success(t("servers.backups.deleted"));
-        }
-        fetchBackups();
-      } catch (err) {
-        toast.error(err instanceof Error && err.message ? err.message : t("servers.backups.deleteFailed"));
-      }
+      if (await deleteBackupAt(`/api/servers/${serverId}/backups/${backupId}`, t)) fetchBackups();
     });
   }
 

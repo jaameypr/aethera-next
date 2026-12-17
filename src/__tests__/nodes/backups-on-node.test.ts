@@ -716,7 +716,7 @@ describe("a backup of a node server, as the panel makes it", () => {
     const described = await backupService.describeBackupComponents(backup._id.toString());
     expect(described.components.world).toEqual(["world/level.dat"]);
 
-    expect(await backupService.deleteBackup(backup._id.toString())).toEqual({ fileLeftInPlace: false });
+    expect(await backupService.deleteBackup(backup._id.toString(), OWNER)).toEqual({ fileLeftInPlace: false });
     expect(await BackupModel.findById(backup._id)).toBeNull();
     await expect(stat(path.join(r.backups, id, backup.filename))).rejects.toThrow();
   }, 60_000);
@@ -728,7 +728,7 @@ describe("a backup of a node server, as the panel makes it", () => {
     await away(r);
 
     expect((await backupService.listBackups(id)).map((b) => b._id.toString())).toEqual([backup._id.toString()]);
-    await expect(backupService.deleteBackup(backup._id.toString())).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
+    await expect(backupService.deleteBackup(backup._id.toString(), OWNER)).rejects.toMatchObject({ code: "HOST_UNREACHABLE" });
     await expect(backupService.describeBackupComponents(backup._id.toString())).rejects.toMatchObject({
       code: "HOST_UNREACHABLE",
     });
@@ -742,7 +742,7 @@ describe("a backup of a node server, as the panel makes it", () => {
     const backup = await madeBackup(id);
     await nodes.revokeNode(r.nodeId, OWNER);
 
-    expect(await backupService.deleteBackup(backup._id.toString())).toEqual({ fileLeftInPlace: true, where: "removed-node" });
+    expect(await backupService.deleteBackup(backup._id.toString(), OWNER)).toEqual({ fileLeftInPlace: true, where: "removed-node" });
     expect(await BackupModel.findById(backup._id)).toBeNull();
     await stat(path.join(r.backups, id, backup.filename));
   }, 60_000);
