@@ -71,6 +71,7 @@ Pack-driven servers resolve Minecraft version, loader, and loader version automa
 - **Async jobs** — large backups run in a background worker process; the UI shows live progress
 - **Download & restore** — download any backup as a `.tar.gz` archive or restore it in-place
 - **Import backups** — import `.zip` or `.tar.gz` archives from external tools
+- **All backups in one list** — download or delete any backup you may use, also those of a server that was deleted
 - **Startup cleanup** — stuck async jobs are resolved automatically on panel restart
 
 ### 📁 File Manager
