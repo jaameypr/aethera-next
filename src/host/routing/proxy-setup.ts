@@ -173,11 +173,14 @@ export async function writeProxySetup(
           2,
         ) + "\n",
       );
+    // Also written whole. The mod reads its settings from [general]: NeoForge
+    // removes a key above it as unknown and fills in the mod's defaults, which
+    // trust no router, so nobody would get in.
     case "neoforge":
       return put(
         serverDir,
         kind,
-        `trusted_proxies = ["${router}/32", "127.0.0.1/32", "::1/128"]\nrequire_proxy_protocol = true\n`,
+        `[general]\ntrusted_proxies = ["${router}/32", "127.0.0.1/32", "::1/128"]\nrequire_proxy_protocol = true\n`,
       );
   }
 }

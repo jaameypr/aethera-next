@@ -32,6 +32,41 @@ async function seed(kind: ProxyKind, text: string) {
   await writeFile(config(kind), text);
 }
 
+/** The NeoForge mod's file as the mod writes it: with its comments, and its defaults. */
+const NEOFORGE_OWN = [
+  "#HAProxyCompat configuration",
+  "[general]",
+  "\t#Master switch. Set to false to disable all handler injection.",
+  "\tenabled = true",
+  "\t#When true, every connection must present a valid PROXY header from a trusted",
+  "\t#proxy; connections without one are kicked with kick_message.",
+  "\trequire_proxy_protocol = true",
+  "\t#Add your reverse proxy's address, e.g. \"10.0.0.5/32\".",
+  "\ttrusted_proxies = [\"127.0.0.1/32\", \"::1/128\"]",
+  "\tlog_connections = false",
+  "\t#Message shown to clients that connect directly when require_proxy_protocol is true.",
+  "\tkick_message = \"This server requires a proxy connection.\"",
+  "",
+].join("\n");
+
+/** Each setting of a TOML file of plain sections and one-line values, by its full key: what stands above a section has none. */
+function settingsOf(toml: string): Record<string, string> {
+  const settings: Record<string, string> = {};
+  let section = "";
+  for (const line of toml.split("\n").map((l) => l.trim())) {
+    if (line === "" || line.startsWith("#")) continue;
+    const header = /^\[([\w.]+)\]$/.exec(line);
+    if (header) {
+      section = `${header[1]}.`;
+      continue;
+    }
+    const at = line.indexOf("=");
+    if (at < 1) throw new Error(`Not a TOML line: ${line}`);
+    settings[section + line.slice(0, at).trim()] = line.slice(at + 1).trim();
+  }
+  return settings;
+}
+
 describe("PROXY setup files", () => {
   it("turns proxy-protocol on in an existing paper-global.yml and keeps its comments and keys", async () => {
     await seed("paper", "# keep me\nproxies:\n  velocity:\n    enabled: false # note\n  proxy-protocol: false\nother: 1\n");
@@ -66,7 +101,34 @@ describe("PROXY setup files", () => {
       ) + "\n",
     );
     expect(await read("neoforge")).toBe(
-      `trusted_proxies = ["${ROUTER}/32", "127.0.0.1/32", "::1/128"]\nrequire_proxy_protocol = true\n`,
+      `[general]\ntrusted_proxies = ["${ROUTER}/32", "127.0.0.1/32", "::1/128"]\nrequire_proxy_protocol = true\n`,
+    );
+  });
+
+  // The mod reads its settings as general.<key> (each release since 1.0.0).
+  // NeoForge throws away a key it does not know and puts the mod's default in
+  // for one that is missing: the router is then not trusted, and nobody gets in.
+  it("puts every NeoForge setting in the section the mod reads, none above it", async () => {
+    await writeProxySetup(server, "neoforge", ROUTER);
+    expect(settingsOf(await read("neoforge"))).toEqual({
+      "general.trusted_proxies": `["${ROUTER}/32", "127.0.0.1/32", "::1/128"]`,
+      "general.require_proxy_protocol": "true",
+    });
+  });
+
+  it("writes the NeoForge file anew over one the mod reset to its defaults", async () => {
+    await seed("neoforge", NEOFORGE_OWN);
+    await writeProxySetup(server, "neoforge", ROUTER);
+    expect(settingsOf(await read("neoforge"))["general.trusted_proxies"]).toContain(`"${ROUTER}/32"`);
+  });
+
+  it("turns the switch off in the NeoForge file as the mod itself writes it, and changes nothing else", async () => {
+    await seed("neoforge", NEOFORGE_OWN);
+    await turnProxyOff(server, "neoforge");
+    const text = await read("neoforge");
+    expect(settingsOf(text)["general.require_proxy_protocol"]).toBe("false");
+    expect(text).toBe(
+      NEOFORGE_OWN.replace("\trequire_proxy_protocol = true\n", "\trequire_proxy_protocol = false\n"),
     );
   });
 
@@ -86,7 +148,7 @@ describe("PROXY setup files", () => {
     await writeProxySetup(server, "neoforge", ROUTER);
     await turnProxyOff(server, "neoforge");
     expect(await read("neoforge")).toBe(
-      `trusted_proxies = ["${ROUTER}/32", "127.0.0.1/32", "::1/128"]\nrequire_proxy_protocol = false\n`,
+      `[general]\ntrusted_proxies = ["${ROUTER}/32", "127.0.0.1/32", "::1/128"]\nrequire_proxy_protocol = false\n`,
     );
 
     const empty = path.join(base, "empty");
