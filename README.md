@@ -305,6 +305,13 @@ Stop the proxy's service afterwards: the next one CloudNet starts listens there.
 
 **After the panel moves to another machine** the node stays where it is and becomes a node on another machine; its hostname on the router is gone. For players to reach its proxy directly, set `public` in `ipAliases` of `/opt/cloudnet/config.json` to `0.0.0.0`, have CloudNet read it again (`POST /api/v3/node/reload?type=config` of its REST API, or a restart), stop the proxy's service, and open the proxy's port in the machine's firewall.
 
+### Upgrading to 1.4.2
+
+1.4.2 closes known security holes in the packages the panel is built on, Next.js first of all, and changes no settings. Install it soon if your panel can be reached from the internet. Update the panel first, then the runners, with **Update all runners** (Admin → Nodes). It contains the fixes of 1.4.1: from 1.4.0 you can update straight to it; then read the notes of 1.4.1 below as well.
+
+- **Next.js 16.1.6** could be kept busy with crafted requests until the panel no longer answered. Game servers that were running did not depend on that.
+- **Moving a server reached by name:** "Move to…" stayed available when the new name turned out to be taken. The panel refused the move; now the button says so first.
+
 ### Upgrading to 1.4.1
 
 1.4.1 fixes errors of 1.4.0 and changes no settings. Update the panel first, then the runners, with **Update all runners** (Admin → Nodes).
