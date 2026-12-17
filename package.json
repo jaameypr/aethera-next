@@ -74,7 +74,7 @@
     "esbuild": "^0.27.3",
     "eslint": "^9",
     "eslint-config-next": "16.5.3",
-    "jsdom": "^28.1.0",
+    "jsdom": "^31.3.0",
     "mongodb-memory-server": "^11.0.1",
     "tailwindcss": "^4",
     "tsx": "^4.21.0",
