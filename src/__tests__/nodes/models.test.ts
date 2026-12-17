@@ -99,7 +99,7 @@ describe("a node's role", () => {
   });
 
   it("refuses a role that is not one", async () => {
-    await expect(NodeModel.create({ name: "n1", createdBy: someone, role: "proxy" })).rejects.toThrow(/role/);
+    await expect(NodeModel.create({ name: "n1", createdBy: someone, role: "proxy" as "servers" })).rejects.toThrow(/role/);
   });
 
   it("refuses a CloudNet node without a network, and a servers node with one", async () => {
@@ -128,7 +128,7 @@ describe("a node's role", () => {
     await NodeModel.updateOne({ name: "n1" }, { $set: { state: "removed" } });
     await expect(add("n5", network, "10.64.1.1")).rejects.toThrow(/duplicate/i);
     await expect(add("n6", new mongoose.Types.ObjectId(), "10.64.1.1")).resolves.toBeTruthy();
-    await expect(NodeModel.create({ name: "n7", createdBy: someone, role: "cloudnet", network, cluster: { state: "boss", address: "10.64.1.9", outdated: false } })).rejects.toThrow();
+    await expect(NodeModel.create({ name: "n7", createdBy: someone, role: "cloudnet", network, cluster: { state: "boss" as "member", address: "10.64.1.9", outdated: false } })).rejects.toThrow();
   });
 
   it("reads as missing on a record from before roles: every reader takes that as servers", async () => {
@@ -155,7 +155,7 @@ describe("an install token record", () => {
     const cloudnet = await InstallTokenModel.create({ ...fields, tokenHash: "b".repeat(64), role: "cloudnet", network });
     expect(cloudnet.role).toBe("cloudnet");
     expect(cloudnet.network?.toString()).toBe(network.toString());
-    await expect(InstallTokenModel.create({ ...fields, tokenHash: "c".repeat(64), role: "proxy" })).rejects.toThrow(/role/);
+    await expect(InstallTokenModel.create({ ...fields, tokenHash: "c".repeat(64), role: "proxy" as "servers" })).rejects.toThrow(/role/);
   });
 
   it("holds only the hash of the token", async () => {
@@ -213,7 +213,7 @@ describe("the records of hostname routing", () => {
       name: `s${n}`,
       projectKey: "proj",
       identifier: `s${n}`,
-      runtime: "minecraft",
+      runtime: "minecraft" as const,
       image: "itzg/minecraft-server",
       tag: "latest",
       port: 25000 + n,

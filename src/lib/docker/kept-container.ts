@@ -234,7 +234,7 @@ async function removeIfOutdated(hostId: string, _id: IServer["_id"], containerId
   // The server as it is now, still stopped with this container: the list
   // was read before the loop, and the server's settings may have changed
   // since, or changed back, or a start may have taken it.
-  const stillKept = { _id, status: "stopped", containerId, move: null, ...onHost(hostId) };
+  const stillKept = { _id, status: "stopped" as const, containerId, move: null, ...onHost(hostId) };
   const server = await ServerModel.findOne(stillKept);
   if (!server) return false;
 

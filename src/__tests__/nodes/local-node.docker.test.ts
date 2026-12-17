@@ -51,6 +51,7 @@ import {
 } from "./harness/panel-host";
 import { TestPanel, installScriptWith, runnerRoutes, serveFiles } from "./harness/test-panel";
 import { nodeMaker } from "./maker";
+import type { ProjectLogAction } from "@/lib/db/models/project-log";
 
 // The CloudNet node on the panel's own machine (--force-local), end to end,
 // on a stand-in for that machine (harness/panel-host.ts): Docker, the panel's
@@ -167,7 +168,7 @@ async function refusal(p: Promise<unknown>): Promise<string> {
 }
 
 /** The audit's entries of `action`, their details. */
-const audited = (action: string) =>
+const audited = (action: ProjectLogAction) =>
   ProjectLogModel.find({ action })
     .sort({ _id: 1 })
     .lean()

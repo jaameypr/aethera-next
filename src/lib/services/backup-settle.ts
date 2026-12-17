@@ -30,7 +30,7 @@ import { drivenHere, releaseLeftRestore } from "@/lib/services/server-restore";
 
 export const settleTiming = { retryMs: 60_000 };
 
-const ENDED = ["failed", "completed"];
+const ENDED = ["failed", "completed"] as const;
 
 declare global {
   var aetheraBackupSettle:

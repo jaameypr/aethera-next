@@ -17,7 +17,9 @@ export function useNetworkCluster(networkKey: string, onJobEnd: () => void) {
   const [view, setView] = useState<ClusterView | null>(null);
   const [failed, setFailed] = useState(false);
   const ended = useRef(onJobEnd);
-  ended.current = onJobEnd;
+  useEffect(() => {
+    ended.current = onJobEnd;
+  });
   const wasRunning = useRef(false);
   const alive = useRef(true);
   // Only the newest answer counts, whichever comes last.

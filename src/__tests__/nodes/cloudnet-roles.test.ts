@@ -94,7 +94,7 @@ async function node(kind: "cloudnet" | "servers" | "legacy", name: string = kind
   const key = generateKeyPair();
   const fields = {
     name,
-    state: "active",
+    state: "active" as const,
     publicKey: key.publicKey,
     createdBy: admin,
     createdAt: new Date(),
@@ -109,7 +109,7 @@ async function node(kind: "cloudnet" | "servers" | "legacy", name: string = kind
   }
   const made = await NodeModel.create({
     ...fields,
-    ...(kind === "cloudnet" ? { role: "cloudnet", network: new mongoose.Types.ObjectId() } : {}),
+    ...(kind === "cloudnet" ? { role: "cloudnet" as const, network: new mongoose.Types.ObjectId() } : {}),
   });
   return { id: made._id.toString(), key };
 }
@@ -420,7 +420,7 @@ describe("a CloudNet node's settings and its removal", () => {
     const { NetworkBackupModel } = await import("@/lib/db/models/network-backup");
     const cn = await node("cloudnet");
     const record = { network: new mongoose.Types.ObjectId(), service: "Survival-1", node: cn.id, createdBy: admin };
-    const restore = { state: "running", at: new Date(), by: admin };
+    const restore = { state: "running" as const, at: new Date(), by: admin };
     const [kept, making] = await NetworkBackupModel.create([{ ...record, state: "ready", restore }, { ...record, state: "creating" }]);
     expect(await nodes.leftOnNode(cn.id)).toMatchObject({ servers: 0, backups: 1 });
     await expect(nodes.removeNode(cn.id, admin.toString(), { leaveData: false })).rejects.toMatchObject({ code: "NODE_NOT_EMPTY" });

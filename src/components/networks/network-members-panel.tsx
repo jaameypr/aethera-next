@@ -30,7 +30,9 @@ export function NetworkMembersPanel({ networkKey }: { networkKey: string }) {
   const router = useRouter();
   // The loader must not change with the router object, or it would load again at every render.
   const routerRef = useRef(router);
-  routerRef.current = router;
+  useEffect(() => {
+    routerRef.current = router;
+  });
   const [data, setData] = useState<MembersAnswer | null>(null);
   const [failed, setFailed] = useState(false);
   const [error, setError] = useState<string | null>(null);

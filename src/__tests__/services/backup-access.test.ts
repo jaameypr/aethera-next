@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
 import { HttpError } from "@/lib/api/errors";
+import type { BackupStatus } from "@/lib/db/models/backup";
 
 let mongo: MongoMemoryServer;
 let access: typeof import("@/lib/services/backup-access");
@@ -61,8 +62,8 @@ beforeAll(async () => {
     { name: "Beta", key: "beta", owner: OTHER_OWNER, members: [] },
   ]);
   const server = (projectKey: string, accessList: { userId: string; permissions: string[] }[]) => ({
-    name: `S-${projectKey}`, projectKey, identifier: `srv-${projectKey}`, runtime: "minecraft",
-    image: "itzg/minecraft-server", tag: "stable", port: 25565, memory: 2048, status: "stopped",
+    name: `S-${projectKey}`, projectKey, identifier: `srv-${projectKey}`, runtime: "minecraft" as const,
+    image: "itzg/minecraft-server", tag: "stable", port: 25565, memory: 2048, status: "stopped" as const,
     access: accessList,
   });
   const alpha = await ServerModel.create(
@@ -85,7 +86,7 @@ beforeEach(async () => {
   await BackupModel.deleteMany({});
 });
 
-async function makeBackup(serverId: string, createdBy: string, status = "completed") {
+async function makeBackup(serverId: string, createdBy: string, status: BackupStatus = "completed") {
   seq++;
   const b = await BackupModel.create({
     serverId, name: `b${seq}`, filename: `b${seq}.tar.gz`, path: `/data/backup/b${seq}.tar.gz`,

@@ -63,6 +63,7 @@ export function RouteNameField({
   current,
   disabled,
   statusRef,
+  onStatusChange,
 }: {
   id: string;
   projectKey: string;
@@ -76,6 +77,8 @@ export function RouteNameField({
   disabled?: boolean;
   /** Holds what the check found, so a wizard can stay on its step while the name is taken or invalid. */
   statusRef?: MutableRefObject<NameStatus>;
+  /** Told what the check found, for a page that shows it. Must stay the same function. */
+  onStatusChange?: (status: NameStatus) => void;
 }) {
   const { t } = useLocale();
   const [status, setStatus] = useState<NameStatus>("idle");
@@ -87,6 +90,7 @@ export function RouteNameField({
     const show = (next: NameStatus) => {
       if (statusRef) statusRef.current = next;
       setStatus(next);
+      onStatusChange?.(next);
     };
     if (!hostId) {
       show("idle");
@@ -112,7 +116,7 @@ export function RouteNameField({
       live = false;
       clearTimeout(timer);
     };
-  }, [hostId, serverId, name, projectKey, current, statusRef]);
+  }, [hostId, serverId, name, projectKey, current, statusRef, onStatusChange]);
 
   return (
     <div className="space-y-1.5">

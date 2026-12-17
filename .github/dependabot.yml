@@ -17,3 +17,20 @@ updates:
       interval: weekly
     commit-message:
       prefix: ci
+
+  # The packages of the panel and the runners. Grouped, or every week would
+  # bring a request for each. With Dependabot security updates on in the
+  # repository's settings, one that fixes a known hole comes at once.
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch
+    commit-message:
+      prefix: build

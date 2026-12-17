@@ -91,11 +91,11 @@ async function seed() {
   const base = {
     name: "MC",
     projectKey: "proj",
-    runtime: "minecraft",
+    runtime: "minecraft" as const,
     image: "itzg/minecraft-server",
     tag: "stable",
     memory: 2048,
-    status: "stopped",
+    status: "stopped" as const,
     access,
   };
   const local = await ServerModel.create({ ...base, identifier: "here", port: 25565 });

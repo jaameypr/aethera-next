@@ -29,6 +29,7 @@ import {
 import { TestPanel, installScriptWith, runnerRoutes, serveFiles } from "./harness/test-panel";
 import { madeZip } from "../host/made-zip";
 import { nodeMaker } from "./maker";
+import type { ProjectLogAction } from "@/lib/db/models/project-log";
 
 // The CloudNet install end to end, on a fresh Debian 12, Ubuntu 22.04 (the
 // oldest the install takes: OpenSSL 3.0.2, systemd 249) and Ubuntu 24.04
@@ -123,7 +124,7 @@ async function scan(kind: "-sT" | "-sU", ip: string, ports: string, extra = ""):
 }
 
 /** The audit's entries of `action`, their details. */
-const audited = (action: string) =>
+const audited = (action: ProjectLogAction) =>
   ProjectLogModel.find({ action })
     .sort({ _id: 1 })
     .lean()
@@ -514,7 +515,7 @@ describe.skipIf(!ENABLED)("the CloudNet install on Debian 12, Ubuntu 22.04 and U
       // no result). The panel's own refusals (reserved ports) send nothing
       // and write nothing; the node's (its fixed ports) are an order sent
       // and refused there, so asked for and refused.
-      const ofNode = async (action: string) =>
+      const ofNode = async (action: ProjectLogAction) =>
         (await audited(action)).filter((d) => d.nodeId === nodeId).map((d) => [d.port, "result" in d ? d.result : "done"]);
       expect(await ofNode("NODE_PORT_OPENED")).toEqual([
         [25570, "requested"],

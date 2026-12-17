@@ -71,7 +71,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  for (const model of [ServerModel, SystemSettingsModel, RouteHoldModel]) await (model as mongoose.Model<never>).deleteMany({});
+  for (const model of [ServerModel, SystemSettingsModel, RouteHoldModel]) await (model as unknown as mongoose.Model<never>).deleteMany({});
   delete process.env.AETHERA_LOCAL_HOST;
   hosts.engine = "engine-one";
   hosts.byId.clear();

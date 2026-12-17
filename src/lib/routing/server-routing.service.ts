@@ -70,8 +70,8 @@ function mayBringBack(key: string, name?: string) {
   const named = (field: string) => ({ [field]: name ?? { $type: "string" as const } });
   return {
     $or: [
-      { from: key, state: "moving", ...named("previousRoute.name") },
-      { to: key, state: "reverting", ...named("targetRoute.name") },
+      { from: key, state: "moving" as const, ...named("previousRoute.name") },
+      { to: key, state: "reverting" as const, ...named("targetRoute.name") },
     ],
   };
 }
@@ -417,7 +417,7 @@ function busy(): HttpError {
 }
 
 /** The server may be switched now: stopped or in error, not restoring (the update repeats it atomically). */
-const SWITCHABLE = { status: { $in: ["stopped", "error"] }, restoringSince: null, move: null };
+const SWITCHABLE = { status: { $in: ["stopped", "error"] as const }, restoringSince: null, move: null };
 
 export interface RoutingResult {
   route: { name: string } | null;

@@ -127,7 +127,9 @@ export function waitGivable(move: Pick<IServerMove, "state" | "pending" | "from"
 }
 
 /** Moves whose copy left behind waits for a confirmation. */
-export const AWAITING = { $or: [{ state: { $in: ["moved", "reverted"] } }, { state: "failed", asideOnTarget: true }] };
+export const AWAITING = {
+  $or: [{ state: { $in: ["moved", "reverted"] as const } }, { state: "failed" as const, asideOnTarget: true }],
+};
 
 /** Whether a move's copy left behind waits for a confirmation. */
 export function awaitsConfirmation(move: Pick<IServerMove, "state" | "asideOnTarget">): boolean {

@@ -723,7 +723,7 @@ describe("the checksum a record keeps", () => {
       name: "x",
       filename: "x.tar.gz",
       path: path.join(backupDir, ZERO, "x.tar.gz"),
-      components: ["world"],
+      components: ["world" as const],
       createdBy: ACTOR,
     };
     await expect(BackupModel.create({ ...fields, sha256: "A".repeat(64) })).rejects.toThrow();

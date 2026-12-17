@@ -643,7 +643,7 @@ export async function updateServer(
   const reserve = touchesPorts ? { portKeys: await keysForChange(server, after) } : {};
   const asRead = {
     ...(touchesPorts ? { ...keyedAs(server), move: null } : {}),
-    ...(changesPorts ? { status: { $ne: "starting" } } : {}),
+    ...(changesPorts ? { status: { $ne: "starting" as const } } : {}),
   };
 
   // A container runs with the configuration it was created from, whatever is

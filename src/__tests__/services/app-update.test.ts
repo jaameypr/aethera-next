@@ -9,6 +9,7 @@ import {
 } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import mongoose from "mongoose";
+import type { IInstalledModule } from "@/lib/db/models/installed-module";
 
 // ── Mock Docker so no real daemon is ever touched ───────────────────────────
 const mockPullImage = vi.fn().mockResolvedValue(undefined);
@@ -110,7 +111,7 @@ beforeEach(async () => {
   delete process.env.AETHERA_SELF_UPDATE;
 });
 
-function seedInstalledModule(status: string) {
+function seedInstalledModule(status: IInstalledModule["status"]) {
   return InstalledModuleModel.create({
     moduleId: "paperview",
     name: "Paperview",

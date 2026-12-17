@@ -7,6 +7,7 @@ import { HELPER_ASK_MAX_MS, HELPER_SEND_MIN_MS } from "@/host/cloudnet/helper-cl
 import { HOST_METRICS_MAX_MS } from "@/host/cloudnet/metrics";
 import { RELAY_CALL_MAX_MS } from "@/host/cloudnet/rest";
 import type { PortList } from "@/host/protocol/cloudnet";
+import type { NodeClusterState, NodeState } from "@/lib/db/models/node";
 
 // The panel's side of a CloudNet node: its ports, CloudNet's restart, and
 // the REST relay. Only for an active, online CloudNet node; the panel
@@ -86,7 +87,7 @@ beforeEach(async () => {
 
 const admin = new mongoose.Types.ObjectId().toString();
 
-async function cloudnetNode(name = "lobby", state = "active") {
+async function cloudnetNode(name = "lobby", state: NodeState = "active") {
   const made = await NodeModel.create({
     name,
     state,
@@ -820,7 +821,7 @@ describe("a node's WireGuard peers (#63)", () => {
   const key = (n: number) => `${String.fromCharCode(65 + n).repeat(42)}A=`;
   const network = new mongoose.Types.ObjectId();
   /** Node `n` of a network, with its place in the cluster. */
-  async function member(n: number, more: Record<string, unknown> = {}, state = "member") {
+  async function member(n: number, more: Record<string, unknown> = {}, state: NodeClusterState = "member") {
     const made = await NodeModel.create({
       name: `vm-${n}`,
       state: "active",
